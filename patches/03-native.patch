@@ -1,0 +1,117 @@
+diff --git a/codex-rs/core/src/session/mod.rs b/codex-rs/core/src/session/mod.rs
+index 2a3aa1c..f0b5e94 100644
+--- a/codex-rs/core/src/session/mod.rs
++++ b/codex-rs/core/src/session/mod.rs
+@@ -6374,6 +6374,7 @@ impl Session {
+             .record_rollout_budget_usage(&turn_context.sub_id, &usage)
+             .await;
+         if let Some(token_info) = token_info.as_ref() {
++            crate::studio_compact::native_usage(turn_context, &self.thread_id.to_string(), token_info).await;
+             for contributor in self.services.extensions.token_usage_contributors() {
+                 contributor
+                     .on_token_usage(
+diff --git a/codex-rs/core/src/studio_compact.rs b/codex-rs/core/src/studio_compact.rs
+index 024b2fb..9a418bc 100644
+--- a/codex-rs/core/src/studio_compact.rs
++++ b/codex-rs/core/src/studio_compact.rs
+@@ -53,13 +53,13 @@ impl Broker {
+         let root=exe.parent()?.parent()?.parent()?;
+         let folder=root.join("desktop").join("resources").join("app").join("compact");
+         let runner=root.join("desktop").join("Codex Studio.exe");
+-        let file=folder.join("host.cjs");
++        let file=folder.join("native-host.cjs");
+         if !runner.is_file()||!file.is_file(){return None}
+         let mut cmd=Command::new(runner);
+         cmd.arg(&file).current_dir(&folder).env_clear().env("ELECTRON_RUN_AS_NODE","1")
+             .env("NODE_NO_WARNINGS","1").stdin(Stdio::piped()).stdout(Stdio::piped())
+             .stderr(Stdio::null()).kill_on_drop(true);
+-        for key in ["SystemRoot","USERPROFILE","LOCALAPPDATA","TEMP","TMP","CODEX_STUDIO_LC_HOME"]{
++        for key in ["SystemRoot","ProgramFiles","USERPROFILE","LOCALAPPDATA","TEMP","TMP","CODEX_STUDIO_LC_HOME"]{
+             if let Some(value)=std::env::var_os(key){cmd.env(key,value);}
+         }
+         #[cfg(windows)]
+@@ -82,7 +82,9 @@ impl Broker {
+ struct Reply {
+     #[serde(default)]
+     edits:Vec<Edit>,
+-    notice:Option<String>
++    notice:Option<String>,
++    archive:Option<String>,
++    success:Option<bool>,
+ }
+ #[derive(Deserialize)]
+ struct Edit{index:usize,id:String,text:String}
+@@ -103,6 +105,50 @@ async fn request(value:Value)->Option<Reply>{
+     timeout(Duration::from_millis(3600),task).await.ok().flatten()
+ }
+ 
++// 原版界面没有自制窗口的工具处理器，使用已有本地归档进程处理同一会话的读写。
++// 会话标识只能来自运行时，不能使用模型提供的标识。用户声明的同名工具继续走原通道。
++pub(crate) async fn native_recall(
++    session: &crate::session::session::Session,
++    turn: &TurnContext,
++    name: &str,
++    args: &Value,
++) -> Option<(String, bool)> {
++    if name != NAME || session.dynamic_tools().await.iter().any(|tool|
++        matches!(tool, DynamicToolSpec::Function(f) if f.name == NAME)
++    ) {
++        return None;
++    }
++    let failure = || ("本次无法使用当前会话的上下文归档。".to_string(), false);
++    if !active(turn) {
++        return Some(failure());
++    }
++    let result = request(json!({
++        "type": "archive", "thread": session.thread_id().to_string(), "arguments": args
++    })).await;
++    let Some(Reply { archive: Some(text), success: Some(ok), .. }) = result else {
++        return Some(failure());
++    };
++    Some((text, ok))
++}
++
++pub(crate) async fn native_usage(
++    turn: &TurnContext,
++    thread: &str,
++    usage: &codex_protocol::protocol::TokenUsageInfo,
++) {
++    if !active(turn) { return; }
++    let last = &usage.last_token_usage;
++    let _ = request(json!({
++        "type": "usage", "thread": thread,
++        "usage": { "modelContextWindow": usage.model_context_window, "last": {
++            "inputTokens": last.input_tokens,
++            "cachedInputTokens": last.cached_input_tokens,
++            "cacheWriteInputTokens": last.cache_write_input_tokens,
++            "outputTokens": last.output_tokens, "totalTokens": last.total_tokens
++        }}
++    })).await;
++}
++
+ fn text(body:&FunctionCallOutputBody)->Option<&str>{
+     match body {
+         FunctionCallOutputBody::Text(s)=>Some(s),
+diff --git a/codex-rs/core/src/tools/handlers/dynamic.rs b/codex-rs/core/src/tools/handlers/dynamic.rs
+index 9c52a16..51d167f 100644
+--- a/codex-rs/core/src/tools/handlers/dynamic.rs
++++ b/codex-rs/core/src/tools/handlers/dynamic.rs
+@@ -145,6 +145,18 @@ impl DynamicToolHandler {
+         };
+ 
+         let args: Value = parse_arguments(&arguments)?;
++        if self.tool_name.namespace.is_none()
++            && self.tool_name.name == "live_compact_context"
++        {
++            let local = crate::studio_compact::native_recall(
++                &session, turn.as_ref(), &self.tool_name.name, &args
++            ).or_cancel(&cancellation_token).await.map_err(|_| {
++                FunctionCallError::RespondToModel("已取消归档请求。".to_string())
++            })?;
++            if let Some((text, success)) = local {
++                return Ok(boxed_tool_output(FunctionToolOutput::from_text(text, Some(success))));
++            }
++        }
+         let output = request_dynamic_tool(
+             &session,
+             turn.as_ref(),

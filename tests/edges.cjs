@@ -1,0 +1,68 @@
+'use strict'
+require('node:fs').mkdirSync(require('node:path').join(__dirname,'.tmp'),{recursive:true})
+const path=require('node:path'),fs=require('node:fs'),assert=require('node:assert/strict')
+const here=path.join(process.env.LC_RUN_ROOT||path.resolve(__dirname,'../dist/Codex-0.177.4'),'desktop/resources/app/compact')
+const {Vault,hash,tokens,boundedPage}=require(path.join(here,'vault.cjs'))
+const {Projector,guardMidTurn}=require(path.join(here,'project.cjs'))
+const {Compact}=require(path.join(here,'controller.cjs'))
+const home=fs.mkdtempSync(path.join(__dirname,'.tmp/edges-'))
+const db=new Vault(home)
+const p=new Projector(db,()=>({dir:path.join(here,'upstream'),version:'1.2.1'}))
+const rnd=(group,round,rows,thread='history-1')=>({type:'project',thread,turn:'turn-'+group+'-'+thread,model:'gpt-6.3-astra',group,round,window:828400,rows,total:Math.ceil(rows.reduce((s,x)=>s+x.text.length,0)/4)+26000})
+const item=(count,i,prefix=16000,group=1)=>({id:'tool_'+i,name:'shell',index:2*i,round:i,read:false,prefix,group,text:'result_'+i+'\n'+('accepted log event line of job 30 at standby 256\n'.repeat(count))+'\nend-'+i})
+async function go(){
+ const big='中文内容🍊abc'.repeat(7600),steps=[]
+ let offset=1,column=1
+ for(let i=0;i<50;i++){
+  const page=boundedPage(big,{offset,column})
+  steps.push(page.text.replace(/^L1  /,''))
+  if(!page.nextOffset)break;offset=page.nextOffset;column=page.nextColumn
+ }
+ assert.equal(steps.join(''),big)
+ const m={...item(60,1),failed:true}
+ const read={...item(600,1),read:true}
+ assert.equal((await p.request(rnd(1,1,[m],'err'))).edits.length,0)
+ assert.equal((await p.request(rnd(1,1,[read],'read'))).edits.length,0)
+ const h={...item(5200,1),name:'apply_patch'}
+ assert.deepEqual(await p.request(rnd(1,1,[h],'excluded')), {})
+ const large=item(6400,1)
+ const huge=await p.request(rnd(1,1,[large],'huge'))
+ assert.equal(huge.edits.length,1)
+ assert.equal(db.lookup('huge','tool_1',hash(large.text)).raw,large.text)
+ console.log('大于 20 万字符、中文长行续读、错误与读文件保护通过')
+ db.configure({mode:'classic',minTokens:20000,midTokens:48000,keepRounds:3})
+ const rows=[item(1140,1,26000),item(1050,2,40500),item(70,3,53300),item(70,4,54200),item(70,5,55120)]
+ const mid=rnd(1,5,rows,'mid')
+ const y=await p.request(mid)
+ assert.deepEqual(y.edits.map(x=>x.id),['tool_1','tool_2'])
+ const z=await p.request({...mid,rows:[...rows,item(590,6,56000)],round:6})
+ assert.deepEqual(y.edits,z.edits)
+ db.configure({midTurn:false})
+ assert.equal((await p.request({...mid,thread:'no-mid'})).edits.length,0)
+ const atEnd=await p.request({...mid,thread:'no-mid',group:2,turn:'next'})
+ assert.equal(atEnd.edits.length,2)
+ assert.equal(guardMidTurn([{kind:'cut',doc:{text:'x'.repeat(50000),prefix:1200,seq:1},text:'b'}],54000,[],{charges:[]},1).skip,true)
+ console.log('轮中与轮后切分、最近三轮、重写预算、同轮节流通过')
+ db.configure({mode:'hybrid',maxMB:16})
+ const raw='容量测试'.repeat(1399000)
+ db.atomic(()=>db.write('other',{raw,text:raw,id:'origin',name:'stdout',digest:hash(raw)},'ingress','预览','ingress:capacity'))
+ const tooLarge=await p.request(rnd(1,1,[large],'at-capacity'))
+ assert.equal(tooLarge.edits.length,0);assert.equal(db.list('at-capacity').length,0)
+ assert.match(db.status('at-capacity').last.reason,/上限/)
+ console.log('容量用尽拒绝缩短，旧归档继续可读')
+ const file=path.join(home,'live-compact.json')
+ fs.writeFileSync(file,JSON.stringify({mode:'off',autoUpdate:false}))
+ const ctl=new Compact(home,home,()=>{})
+ assert.equal(ctl.status(null).options.mode,'off')
+ assert.equal(await ctl.adapter(),null)
+ assert.equal(fs.existsSync(path.join(home,'live-compact/disabled')),true)
+ await new Promise(r=>setTimeout(r,30))
+ fs.writeFileSync(file,JSON.stringify({mode:'penro',autoUpdate:false,keepRounds:6}))
+ ctl.syncSettings()
+ assert.equal(ctl.status(null).options.keepRounds,6)
+ assert.equal(fs.existsSync(path.join(home,'live-compact/disabled')),false)
+ assert.equal(ctl.status(null).options.mode,'penro')
+ ctl.close()
+ console.log('关闭、重新启用和自定义最近轮数验证通过')
+}
+go().catch(e=>{console.log(e.message.slice(0,250),e.stack.split('\n').slice(-3),e.detail||'');process.exitCode=1}).finally(()=>{p.close();db.close()})

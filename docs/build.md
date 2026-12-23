@@ -1,0 +1,70 @@
+# Windows 构建与验证
+
+适用目标为 Windows x64。本项目将源码、构建树和运行目录分开。以下命令从仓库根目录执行，建议克隆到短路径。
+
+## 1. 工具与本机材料
+
+- PowerShell 7、Git、Python 3.11+、Node.js 24 和 npm。
+- Rust MSVC x64 工具链、Visual Studio 2022 C++ 构建工具、Windows SDK、CMake、.NET Framework 4.x 的 C# 编译器和 System.Speech。当前版本使用 Rust 1.99.1 构建过。建议从 x64 Developer PowerShell 启动 PowerShell 7。
+- [OpenAI Codex 上游源码](https://github.com/openai/codex)，固定提交 `50c90d2e9294930c2a5ee77eb106498f1e2a096e`。
+- 完整装配时另需下方列出的固定引擎、Electron 及本机商店窗口。仓库没有附带这些程序。
+
+## 2. 准备源码
+
+```powershell
+git -c core.longpaths=true -c core.autocrlf=false clone --depth 1 --single-branch --branch rust-v0.177.4 https://github.com/openai/codex.git upstream
+python scripts/prepare.py --upstream upstream --check
+python scripts/prepare.py --upstream upstream
+npm ci --prefix desktop/resources/app/compact --ignore-scripts --no-audit --no-fund
+```
+
+已有该版本的 Git 仓库时，可以传入它的路径，不需要重新克隆。脚本不会改它的工作树。生成的目录位于 `build/`，已有同名目录时停止，避免覆盖本地改动。可以用 `--variant official`、`custom` 或 `voice` 单独准备一组。只做 `--check` 时不生成构建树。
+
+| 构建树 | 补丁顺序 |
+| --- | --- |
+| `build/official` | `01-live-compact` → `02-instructions` → `03-native` → `04-context-official` |
+| `build/custom` | `01-live-compact` → `02-instructions` → `04-context-custom` |
+| `build/voice` | 直接使用固定版上游库 |
+
+两份 `04` 补丁互斥。Rust 入口的路径依赖是相对于生成后的目录设计的，请勿在 `crates/` 中直接执行构建命令。输入源文件要改在 `crates/` 或 `patches/` 中，重新准备后才会反映到新构建树。
+
+## 3. 编译
+
+```powershell
+.\scripts\build.ps1 -Jobs 3
+```
+
+C# 辅助程序写入 `build/helpers`。Rust 程序写入 `build/target/release`。只需 C# 时用 `-HelpersOnly`，已缓存 Cargo 依赖时可用 `-Offline`。构建脚本按四份锁文件编译，不修改正在运行的程序。
+
+## 4. 准备本机运行时
+
+1. 使用 [Codex 0.177.4 的 Windows x64 发行包](https://github.com/openai/codex/releases/tag/rust-v0.177.4)。候选文件名、来源和原始摘要见 [runtime-sources.json](../scripts/runtime-sources.json)。解压后找到直接包含 `codex-package.json`、`bin`、`codex-path` 和 `codex-resources` 的目录，作为 `--engine`。如果缺少 `codex-windows-sandbox-service.exe`，可将同一版本的独立服务程序解压后用 `--service` 指定。
+2. 准备 [Electron 45.4.1](https://github.com/electron/electron/releases/tag/v45.4.1) 的 Windows x64 分发目录。`--electron` 指向包含 `electron.exe`、`version`、`locales` 等文件的解压目录。
+3. 安装可用的 OpenAI Windows 商店版。装配工具会通过本机应用包信息和发布者签名寻找界面资源。已验证的快照为 `26.1215.5372.0`。没有找到匹配的包时会停止，不修改商店目录的权限。
+
+下列路径是示例，请替换为本机实际位置：
+
+```powershell
+node scripts/package.cjs --engine "D:\sdk\codex-0.177.4" --electron "D:\sdk\electron-45.4.1"
+```
+
+默认输出为 `dist/Codex-0.177.4`。可另行传入 `--service`、`--out` 或 `--binaries`，后者指向四个 Rust 可执行文件所在的目录。脚本校验 [pin.json](../desktop/resources/app/pin.json) 中的引擎文件，创建独立运行目录，按本次编译结果生成两个服务摘要。输出位置必须尚不存在。失败时请检查提示，避免将半成品用于日常工作。
+
+## 5. 验证和运行
+
+```powershell
+node --no-warnings tests/run.cjs
+node --no-warnings tests/run.cjs --integration
+```
+
+自定义输出位置时，在测试前将 `$env:LC_RUN_ROOT` 设置为该位置的绝对路径。基础检查只需要 Node.js。集成测试需要完整装配；使用独立的临时项目、`CODEX_HOME` 和回环模型，结果来自合成请求。临时文件位于 `tests/.tmp/`。此目录及构建产物均由 Git 忽略。
+
+完整测试通过后，可先用一个独立的数据目录启动：
+
+```powershell
+$env:CODEX_HOME = Join-Path $env:LOCALAPPDATA 'CodexStudio-Sandbox'
+New-Item -ItemType Directory -Force -Path $env:CODEX_HOME | Out-Null
+& '.\dist\Codex-0.177.4\desktop\Codex Studio.exe' --official
+```
+
+测试前退出之前的 Studio 副本，以免已运行的窗口接管新入口。日常配置和各入口说明见[使用与统计](usage.md)。

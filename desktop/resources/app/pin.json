@@ -1,0 +1,77 @@
+{
+  "version": "0.177.4",
+  "pins": {
+    "codex.exe": {
+      "p": "bin/codex.exe",
+      "sha": "a7e945068d6eee4c2f6ffbaf0e7532fb1f2fbee787f87c967c0303d81a19b03b"
+    },
+    "codex-code-mode-host.exe": {
+      "p": "bin/codex-code-mode-host.exe",
+      "sha": "62e3c8308cdfdb0bfe300108b10ca33fbd8ca1dc9bd6bf8c9d408501f1a85be6"
+    },
+    "codex-command-runner.exe": {
+      "p": "codex-resources/codex-command-runner.exe",
+      "sha": "b5933ab6a17e6226f36ad45631aa387ae6951d0935a2ab1eeb94f05d23b08a8b"
+    },
+    "codex-windows-sandbox-setup.exe": {
+      "p": "codex-resources/codex-windows-sandbox-setup.exe",
+      "sha": "f136a2e50461c972a9fd5547aa9a29e5387db9657a4f7088acec691ff3c6a123"
+    },
+    "codex-windows-sandbox-service.exe": {
+      "p": "codex-resources/codex-windows-sandbox-service.exe",
+      "sha": "cf4ccbf91524bbaac02470655cee08a6fadb04af9059813fe680feb709fca37e"
+    },
+    "rg.exe": {
+      "p": "codex-path/rg.exe",
+      "sha": "a140ac0ec5346e6aa59e13bdb09f001237632bafcede54c13b885e08efcecf64"
+    }
+  },
+  "files": {
+    "codex-package.json": "df2a86a9e92a784b587b1a28211cd24e8a4d50b18f0dff900b5b267548d80174",
+    "bin/codex-code-mode-host.exe": "62e3c8308cdfdb0bfe300108b10ca33fbd8ca1dc9bd6bf8c9d408501f1a85be6",
+    "bin/codex.exe": "a7e945068d6eee4c2f6ffbaf0e7532fb1f2fbee787f87c967c0303d81a19b03b",
+    "codex-path/rg.exe": "a140ac0ec5346e6aa59e13bdb09f001237632bafcede54c13b885e08efcecf64",
+    "codex-resources/codex-command-runner.exe": "b5933ab6a17e6226f36ad45631aa387ae6951d0935a2ab1eeb94f05d23b08a8b",
+    "codex-resources/codex-windows-sandbox-service.exe": "cf4ccbf91524bbaac02470655cee08a6fadb04af9059813fe680feb709fca37e",
+    "codex-resources/codex-windows-sandbox-setup.exe": "f136a2e50461c972a9fd5547aa9a29e5387db9657a4f7088acec691ff3c6a123",
+    "codex-resources/voice/manifest.json": "e9dc408225d9f91bbc00a40e39ab5ddbdd60b572adec07ba54d038e98362072d",
+    "codex-resources/voice/NOTICE.md": "473fcf8ccb68ce726111d016d133f0555adba730d057591512f3f71fb46aeb6e",
+    "codex-resources/voice/runtime.json": "faed0b78602de54d8c9fb721cad79876c0245e28d45e4ab4c5a76545772419f2",
+    "codex-resources/voice/sources.json": "5613f37012effc3e28cdad52a7c88b9098aaaf7aae43f3cb7199f55ffbb15908",
+    "codex-resources/voice/windows-crt.json": "d16939bc85da395ded5411724fed84ffd36810b78d47c756cf094b0956bc3892",
+    "codex-resources/voice/bin/codex-voice-host.exe": "e0c033cbe4cdf0fa00861433d8065f0861c6d1b36f158a3bbf73e66bbe635c74",
+    "codex-resources/voice/bin/gio-2.0-0.dll": "2a93255d7f03206e8392863107e815499741151153734c6256d57fbd2ecfa500",
+    "codex-resources/voice/bin/glib-2.0-0.dll": "f499dd45941dc2fec1fc4ed99be3e53569e013431d0cc2c67b89c6b5dbca1f19",
+    "codex-resources/voice/bin/gmodule-2.0-0.dll": "7c962a2b6c300e51e575c7a099c23dbcf999e58ab1a019923a9891d4b817cad1",
+    "codex-resources/voice/bin/gobject-2.0-0.dll": "bdbc14891efae0a2d7e6b14e54fa6c59ee73b56d5a284c3d9272834b1757c94f",
+    "codex-resources/voice/bin/gstapp-1.0-0.dll": "0c07570f0ac31a8574313807a48d730666dc74fafd518d946598662c4a8148c7",
+    "codex-resources/voice/bin/gstapp.dll": "4090f9389b045d3c20bc333f3e2d305969eccca5d41d4dae7d243f50184b4bc2",
+    "codex-resources/voice/bin/gstaudio-1.0-0.dll": "719b27211f0f7fefac7f6cf3a864aa8afe8e2bd6b32c574f276ed293c4eb4169",
+    "codex-resources/voice/bin/gstaudioconvert.dll": "b906ace320c14d427442693bc81ddf1be819944d704a4286d290e4f76b35c055",
+    "codex-resources/voice/bin/gstaudioresample.dll": "daeed48b0b0ea09c0314aaf19ce1baf8475f6445c02cbc75c0eb5351102f0021",
+    "codex-resources/voice/bin/gstbase-1.0-0.dll": "19eac56a7a3ee9e30930d7d615ebe25bcf8a02eda23a169483a94d3b40596533",
+    "codex-resources/voice/bin/gstcoreelements.dll": "6e898a92c71f45b21c2638a62d11ebdeff445f021d97bd71e2af705338fc6b14",
+    "codex-resources/voice/bin/gstnet-1.0-0.dll": "53ad1648ec9fa5f8ecc02fe917018fb0435da00e1a2b691494841217a80e12c5",
+    "codex-resources/voice/bin/gstopus.dll": "9057c9bab8ece2fbc8741a2235f5969750ff7e8580e01fa4a11812429a0b15c8",
+    "codex-resources/voice/bin/gstpbutils-1.0-0.dll": "adb20e047742c8230d1c80ae9a9781d1ce33d3f1581826b72db6633ce9abe739",
+    "codex-resources/voice/bin/gstreamer-1.0-0.dll": "6baf8840239e769c89716fb3ba4d324843ef997ffefe6230221cb88a5e612a19",
+    "codex-resources/voice/bin/gstrtp-1.0-0.dll": "22f9a51fecda2c22d630d282cdf557a63dfd8fb447d2547052ff396831fc2887",
+    "codex-resources/voice/bin/gstrtp.dll": "39ef9ff14620e860b109b31729c31f28514fa4df4f99ea36004bbc9dbd47eea2",
+    "codex-resources/voice/bin/gstrtpmanager.dll": "2105ae38f012761f9dbd2ef7b7e6249d170c8d8385b0f9e13c0cafc96dace0f5",
+    "codex-resources/voice/bin/gsttag-1.0-0.dll": "1b48ce32e2748e5fefb52b83e1e262c45cf81eef0aa4cba3352c95e274065600",
+    "codex-resources/voice/bin/gstvideo-1.0-0.dll": "ceaab18b391dbf8c81f385c03a2115ecf45e1f7bb5b53fd4993b6cc458c73c12",
+    "codex-resources/voice/bin/intl-8.dll": "445ac06d26fa4fb1b33079e3c64052c91812a797aa984c2f3b79f1af6c57be3d",
+    "codex-resources/voice/bin/libffi-8.dll": "739a1e74d812fbca2d4bd7cbce08909173e5e870cc987a7367e60001fd527e68",
+    "codex-resources/voice/bin/opus.dll": "c0558e3ba250c273a114aad4a65291ab22aa7f251ced6a0905e81e77bb3f0f31",
+    "codex-resources/voice/bin/pcre2-8.dll": "e40b93311816f98dc04a7b3162d23a74869e2870867a4cf194c9b88b5bd38041",
+    "codex-resources/voice/bin/vcruntime140.dll": "184146852727a9db4eea06178716bec3cdbb1015c911f6b0f915b184ad7775b2",
+    "codex-resources/voice/bin/z.dll": "31c3dc0f53e9c70ccd3d7cb8957a94a0298344ee5d8ffc02c26acee434e15245",
+    "codex-resources/voice/licenses/LGPL-2.1.txt": "c7ce1276717604c29c5469179a2f368eac42846557be671bb52f4e16e884b2ad",
+    "codex-resources/voice/licenses/libffi.txt": "e2a9b884b1c5d718efd6121457a1fbe7ece431352ca75c901260cef2e7d040e5",
+    "codex-resources/voice/licenses/Opus.txt": "cbd8bd07329a234413710c02b19d22c0cf78fc451882593e817130779b5455e3",
+    "codex-resources/voice/licenses/PCRE2.md": "4195c519dcfe4a4ffedc4b8ccc5d49e4dd02efd5ece6b69a4fba5d20080902a9",
+    "codex-resources/voice/licenses/proxy-libintl.txt": "aa092600e3f475f0a55821fb9c529583d8e23e41bf0461254f02fcf94d3a32c2",
+    "codex-resources/voice/licenses/sljit.txt": "37c7a090fc61388430d63fc97bf8a22ffce92d3ca2249aac572cfaf411d3070f",
+    "codex-resources/voice/licenses/zlib.txt": "439c75ab12b340c5362b9d4b08ff05ec3a4d0eb7667a6fff49a9b16d8795c78e"
+  }
+}

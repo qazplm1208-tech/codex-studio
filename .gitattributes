@@ -1,0 +1,6 @@
+* text=auto eol=lf
+*.cmd text eol=crlf
+*.patch -text
+*.lock text eol=lf
+desktop/resources/app/vendor/** -text linguist-vendored
+desktop/resources/app/compact/upstream/** -text linguist-vendored

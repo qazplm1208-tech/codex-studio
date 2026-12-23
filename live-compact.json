@@ -1,0 +1,22 @@
+{
+  "mode": "hybrid",
+  "autoUpdate": true,
+  "midTurn": true,
+  "minTokens": 20000,
+  "midTokens": 48000,
+  "keepRounds": 3,
+  "keepRoundTokens": 32000,
+  "chunkMin": 1000,
+  "chunkMax": 32000,
+  "ingressMinTokens": 0,
+  "bigGate": 650000,
+  "maxMB": 256,
+  "usageStats": true,
+  "usageRetentionDays": 60,
+  "deduplicate": true,
+  "repeatMinBytes": 1024,
+  "protectPrefix": true,
+  "minCutBenefit": 2000,
+  "lazyInputs": true,
+  "diagnosticPreview": true
+}

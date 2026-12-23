@@ -1,0 +1,31 @@
+{
+  "codex": "0.177.4",
+  "commit": "50c90d2e9294930c2a5ee77eb106498f1e2a096e",
+  "electron": "45.4.1",
+  "platform": "win32-x64",
+  "assets": {
+    "codex-npm-win32-x64-0.177.4.tgz": {
+      "url": "https://github.com/openai/codex/releases/download/rust-v0.177.4/codex-npm-win32-x64-0.177.4.tgz",
+      "sha256": "1974a4c0f4d21b92f01a957c4f98b638abf82c98232c66830743048e4dcbffb1"
+    },
+    "codex-package-x86_64-pc-windows-msvc.tar.gz": {
+      "url": "https://github.com/openai/codex/releases/download/rust-v0.177.4/codex-package-x86_64-pc-windows-msvc.tar.gz",
+      "sha256": "16e5d6075f1df947e1df994eef322f18b5fadba095ea61ad60b70d4553c8526a"
+    },
+    "codex-windows-sandbox-service-x86_64-pc-windows-msvc.exe": {
+      "url": "https://github.com/openai/codex/releases/download/rust-v0.177.4/codex-windows-sandbox-service-x86_64-pc-windows-msvc.exe",
+      "sha256": "cf4ccbf91524bbaac02470655cee08a6fadb04af9059813fe680feb709fca37e"
+    },
+    "codex-windows-sandbox-service-x86_64-pc-windows-msvc.exe.zip": {
+      "url": "https://github.com/openai/codex/releases/download/rust-v0.177.4/codex-windows-sandbox-service-x86_64-pc-windows-msvc.exe.zip",
+      "sha256": "fa0d013f11c6c79c3941057b38775b5259ef1299c38eef801abb50d0c8ace7dd"
+    }
+  },
+  "npm": {
+    "tarball": "https://registry.npmjs.org/@openai/codex/-/codex-0.177.4-win32-x64.tgz",
+    "integrity": "sha512-DYswDG//5F6E1/a5g16ymZV5lx5/zdhiY0tIMGqj2mYOD2/LO3/ymubqjP/HFdMfYv3Lx30mYrz8Fx/YscL+dg==",
+    "shasum": "7f27673d0790f2d70a8991d7c1b0612688c87c36",
+    "unpackedSize": 492126847,
+    "fileCount": 47
+  }
+}
