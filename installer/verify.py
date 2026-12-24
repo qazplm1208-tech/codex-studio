@@ -14,6 +14,8 @@ def require(value, message):
         raise ValueError(message)
 
 def check(stage, setup, seven):
+    require(setup.name=='Codex-Studio-Setup-'+VERSION+'-x64.exe','发布文件名与 Studio 版本不匹配')
+    require(json.loads((stage/'payload/desktop/resources/app/package.json').read_text('utf-8-sig'))['version']==VERSION,'启动器版本与安装器不匹配')
     index=stage/'payload.json'
     payload=json.loads(index.read_text(encoding='utf8'))
     files=payload['files']

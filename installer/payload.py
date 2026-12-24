@@ -11,7 +11,9 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 APP = ROOT / 'desktop/resources/app'
-VERSION = '0.177.4-c1'
+VERSION = json.loads((APP/'package.json').read_text('utf-8-sig'))['version']
+if not re.fullmatch(r'0\.177\.4-c[1-9][0-9]{0,4}',VERSION) or int(VERSION.split('-c')[1])>65535:
+    raise ValueError('Studio 版本与固定 0.177.4 引擎不匹配')
 RUNTIME = ('chrome_100_percent.pak','chrome_200_percent.pak','d3dcompiler_47.dll','dxcompiler.dll',
            'electron_wer.dll','ffmpeg.dll','icudtl.dat','LICENSE','LICENSES.chromium.html',
            'resources.pak','snapshot_blob.bin','v8_context_snapshot.bin','version',

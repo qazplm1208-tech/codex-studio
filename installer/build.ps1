@@ -26,7 +26,10 @@ if(!$OutputDirectory){$OutputDirectory=Join-Path $repo 'dist\release'}
 $dest=[IO.Path]::GetFullPath($OutputDirectory)
 if(Test-Path -LiteralPath $dest){throw '请指定尚不存在的打包目录，已有版本不会被覆盖。'}
 $stage=Join-Path $dest 'stage'
-$stem='Codex-Studio-Setup-0.177.4-c1-x64.exe'
+$version=(Get-Content -LiteralPath (Join-Path $repo 'desktop\resources\app\package.json') -Raw -Encoding UTF8 | ConvertFrom-Json).version
+if($version -cnotmatch '^0\.177\.4-c([1-9][0-9]{0,4})$' -or [int]$Matches[1] -gt 65535){throw 'Studio 版本号无效，不能生成安装器。'}
+$fileVersion=$version.Replace('-c','.')
+$stem="Codex-Studio-Setup-$version-x64.exe"
 $setup=Join-Path $dest $stem
 $tool=Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 $env:PYTHONUTF8='1'
@@ -38,7 +41,7 @@ foreach($pair in @(@('service',$Service),@('binaries',$Binaries),@('modules',$Mo
 if($LASTEXITCODE){throw '不能生成安装材料。'}
 & $tool /nologo /utf8output /codepage:65001 /platform:x64 /target:winexe /optimize+ /reference:System.Web.Extensions.dll /reference:Microsoft.CSharp.dll "/win32manifest:$PSScriptRoot\SetupHost.manifest" "/out:$stage\SetupHost.exe" "$stage\BuildInfo.cs" "$PSScriptRoot\SetupHost.cs"
 if($LASTEXITCODE){throw '装配程序编译失败。'}
-& $exe /INPUTCHARSET UTF8 /V3 "/DSTAGE=$stage" "/DOUTPUT=$setup" (Join-Path $PSScriptRoot 'Studio.nsi')
+& $exe /INPUTCHARSET UTF8 /V3 "/DVERSION=$version" "/DFILEVERSION=$fileVersion" "/DSTAGE=$stage" "/DOUTPUT=$setup" (Join-Path $PSScriptRoot 'Studio.nsi')
 if($LASTEXITCODE -or !(Test-Path -LiteralPath $setup -PathType Leaf)){throw '未生成完整安装包。'}
 & $Python (Join-Path $PSScriptRoot 'verify.py') --stage $stage --installer $setup
 if($LASTEXITCODE){throw '发行文件未通过解压与校验，禁止上传。'}

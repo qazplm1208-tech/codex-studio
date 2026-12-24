@@ -5,7 +5,7 @@ const fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypt
 const {Readable,Transform}=require('node:stream')
 const {pipeline}=require('node:stream/promises')
 const {spawn}=require('node:child_process')
-const CURRENT='0.177.4-c1'
+const CURRENT=require('./package.json').version
 const REPO='qazplm1208-tech/codex-studio'
 const HOME='https://github.com/'+REPO+'/releases'
 const API='https://api.github.com/repos/'+REPO+'/releases/latest'

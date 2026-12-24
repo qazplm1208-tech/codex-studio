@@ -9,6 +9,8 @@ param(
 $ErrorActionPreference='Stop'
 $installerPath=(Resolve-Path -LiteralPath $Installer).Path
 $root=Split-Path -Parent $PSScriptRoot
+$version=(Get-Content -LiteralPath (Join-Path $root 'desktop\resources\app\package.json') -Raw -Encoding UTF8 | ConvertFrom-Json).version
+if((Split-Path -Leaf $installerPath) -cne "Codex-Studio-Setup-$version-x64.exe"){throw '安装器版本或名称与源码不符。'}
 if(!$IsWindows -or ![Environment]::Is64BitProcess){throw '需要 Windows x64 与 PowerShell 7'}
 if(!$Scratch){$Scratch=[IO.Path]::GetTempPath()}
 $base=(Resolve-Path -LiteralPath $Scratch).Path
@@ -26,7 +28,7 @@ function Assert-PortableInstall {
     if(!(Test-Path -LiteralPath $state -PathType Leaf)){throw '缺少安装清单'}
     $meta=Get-Content -LiteralPath $state -Raw -Encoding utf8 | ConvertFrom-Json
     $actual=(Resolve-Path -LiteralPath $destination).Path
-    if($actual -ne $expected -or $meta.root -ne $expected -or !$meta.portable -or $meta.product -ne 'CodexStudio.Windows.x64.01774' -or $meta.version -ne '0.177.4-c1'){throw '安装目录或清单身份不符合预期'}
+    if($actual -ne $expected -or $meta.root -ne $expected -or !$meta.portable -or $meta.product -ne 'CodexStudio.Windows.x64.01774' -or $meta.version -cne $version){throw '安装目录或清单身份不符合预期'}
     $target=Get-Item -LiteralPath $actual
     if($target.Parent.Name -ne $job -or $target.Parent.Parent.FullName -ne $base -or ($target.Attributes -band [IO.FileAttributes]::ReparsePoint) -or ($target.Parent.Attributes -band [IO.FileAttributes]::ReparsePoint)){throw '测试目录发生变化'}
     if($registered -ne (Test-Path -LiteralPath $record)){throw '便携安装不应改变注册状态'}

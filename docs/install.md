@@ -25,7 +25,7 @@ Get-FileHash -Algorithm SHA256 -LiteralPath '.\Codex-Studio-Setup-0.177.4-c1-x64
 
 - 启动后默认沿用 `CODEX_HOME` 或当前用户的 `.codex`，与原版共用聊天、配置和登录状态。不同版本的历史库格式可能不同。重要数据请先备份，避免两边同时操作同一会话。安装和卸载程序不会迁移或清空聊天。
 - 本版包含精简指令。部分模型级确认文字与官方默认值不同。请先了解[窗口、权限与用量](usage.md)。
-- 桌面同步只更新符合清单和连接检查的商店界面组件。引擎保持 0.177.4。压缩策略单独更新。Studio 在启动时检查 GitHub Release，有新版会提示。只有选择“下载并安装”才获取文件并校验 SHA-256，再打开安装向导。选择“稍后”可以照常启动。设置 checkStudioUpdates 为 false 可关闭此项。
+- 桌面同步只更新符合清单和连接检查的商店界面组件。引擎保持 0.177.4。压缩策略单独更新。Studio 在启动时检查 GitHub Release，有新版会提示。只有选择“下载并安装”才获取文件并校验 SHA-256，再打开安装向导。选择“稍后”可以照常启动。在安装目录的 `live-compact.json` 中将 `checkStudioUpdates` 设为 `false` 可关闭此项。
 - 从 Windows 的“已安装的应用”或安装目录的 `Uninstall.exe` 卸载。保留用户的 `.codex` 与 `%LOCALAPPDATA%\CodexPinned-0.177.4` 数据。
 
 ## 静默部署及独立验证

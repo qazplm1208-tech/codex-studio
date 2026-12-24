@@ -19,17 +19,22 @@ SetOverwrite off
 !ifndef OUTPUT
  !error "请指定输出文件 OUTPUT"
 !endif
-!define VERSION "0.177.4-c1"
+!ifndef VERSION
+ !error "请从打包脚本传入 Studio 版本"
+!endif
+!ifndef FILEVERSION
+ !error "请从打包脚本传入 Windows 文件版本"
+!endif
 Name "Codex Studio ${VERSION}"
 Caption "Codex Studio 安装向导"
 OutFile "${OUTPUT}"
 InstallDir "$LOCALAPPDATA\Programs\Codex Studio"
 BrandingText "Codex Studio  ·  Windows x64  ·  非官方项目"
-VIProductVersion "0.177.4.1"
+VIProductVersion "${FILEVERSION}"
 VIAddVersionKey "ProductName" "Codex Studio"
 VIAddVersionKey "FileDescription" "Codex Studio Windows x64 安装程序"
 VIAddVersionKey "ProductVersion" "${VERSION}"
-VIAddVersionKey "FileVersion" "0.177.4.1"
+VIAddVersionKey "FileVersion" "${FILEVERSION}"
 VIAddVersionKey "LegalCopyright" "Codex Studio contributors. Third-party notices included."
 VIAddVersionKey "CompanyName" "qazplm1208-tech"
 

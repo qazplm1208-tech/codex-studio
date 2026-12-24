@@ -60,7 +60,9 @@ async function test(opts={}){
  return {...stats,answer}
 }
 async function main(){
- assert.equal(CURRENT,'0.177.4-c1')
+ assert.match(CURRENT,/^0\.177\.4-c[1-9]\d{0,4}$/)
+ assert.equal(CURRENT,require('../desktop/resources/app/package.json').version)
+ assert.equal(CURRENT,require(path.join(rootPath,'desktop/resources/app/package.json')).version)
  assert.ok(r.newer('0.177.4-c10','0.177.4-c9')&&!r.newer(CURRENT)&&!r.newer('0.177.3-c57'))
  assert.ok(!r.newer('0.177.5-beta')&&!r.newer('0.177.4-c02')&&r.newer('0.178.0'))
  assert.ok(r.candidate(release))

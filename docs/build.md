@@ -79,4 +79,15 @@ New-Item -ItemType Directory -Force -Path $env:CODEX_HOME | Out-Null
 .\installer\build.ps1 -Engine 'D:\sdk\codex-0.177.4' -Electron 'D:\sdk\electron-45.4.1' -MakeNSIS 'C:\Program Files (x86)\NSIS\makensis.exe'
 ```
 
-输出位于 `dist/release/`。只发布安装器和 `SHA256SUMS.txt`。脚本会验证固定文件、编译安装辅助程序、生成安装包，并通过 7-Zip 独立解压校验每个载荷文件。不要公开中间目录。发布新构建时，请同步更新 installer/payload.py、installer/Studio.nsi、desktop/resources/app/studio-release.cjs 和相关测试中的版本号。新标签使用 v0.177.4-c2 这样的格式，安装器文件名使用 Codex-Studio-Setup-0.177.4-c2-x64.exe 这样的格式。发布页须为正式版且 GitHub 已生成 SHA-256。用[独立目录模式](install.md)试装时，可将 `LC_RUN_ROOT` 设置为试装目录后执行集成测试。
+输出位于 `dist/release/`。只发布安装器和 `SHA256SUMS.txt`。脚本会验证固定文件、编译安装辅助程序、生成安装包，并通过 7-Zip 独立解压校验每个载荷文件。不要公开中间目录。试装使用随机中文目录，不会覆盖现有安装：
+
+```powershell
+$version=(Get-Content -LiteralPath '.\desktop\resources\app\package.json' -Raw -Encoding UTF8 | ConvertFrom-Json).version
+.\installer\smoke.ps1 -Installer ".\dist\release\Codex-Studio-Setup-$version-x64.exe" -Integration -Upgrade
+```
+
+## 7. 让已安装的客户端收到更新提示
+
+1. 将 [应用清单](../desktop/resources/app/package.json) 中的 `version` 递增，例如从 `0.177.4-c1` 改为 `0.177.4-c2`。启动器、安装向导、安装记录和文件名均读取该版本；不要改固定引擎清单。同步 README 和安装文档中的下载链接。
+2. 完成打包、独立解压校验和试装后，推送源码。以该提交创建正式 Release，例如 `v0.177.4-c2`。先在草稿中上传 `Codex-Studio-Setup-0.177.4-c2-x64.exe` 与 `SHA256SUMS.txt`，核对 GitHub 返回的文件大小和 SHA-256，再发布为最新正式版。
+3. 仅推送代码、标签、草稿或预发布版不会触发安装提示。旧版启动器只接收此仓库更新的正式版，且必须同时满足预期文件名、下载来源、大小和摘要要求。
