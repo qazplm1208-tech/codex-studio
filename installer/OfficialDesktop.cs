@@ -154,7 +154,7 @@ if($env:STUDIO_SIGNED_PACKAGE) {
 } else {
   foreach($rel in 'ChatGPT.exe','resources\skydive\Skydive.exe') {
     $sig=Get-AuthenticodeSignature -LiteralPath (Join-Path $env:STUDIO_SIGNED_APP $rel)
-    if($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch '(^|, )O=""?OpenAI(?:[ ,]|$)'){exit 8}
+    if($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch '(^|, )O=\x22?OpenAI(?:[ ,]|$)'){exit 8}
   }
 }
 Write-Output 'VERIFIED'";
