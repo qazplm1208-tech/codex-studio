@@ -1,0 +1,96 @@
+diff --git a/codex-rs/core/src/session/inject.rs b/codex-rs/core/src/session/inject.rs
+--- a/codex-rs/core/src/session/inject.rs
++++ b/codex-rs/core/src/session/inject.rs
+@@ -258,17 +258,89 @@
+         turn_context: &TurnContext,
+         items: Vec<ResponseItemEnvelope>,
+     ) -> std::io::Result<u64> {
++// 仅接受接续助手进程在全新空会话里提交的、用户确认过的一段本地笔记。
++        // 普通注入、运行中的任务、代理、恢复中的旧会话及多媒体完全沿用上游处理。
++        let note = match items.as_slice() {
++            [one] if !self.is_resumed
++                && !turn_context.config.ephemeral
++                && matches!(turn_context.session_source, codex_protocol::protocol::SessionSource::VSCode)
++                && std::env::var_os("CODEX_STUDIO_CHECKPOINT_IMPORT").as_deref() == Some(std::ffi::OsStr::new("1")) =>
++            {
++                match &one.item {
++                    ResponseItem::Message { role, content, .. } if role == "user" => {
++                        match content.as_slice() {
++                            [codex_protocol::models::ContentItem::InputText { text }]
++                                if text.starts_with("【Codex Studio 本机续接记录】\n") && text.len() <= 48 * 1024 =>
++                                Some(text.clone()),
++                            _ => None,
++                        }
++                    }
++                    _ => None,
++                }
++            }
++            _ => None,
++        };
++        let note = if note.is_some() && self.clone_history().await.raw_items()
++            .any(crate::context_manager::is_user_turn_boundary) {
++            None
++        } else { note };
+         let (items, images) = self
+             .prepare_input_items(turn_context, turn_context.model_info(), items)
+             .await?;
+-        Ok(self
++        let seq = self
+             .record_prepared_conversation_items(
+                 turn_context,
+                 turn_context.model_info(),
+                 items,
+                 images,
+-            )
+-            .await)
++            ).await;
++        if let Some(text) = note {
++            // 使用正式的历史写入接口同步可见的用户记录；不提交推理、不生成助手回复。
++            use codex_history::RolloutItem;
++            use codex_protocol::items::{TurnItem, UserMessageItem};
++            use codex_protocol::protocol::{EventMsg, ItemCompletedEvent, TurnCompleteEvent, TurnStartedEvent};
++            use codex_protocol::user_input::UserInput;
++            let turn_id = turn_context.sub_id.clone();
++            let now = chrono::Utc::now();
++            let item = TurnItem::UserMessage(UserMessageItem::new(&[
++                UserInput::Text { text, text_elements: Vec::new() },
++            ]));
++            let events = [
++                RolloutItem::EventMsg(EventMsg::TurnStarted(TurnStartedEvent {
++                    turn_attribution: None,
++                    turn_id: turn_id.clone(),
++                    client_turn_id: None,
++                    root_turn_id: Some(turn_id.clone()),
++                    trace_id: None,
++                    started_at: Some(now.timestamp()),
++                    model_context_window: turn_context.model_context_window(),
++                    collaboration_mode_kind: turn_context.mode(),
++                })),
++                RolloutItem::EventMsg(EventMsg::ItemCompleted(ItemCompletedEvent {
++                    thread_id: self.thread_id(),
++                    turn_id: turn_id.clone(),
++                    item,
++                    content_token_count: None,
++                    started_at_ms: Some(now.timestamp_millis()),
++                    completed_at_ms: now.timestamp_millis(),
++                })),
++                RolloutItem::EventMsg(EventMsg::TurnComplete(TurnCompleteEvent {
++                    root_turn_id: Some(turn_id.clone()),
++                    turn_id,
++                    client_turn_id: None,
++                    last_agent_message: None,
++                    error: None,
++                    started_at: Some(now.timestamp()),
++                    completed_at: Some(now.timestamp()),
++                    duration_ms: Some(0),
++                    time_to_first_token_ms: None,
++                })),
++            ];
++            if !self.persist_rollout_items(&events).await {
++                return Err(std::io::Error::other("本机续接记录未能写入新会话"));
++            }
++        }
++        Ok(seq)
+     }
+
+     pub(crate) fn annotate_client_response_item(

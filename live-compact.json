@@ -19,5 +19,12 @@
   "minCutBenefit": 2000,
   "lazyInputs": true,
   "diagnosticPreview": true,
-  "checkStudioUpdates": true
+  "checkStudioUpdates": true,
+  "cacheDiagnostics": true,
+  "incrementalDiff": true,
+  "checkpointResume": true,
+  "resumeIdleMinutes": 180,
+  "resumeMinTokens": 160000,
+  "autoBackup": true,
+  "backupRetention": 3
 }

@@ -1,6 +1,7 @@
 'use strict'
 // 只缓存当前进程和会话里的纯文本。摘要用于定位，实际替换还要逐段验证。
 const {hash}=require('./vault.cjs')
+const {delta}=require('./delta.cjs')
 const MAX=48*1024*1024,TTL=180000
 class TextBank{
  constructor(max=MAX,ttl=TTL){this.max=max;this.ttl=ttl;this.map=new Map();this.bytes=0}
@@ -117,13 +118,16 @@ function duplicates(rows,options){
  if(!fresh.length)return out
  // 只检查本次请求里仍可见的最近 192 份读取结果，索引不跨会话或工作窗口。
  const candidates=rows.filter(r=>eligible(r,min)).slice(-192)
- const exact=new Map(),index=new Map()
+ const exact=new Map(),index=new Map(),latest=new Map()
  let chars=0
  for(const r of candidates){
+    const prior=r.source&&latest.get(r.source)
+    // 已归档的前一版仍可作精确基线，但绝不能拿本次同时返回、尚未发出的结果当作上一次。
+    if(r.source&&!r.captured)latest.set(r.source,r)
     if(r.captured&&!r.old&&out.length<24){
        const source=exact.get(r.name+'/'+r.digest)
        const item=source&&source.text===r.text&&!forbidden.test(r.text)
-          ?compactRepeat(r,source):overlap(r,index)
+          ?compactRepeat(r,source):((options.incrementalDiff!==false&&prior&&delta(r,prior))||overlap(r,index))
        if(item){out.push(item);continue}
     }
     if(r.old||r.current!==r.text)continue

@@ -143,7 +143,7 @@ function update(root,mode,source,running=isRunning,probe){
    if(!current.previous)throw Error('还没有可回退的界面版本')
    if(running(app))throw Error('请先关闭副本的原生界面和 Skydive')
    verifyApp(prev)
-   save(block,{version:current.version})
+   save(block,{version:current.version,at:Date.now(),reason:'已手动回退，暂停刚才的界面版本'})
    swap(root,prev)
    return {...info(root),status:'已切换到上一次保留的界面，已暂停自动安装刚回退的版本'}
  }
@@ -155,7 +155,10 @@ function update(root,mode,source,running=isRunning,probe){
    if(newer(held,floor))floor=held
  }
  const pkg=source?source():officialSource(root,mode,floor)
- if(!source&&!pkg.source)pkg.version=current.version
+ if(!source&&!pkg.source){
+   pkg.version=current.version
+   if(floor!==current.version)pkg.status='已暂停不兼容或已回退的界面；可手动重新检查。'
+ }
  try{return adopt(root,mode,pkg,running,probe,current,app,block)}
  finally{if(!source)clearStage(root,pkg.dir)}
 }
@@ -169,14 +172,19 @@ function adopt(root,mode,pkg,running,probe,current,app,block){
  try{
    copyFiles(app,stage,p=>!guiPath(p))
    copyFiles(pkg.dir,stage,guiPath)
-   verifyApp(stage)
+   try{verifyApp(stage)}
+   catch(e){
+     save(block,{version:pkg.version,at:Date.now(),reason:'候选界面组件不完整或与固定引擎不匹配'})
+     throw e
+   }
    save(join(stage,'studio-version.json'),{version:pkg.version,source:pkg.source,sha256:pkg.sha256,at:new Date().toISOString()})
    if(probe&&!probe(stage)){
-     save(block,{version:pkg.version})
+     save(block,{version:pkg.version,at:Date.now(),reason:'候选界面未能连接固定引擎'})
      throw Error('新版界面未能连接固定引擎，已保留现有版本')
    }
    if(running(app))throw Error('原生窗口已打开，暂不替换')
    swap(root,stage)
+   try{if(fs.existsSync(block)&&!fs.lstatSync(block).isSymbolicLink())fs.unlinkSync(block)}catch{}
    return {...info(root),status:'已同步官方界面，固定引擎未更改'}
  }finally{if(fs.existsSync(stage))clearStage(root,stage)}
 }

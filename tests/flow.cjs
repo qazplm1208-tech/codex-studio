@@ -11,6 +11,8 @@ for(const d of [home,cwd])fs.mkdirSync(d)
 const variant=process.argv.includes('--custom')?'custom':'official'
 const option=process.argv.includes('--code')?'code':'normal'
 const noStats=process.argv.includes('--no-stats')
+const noDiag=process.argv.includes('--no-diagnostics')
+const increment=process.argv.includes('--delta')
 const background=process.argv.includes('--background')
 const model='gpt-6.3-astra',delay=ms=>new Promise(r=>setTimeout(r,ms))
 const marker='LOCAL-PROBE-NEVER-IN-METRICS-'+Date.now()
@@ -69,7 +71,7 @@ const server=http.createServer(async(req,res)=>{
   sample.requests.push({n,stage,outputs,trigger})
   console.log('请求',n,stage,trigger?'压缩':'普通',outputs.map(o=>[o.id,o.bytes,o.text.includes('[shadow:')]))
   if(trigger)return emit(res,n,{type:'compaction',encrypted_content:'test_compaction_result'},true)
-  if(stage==='seed'&&n<=3)return emit(res,n,option==='code'?codeCall(n,n===3):action(n,'read_file',{number:n}))
+  if(stage==='seed'&&n<=3)return emit(res,n,option==='code'?codeCall(n,n===3):action(n,'read_file',{number:increment?1:n}))
   if(stage==='read'&&sample.requests.filter(r=>r.stage==='read').length===1)return emit(res,n,action(n,'live_compact_context',{action:'read',target:probe,offset:47,limit:1}))
   if(stage==='help'&&sample.requests.filter(r=>r.stage==='help').length===1)return emit(res,n,action(n,'live_compact_context',{action:'help'}))
   if(stage==='fail'&&sample.requests.filter(r=>r.stage==='fail').length===1)return emit(res,n,action(n,'read_file',{number:4}))
@@ -84,7 +86,7 @@ async function boot(){
  bridge=new Bridge(path.join(root,'engine/bin/codex.exe'),home,cwd,[],adapter)
  bridge.on('request',q=>{
    if(q.method==='item/tool/call'&&q.params.tool==='read_file'){
-     const num=q.params.arguments.number
+     const num=increment&&stage==='seed'?sample.tools.length+1:q.params.arguments.number
      sample.tools.push(num)
      const parts=[{type:'inputText',text:'Script completed\nWall time '+num+'.3 seconds\nOutput:\n'},{type:'inputText',text:num===3?delta:raw},{type:'inputText',text:'保留尾段_'+num}]
      if(num===5)parts.push({type:'inputImage',imageUrl:'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='})
@@ -97,14 +99,17 @@ async function boot(){
  bridge.on('event',e=>{
     if(e.method==='error')sample.errors.push((e.params.error?.message||'未知错误').slice(0,130))
     if(e.method==='turn/completed')sample.done.push(e.params.turn)
-    if(e.method==='item/completed'&&e.params.item?.type==='contextCompaction')sample.compact=true
+    if(e.method==='item/completed'&&e.params.item?.type==='contextCompaction'){
+       sample.compact=true
+       sample.compactTurn=e.params.turnId
+    }
     if(variant==='custom'&&e.method==='thread/tokenUsage/updated')ctl.track(e.params.threadId,e.params.tokenUsage)
  })
  const info=await bridge.start();assert.ok(info.userAgent.includes('/0.177.4 '))
 }
 async function send(s){
  stage=s
- const result=await bridge.rpc('turn/start',{threadId,model,effort:'ultra',input:[{type:'text',text:'本地验证 '+s,text_elements:[]}]})
+ const result=await bridge.rpc('turn/start',{threadId,model,effort:increment&&s==='help'?'high':'ultra',input:[{type:'text',text:'本地验证 '+s,text_elements:[]}]})
  for(let i=0;i<350&&!sample.done.some(t=>t.id===result.turn.id);i++)await delay(65)
  const t=sample.done.find(t=>t.id===result.turn.id)
  assert.ok(t?.status==='completed','会话未完成 '+s+' '+t?.status+' '+sample.errors.slice(-2))
@@ -137,6 +142,9 @@ async function go(){
    console.log('后台压缩检查',report.按请求类型.map(x=>[x.类型,x.请求,x.输入]))
    assert.ok(sample.requests.some(r=>r.trigger),'未收到预期的后台压缩触发')
    assert.equal(report.总计.请求,2)
+   assert.equal(report.统计覆盖.有前缀诊断的请求,2)
+   const bg=report.缓存异常.find(r=>r.类型==='后台压缩')
+   assert.ok(bg&&bg.连续一致项数===bg.之前项数&&bg.预估复用===35000)
    assert.equal(report.按请求类型.find(x=>x.类型==='后台压缩')?.输入,8101)
    assert.equal(report.压缩合计.请求,1)
    console.log('验证完成，独立核对未采纳的后台压缩用量')
@@ -148,7 +156,7 @@ async function go(){
  if(!a?.text.includes(marker)){console.log('输出分类',String(a?.text||'').slice(0,113));throw Error('没有收到预期的合成读取结果')}
  assert.equal(a.fields[1],raw,'首份正文必须保留')
  assert.ok(b.text.includes('[shadow:repeat:')&&b.fields[1].length<raw.length/2,'第二次读取没有缩短')
- assert.ok(c.text.includes('CHANGED_VALUE_47')&&c.text.includes('[shadow:overlap:'),'本次变化未保留')
+ assert.ok(c.text.includes('CHANGED_VALUE_47')&&c.text.includes(increment?'[shadow:delta:':'[shadow:overlap:'),'本次变化未保留')
  for(const [i,r] of seed.outputs.entries()){
    assert.ok(r.fields[0].startsWith('Script completed')&&r.fields[2].includes('保留尾段_'+(i+1)))
    assert.equal(r.id,'ct_'+(i+1))
@@ -176,15 +184,17 @@ async function go(){
  for(let i=0;i<3;i++)assert.deepEqual(restored.outputs[i].fields,seed.outputs[i].fields,'恢复后投影不一致')
  stage='compact'
  await bridge.rpc('thread/compact/start',{threadId})
- for(let i=0;i<220&&!sample.compact;i++)await delay(65)
- assert.ok(sample.compact&&sample.requests.some(r=>r.trigger),'没有完成压缩请求 '+sample.errors)
+ // 压缩项可先于整个轮次结束；须等完成事件，不能向仍在执行的压缩轮次插入测试消息。
+ const finishedCompact=()=>sample.compact&&sample.done.some(t=>t.id===sample.compactTurn&&t.status==='completed')
+ for(let i=0;i<220&&!finishedCompact();i++)await delay(65)
+ assert.ok(finishedCompact()&&sample.requests.some(r=>r.trigger),'没有完成压缩轮次 '+sample.errors)
  const compactRequest=sample.requests.find(r=>r.trigger)
  for(const item of restored.outputs){
     const same=compactRequest.outputs.find(o=>o.id===item.id)
     assert.ok(same&&JSON.stringify(same.fields)===JSON.stringify(item.fields),'压缩应复用采样时的工具正文，不能重新计算或展开')
  }
  await send('after')
- const rep=await collect(parse(['--turns']),path.join(dirname,'live-compact'))
+ const rep=await collect(parse(['--turns','--requests']),path.join(dirname,'live-compact'))
  if(noStats){assert.equal(rep.总计.请求,0);console.log('停用统计后无用量写入');return}
  assert.equal(rep.总计.请求,sample.n,'出现丢失或重复的用量记录')
  assert.equal(rep.总计.输入,(sample.n-1)*7500+8101)
@@ -194,6 +204,23 @@ async function go(){
  assert.equal(rep.总计.合计,(sample.n-1)*7540+8162)
  assert.equal(rep.压缩合计.请求,1);assert.equal(rep.压缩合计.输入,8101)
  assert.equal(rep.零命中压缩样本[0].输入,8101)
+ if(noDiag){
+   assert.equal(rep.统计覆盖.有前缀诊断的请求,0)
+   assert.equal(rep.工具输入估算.length,0)
+   console.log('关闭缓存诊断后仅保留匿名用量，不记录请求指纹。')
+   return
+ }
+ if(increment){
+   assert.ok(rep.逐响应.some(r=>r.强度==='high'&&r.迹象.includes('推理强度变化')),'未识别强度变化')
+   console.log('强度变化核对通过：ultra → high')
+ }
+ assert.equal(rep.统计覆盖.有前缀诊断的请求,rep.总计.请求)
+ assert.ok(rep.工具输入估算.length>0&&rep.工具输入估算.some(r=>r.输入结果字节>500))
+ const diag=rep.缓存异常.find(x=>x.类型==='前台压缩')
+ assert.ok(diag&&diag.连续一致项数===diag.之前项数&&diag.预估复用===7500,'采样与压缩请求前缀诊断不符')
+ assert.equal(rep.压缩后首条.请求,1)
+ assert.ok(rep.按版本.some(v=>v.版本.includes('0.177.4-c4')))
+ console.log('实际诊断通过',variant,diag.连续一致项数,diag.之前项数,'工具类别',rep.工具输入估算.length)
  assert.ok(rep.按模型与强度.some(x=>x.窗口及构建_指令_模型_强度_服务档位.includes('ultra')))
  const loc=path.join(dirname,'live-compact/usage-v1')
  for(const name of fs.readdirSync(loc)){

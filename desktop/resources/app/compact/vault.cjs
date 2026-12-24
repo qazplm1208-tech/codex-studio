@@ -2,7 +2,7 @@
 const fs=require('node:fs'),path=require('node:path'),cp=require('node:child_process')
 const {DatabaseSync}=require('node:sqlite')
 const crypto=require('node:crypto'),zlib=require('node:zlib')
-const defaults={mode:'hybrid',midTurn:true,minTokens:20000,midTokens:48000,keepRounds:3,keepRoundTokens:32000,chunkMin:1000,chunkMax:32000,ingressMinTokens:0,bigGate:650000,maxMB:256,autoUpdate:true,usageStats:false,usageRetentionDays:60,deduplicate:true,repeatMinBytes:1024,protectPrefix:true,minCutBenefit:2000,lazyInputs:true,diagnosticPreview:true}
+const defaults={mode:'hybrid',midTurn:true,minTokens:20000,midTokens:48000,keepRounds:3,keepRoundTokens:32000,chunkMin:1000,chunkMax:32000,ingressMinTokens:0,bigGate:650000,maxMB:256,autoUpdate:true,usageStats:false,usageRetentionDays:60,deduplicate:true,repeatMinBytes:1024,protectPrefix:true,minCutBenefit:2000,lazyInputs:true,diagnosticPreview:true,incrementalDiff:true,cacheDiagnostics:true,checkStudioUpdates:true,autoBackup:true,checkpointResume:true}
 const clamp=(n,lo,hi,fallback)=>Number.isFinite(n)?Math.min(hi,Math.max(lo,Math.floor(n))):fallback
 const hash=input=>crypto.createHash('sha256').update(input).digest('hex')
 const tokens=value=>Math.ceil(Buffer.byteLength(value)/4)
@@ -10,7 +10,7 @@ const isThread=id=>typeof id==='string'&&/^[a-zA-Z0-9_-]{1,110}$/.test(id)
 function normalize(v={}){
  const next={...defaults}
  if(['hybrid','penro','classic','off'].includes(v.mode))next.mode=v.mode
- for(const k of ['midTurn','autoUpdate','usageStats','deduplicate','protectPrefix','lazyInputs','diagnosticPreview'])if(typeof v[k]==='boolean')next[k]=v[k]
+ for(const k of ['midTurn','autoUpdate','usageStats','deduplicate','protectPrefix','lazyInputs','diagnosticPreview','incrementalDiff','cacheDiagnostics','checkStudioUpdates','autoBackup','checkpointResume'])if(typeof v[k]==='boolean')next[k]=v[k]
  for(const [k,min,max]of [['minTokens',1000,1000000],['midTokens',1000,1000000],['keepRounds',1,50],['keepRoundTokens',1000,200000],['chunkMin',256,16000],['chunkMax',1000,128000],['ingressMinTokens',0,64000],['bigGate',20000,1500000],['maxMB',16,4096],['usageRetentionDays',1,365],['repeatMinBytes',1024,65536],['minCutBenefit',500,100000]])next[k]=clamp(v[k],min,max,defaults[k])
  next.chunkMax=Math.max(next.chunkMax,next.chunkMin)
  next.midTokens=Math.max(next.midTokens,next.minTokens)
@@ -101,7 +101,7 @@ class Vault{
  }
  status(thread){
    const row=thread?this.state(thread):{}
-   const stats=this.get("SELECT COUNT(*) count,COALESCE(SUM(bytes),0) bytes,COALESCE(SUM(beforeCount-afterCount),0) saved,COALESCE(SUM(kindOrigin='ingress'),0) ingress,COALESCE(SUM(kindOrigin='cut'),0) cut,COALESCE(SUM(kindOrigin='repeat'),0) repeats,COALESCE(SUM(kindOrigin='overlap'),0) overlaps FROM archive"+(thread?' WHERE thread=?':''),...(thread?[thread]:[]))
+   const stats=this.get("SELECT COUNT(*) count,COALESCE(SUM(bytes),0) bytes,COALESCE(SUM(beforeCount-afterCount),0) saved,COALESCE(SUM(kindOrigin='ingress'),0) ingress,COALESCE(SUM(kindOrigin='cut'),0) cut,COALESCE(SUM(kindOrigin='repeat'),0) repeats,COALESCE(SUM(kindOrigin='overlap'),0) overlaps,COALESCE(SUM(kindOrigin='delta'),0) deltas FROM archive"+(thread?' WHERE thread=?':''),...(thread?[thread]:[]))
    const allBytes=this.get('SELECT COALESCE(SUM(bytes),0) n FROM archive').n
    const folds=this.get('SELECT COUNT(*) n FROM folds'+(thread?' WHERE thread=?':''),...(thread?[thread]:[])).n
    return {options:this.settings(),paused:!!row.paused,forced:!!row.forceCut,last:JSON.parse(row.last||'null'),usage:JSON.parse(row.usage||'null'),reads:row.reads||0,stats:{...stats,allBytes,folds},enabled:true}

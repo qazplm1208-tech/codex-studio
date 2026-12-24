@@ -16,8 +16,8 @@ REVISION = json.loads((ROOT / 'scripts/runtime-sources.json').read_text(encoding
 if REVISION != '50c90d2e9294930c2a5ee77eb106498f1e2a096e':
     raise RuntimeError('固定提交号不符')
 LAYOUT = {
-    'official': ('cx', ['native-rs'], ['01-live-compact.patch', '02-instructions.patch', '03-native.patch', '04-context-official.patch', '05-compact-prefix.patch']),
-    'custom': ('cx', ['compact-rs'], ['01-live-compact.patch', '02-instructions.patch', '04-context-custom.patch', '05-compact-prefix.patch']),
+    'official': ('cx', ['native-rs'], ['01-live-compact.patch', '02-instructions.patch', '03-native.patch', '04-context-official.patch', '05-compact-prefix.patch', '06-request-diagnostics.patch', '07-checkpoint-import.patch']),
+    'custom': ('cx', ['compact-rs'], ['01-live-compact.patch', '02-instructions.patch', '04-context-custom.patch', '05-compact-prefix.patch', '06-request-diagnostics.patch', '07-checkpoint-import.patch']),
     'voice': ('upstream', ['voice-rs', 'stream-rs'], []),
 }
 
@@ -57,7 +57,7 @@ def extract(archive, dst):
 def check(src, dest, patches):
     git(dest, 'init', '--quiet', '-b', 'codex/check-patches')
     names = patch_paths(patches)
-    adds = {'studio_compact.rs', 'studio_instructions.rs', 'studio_usage.rs'}
+    adds = {'studio_compact.rs', 'studio_instructions.rs', 'studio_usage.rs', 'studio_diagnostics.rs'}
     for name in names:
         if Path(name).name in adds:
             continue

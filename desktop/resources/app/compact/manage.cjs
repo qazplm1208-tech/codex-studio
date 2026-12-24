@@ -24,7 +24,7 @@ async function run(){
    console.log(JSON.stringify({
        最近启动:session,本地策略:s.version.active,最近检查:s.version.checked?new Date(s.version.checked).toLocaleString('zh-CN'):null,
        自动更新:s.options.autoUpdate,更新状态:s.version.status,上个版本:s.version.previous,模式:s.options.mode,
-       归档记录:s.stats.count,原文字节:s.stats.bytes,入站归档:s.stats.ingress,完整重复:s.stats.repeats,连续重复块:s.stats.overlaps,按需加载:s.options.lazyInputs,用量统计:s.options.usageStats,本地小切:s.stats.cut,阶段折叠:s.stats.folds,
+       归档记录:s.stats.count,原文字节:s.stats.bytes,入站归档:s.stats.ingress,完整重复:s.stats.repeats,连续重复块:s.stats.overlaps,逐行增量:s.stats.deltas,按需加载:s.options.lazyInputs,用量统计:s.options.usageStats,本地小切:s.stats.cut,阶段折叠:s.stats.folds,
        原文容量上限MB:s.options.maxMB,全部原文用量MB:Number(((s.stats.allBytes||0)/1048576).toFixed(2)),
        估算缩短Token按归档去重:s.stats.saved,当前会话:thread?{暂停:s.paused,回读:s.reads,整理已排队:s.forced,最近处理:s.last,最近模型用量:s.usage}:undefined,
        错误:s.error||undefined

@@ -23,6 +23,11 @@ $before=Get-FileHash -LiteralPath $installerPath -Algorithm SHA256
 $expected=[IO.Path]::Combine($base,$job,'Codex Studio')
 $record='HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\CodexStudio01774'
 $registered=Test-Path -LiteralPath $record
+# 使用完全独立的用户和本地数据路径，升级验收不得把真实聊天复制到试装目录。
+$testHome=(New-Item -ItemType Directory -Path (Join-Path $test 'user\.codex') -Force).FullName
+$testLocal=(New-Item -ItemType Directory -Path (Join-Path $test 'user\Local') -Force).FullName
+Set-Content -LiteralPath (Join-Path $testHome 'config.toml') -Value '# 独立试装快照' -Encoding utf8NoBOM
+$isolated=@{CODEX_HOME=$testHome;CODEX_SQLITE_HOME=$testHome;LOCALAPPDATA=$testLocal}
 
 function Assert-PortableInstall {
     if(!(Test-Path -LiteralPath $state -PathType Leaf)){throw '缺少安装清单'}
@@ -36,7 +41,7 @@ function Assert-PortableInstall {
 }
 
 function Invoke-PortableInstall {
-    $p=Start-Process -FilePath $installerPath -ArgumentList @('/S','/PORTABLE',('/D='+$destination)) -WindowStyle Hidden -WorkingDirectory $test -Wait -PassThru
+    $p=Start-Process -FilePath $installerPath -ArgumentList @('/S','/PORTABLE',('/D='+$destination)) -WindowStyle Hidden -Environment $isolated -WorkingDirectory $test -Wait -PassThru
     if($p.ExitCode -ne 0){throw "独立安装失败，返回 $($p.ExitCode)"}
     Assert-PortableInstall
 }
@@ -95,6 +100,23 @@ if($Integration){
         $env:LC_RUN_ROOT=$destination
         & node.exe --no-warnings (Join-Path $root 'tests\run.cjs') --integration
         if($LASTEXITCODE -ne 0){throw '安装后模拟请求测试失败'}
+        & node.exe --no-warnings (Join-Path $root 'tests\usage-coverage.cjs')
+        if($LASTEXITCODE -ne 0){throw '发行包的双来源用量检查失败'}
+        & node.exe --no-warnings (Join-Path $root 'tests\menu-test.cjs')
+        if($LASTEXITCODE -ne 0){throw '开始菜单工具没有指向本次安装'}
+        # 临时便携安装使用自有设置。逐项关闭开关后，必须恢复原始设置再检查升级。
+        Assert-PortableInstall
+        $priorOptions=[IO.File]::ReadAllBytes($settings)
+        try{
+            $initial.cacheDiagnostics=$false
+            $initial | ConvertTo-Json -Depth 14 | Set-Content -LiteralPath $settings -Encoding utf8NoBOM
+            & node.exe --no-warnings (Join-Path $root 'tests\flow.cjs') --no-diagnostics
+            if($LASTEXITCODE -ne 0){throw '关闭诊断仍写入了请求指纹'}
+            $initial.usageStats=$false
+            $initial | ConvertTo-Json -Depth 14 | Set-Content -LiteralPath $settings -Encoding utf8NoBOM
+            & node.exe --no-warnings (Join-Path $root 'tests\flow.cjs') --no-stats
+            if($LASTEXITCODE -ne 0){throw '关闭用量统计仍有统计写入'}
+        }finally{[IO.File]::WriteAllBytes($settings,$priorOptions)}
         if($Upgrade){
             & node.exe --no-warnings (Join-Path $root 'tests\official-update-test.cjs')
             if($LASTEXITCODE -ne 0){throw '原包更新和回退验收失败'}
@@ -111,6 +133,12 @@ if($Upgrade){
     Test-StudioFiles
     $after=Get-Content -LiteralPath $settings -Raw | ConvertFrom-Json
     if($after.usageRetentionDays -ne 31 -or $after.autoUpdate -or $after.checkStudioUpdates -isnot [bool] -or $after.checkStudioUpdates){throw '升级未保留配置'}
+    $backup=Join-Path $test '.studio-user-backups'
+    if(@(Get-ChildItem -LiteralPath $backup -File -Filter '*.snapshot').Count -ne 1){throw '升级前未生成一致性快照'}
+    foreach($name in 'StudioRollback.exe','查看今日用量.cmd','接续任务.cmd','更新和备份.cmd'){
+       if(!(Test-Path -LiteralPath (Join-Path $destination $name) -PathType Leaf)){throw "缺少 $name"}
+    }
+    Write-Output '升级前增量备份和本机入口核验通过。'
     Write-Output '重复安装保留配置通过。'
 }
 Assert-PortableInstall
@@ -118,7 +146,7 @@ $userFile=Join-Path $destination '非安装器文件.txt'
 [IO.File]::WriteAllText($userFile,$job)
 $uninstall=(Resolve-Path -LiteralPath (Join-Path $destination 'Uninstall.exe')).Path
 if((Split-Path -Parent $uninstall) -ne $expected -or (Get-Item -LiteralPath $uninstall).Attributes -band [IO.FileAttributes]::ReparsePoint){throw '不是本次验收的卸载程序'}
-$un=Start-Process -FilePath $uninstall -ArgumentList '/S' -WindowStyle Hidden -WorkingDirectory $test -PassThru -Wait
+$un=Start-Process -FilePath $uninstall -ArgumentList '/S' -WindowStyle Hidden -Environment $isolated -WorkingDirectory $test -PassThru -Wait
 if($un.ExitCode -or (Test-Path -LiteralPath $state) -or (Test-Path -LiteralPath (Join-Path $destination 'desktop\Codex Studio.exe'))){throw "卸载未完成，返回 $($un.ExitCode)"}
 if([IO.File]::ReadAllText($userFile) -ne $job){throw '不属于安装器的文件未保留'}
 if($registered -ne (Test-Path -LiteralPath $record)){throw '卸载改变了正式安装的注册状态'}

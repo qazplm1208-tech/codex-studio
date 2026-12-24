@@ -4,7 +4,7 @@
 
 ## 1. 工具与本机材料
 
-- PowerShell 7、Git、Python 3.11+、Node.js 24 和 npm。
+- PowerShell 7.4+、Git、Python 3.11+、Node.js 24 和 npm。
 - Rust MSVC x64 工具链、Visual Studio 2022 C++ 构建工具、Windows SDK、CMake、.NET Framework 4.x 的 C# 编译器和 System.Speech。当前版本使用 Rust 1.99.1 构建过。建议从 x64 Developer PowerShell 启动 PowerShell 7。
 - [OpenAI Codex 上游源码](https://github.com/openai/codex)，固定提交 `50c90d2e9294930c2a5ee77eb106498f1e2a096e`。
 - 完整装配时需要下方列出的固定引擎、Electron 和联网获取的 OpenAI 官方原包。仓库不附带这些程序。
@@ -22,11 +22,11 @@ npm ci --prefix desktop/resources/app/compact --ignore-scripts --no-audit --no-f
 
 | 构建树 | 补丁顺序 |
 | --- | --- |
-| `build/official` | `01-live-compact` → `02-instructions` → `03-native` → `04-context-official` → `05-compact-prefix` |
-| `build/custom` | `01-live-compact` → `02-instructions` → `04-context-custom` → `05-compact-prefix` |
+| `build/official` | `01-live-compact` → `02-instructions` → `03-native` → `04-context-official` → `05-compact-prefix` → `06-request-diagnostics` → `07-checkpoint-import` |
+| `build/custom` | `01-live-compact` → `02-instructions` → `04-context-custom` → `05-compact-prefix` → `06-request-diagnostics` → `07-checkpoint-import` |
 | `build/voice` | 直接使用固定版上游库 |
 
-两份 `04` 补丁互斥。两套服务在各自的 `04` 后应用同一份 [05 压缩前缀补丁](../patches/05-compact-prefix.patch)。Rust 入口的路径依赖是相对于生成后的目录设计的，请勿在 `crates/` 中直接执行构建命令。输入源文件要改在 `crates/` 或 `patches/` 中，重新准备后才会反映到新构建树。
+两份 `04` 补丁互斥。两套服务在各自的 `04` 后应用同一份 [05 压缩前缀补丁](../patches/05-compact-prefix.patch)、[06 请求诊断](../patches/06-request-diagnostics.patch)和[07 本机续接](../patches/07-checkpoint-import.patch)。Rust 入口的路径依赖是相对于生成后的目录设计的，请勿在 `crates/` 中直接执行构建命令。输入源文件要改在 `crates/` 或 `patches/` 中，重新准备后才会反映到新构建树。
 
 ## 3. 编译
 
@@ -98,8 +98,14 @@ $version=(Get-Content -LiteralPath '.\desktop\resources\app\package.json' -Raw -
 .\installer\smoke.ps1 -Installer ".\dist\release\Codex-Studio-Setup-$version-x64.exe" -Integration -Upgrade
 ```
 
+### c4 验收范围
+
+基础测试包括压缩与未压缩历史的统一编号、双来源计数冲突、时间段筛选、异常与额度报告、GitHub 断网重试及已下载安装器的二次验证。集成测试另覆盖行级差异的逐字复原、真实引擎的缓存诊断、断点笔记导入后的重开和分页查询、SQLite 在线快照、加密增量复用与独立导出。
+
+试装脚本要求 PowerShell 7.4+，使用独立的配置与 SQLite 路径。启用集成测试后还会通过安装包内置运行时执行三个中文命令入口，检查推理强度变化、关闭诊断及关闭统计的实际效果。程序回退测试应另选全新便携目录，先安装上一正式版、修改两项试验偏好，再覆盖本版，确认两个服务更新、旧 CLI 和偏好保留、快照可核验；关闭试装窗口后回退并再次检查版本。不要在用户正式目录进行破坏性故障测试。
+
 ## 7. 让已安装的客户端收到更新提示
 
-1. 将 [应用清单](../desktop/resources/app/package.json) 中的 `version` 递增，例如从 `0.177.4-c3` 改为 `0.177.4-c4`。启动器、安装向导、安装记录和文件名均读取该版本；不要改固定引擎清单。同步 README 和安装文档中的下载链接。
-2. 完成打包、独立解压校验和试装后，推送源码。以该提交创建正式 Release，例如 `v0.177.4-c4`。先在草稿中上传 `Codex-Studio-Setup-0.177.4-c4-x64.exe` 与 `SHA256SUMS.txt`，核对 GitHub 返回的文件大小和 SHA-256，再发布为最新正式版。
+1. 将 [应用清单](../desktop/resources/app/package.json) 中的 `version` 递增，例如从 `0.177.4-c4` 改为 `0.177.4-c5`。启动器、安装向导、安装记录和文件名均读取该版本；不要改固定引擎清单。同步 README 和安装文档中的下载链接。若运行时计数器也有改动，应同步其构建标识。
+2. 完成打包、独立解压校验和试装后，推送源码。以该提交创建正式 Release，例如 `v0.177.4-c5`。先在草稿中上传 `Codex-Studio-Setup-0.177.4-c5-x64.exe` 与 `SHA256SUMS.txt`，核对 GitHub 返回的文件大小和 SHA-256，再发布为最新正式版。
 3. 仅推送代码、标签、草稿或预发布版不会触发安装提示。旧版启动器只接收此仓库更新的正式版，且必须同时满足预期文件名、下载来源、大小和摘要要求。

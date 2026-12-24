@@ -1,0 +1,58 @@
+'use strict'
+const assert=require('node:assert/strict'),path=require('node:path'),fs=require('node:fs'),crypto=require('node:crypto')
+const {DatabaseSync}=require('node:sqlite')
+const engine=process.env.LC_RUN_ROOT
+const {snapshot,inspect,location}=require(path.join(engine,'desktop/resources/app/backup.cjs'))
+const base=path.join(__dirname,'.tmp')
+fs.mkdirSync(base,{recursive:true})
+const tmp=fs.mkdtempSync(path.join(base,'backup-')),root=path.join(tmp,'Codex Studio'),home=path.join(tmp,'profile'),context=path.join(tmp,'context')
+const dir=location(root)
+for(const d of [root,home,context,dir])fs.mkdirSync(d,{recursive:true})
+const opts={engine,root,home,sqlite:home,context,dir,version:'0.177.4-c3',keep:2}
+const secret=crypto.randomBytes(8).toString('hex')+'-测试值'
+fs.writeFileSync(path.join(root,'live-compact.json'),'{"mode":"hybrid"}')
+fs.writeFileSync(path.join(home,'config.toml'),'# '+secret+'\n')
+fs.writeFileSync(path.join(home,'auth.json'),'不属于备份内容')
+fs.mkdirSync(path.join(home,'sessions'))
+fs.writeFileSync(path.join(home,'sessions','example.jsonl'),'这是不应复制的重复历史')
+const db=new DatabaseSync(path.join(home,'state_5.sqlite'))
+db.exec('PRAGMA journal_mode=WAL; CREATE TABLE notes(id INTEGER PRIMARY KEY, body TEXT)')
+const query=db.prepare('INSERT INTO notes(body) VALUES(?)')
+db.exec('BEGIN')
+for(let i=0;i<800;i++)query.run(secret+' abc'.repeat(1300))
+db.exec('COMMIT')
+async function run(){
+ const first=await snapshot(opts)
+ assert.equal(first.count,3)
+ assert.equal(inspect(engine,dir,first.id,'verify').count,3)
+ const second=await snapshot(opts)
+ assert.equal(second.blocks,0)
+ assert.equal(second.unchanged,3)
+ fs.writeFileSync(path.join(home,'config.toml'),'# '+secret+' 新设置\n')
+ query.run('最后一行')
+ const third=await snapshot(opts)
+ assert.ok(third.blocks>0&&third.reused>1024*1024)
+ const list=inspect(engine,dir)
+ assert.deepEqual(list.map(v=>v.id),[third.id,second.id])
+ for(const s of list){
+   const copy=inspect(engine,dir,s.id,'export')
+   assert.ok(copy.target.startsWith(dir+path.sep))
+   const d=new DatabaseSync(path.join(copy.target,'sqlite/state_5.sqlite'),{readOnly:true})
+   assert.equal(d.prepare('select count(*) n from notes').get().n,s.id===third.id?801:800)
+   d.close()
+   assert.ok(!fs.existsSync(path.join(copy.target,'home/auth.json')))
+   assert.ok(!fs.existsSync(path.join(copy.target,'home/sessions')))
+   assert.equal(fs.readFileSync(path.join(copy.target,'home/config.toml'),'utf8').includes('新设置'),s.id===third.id)
+ }
+ for(const f of fs.readdirSync(path.join(dir,'objects'))){
+   const p=path.join(dir,'objects',f)
+   assert.equal(fs.readFileSync(p).includes(Buffer.from(secret)),false)
+ }
+ const f=path.join(dir,'objects',fs.readdirSync(path.join(dir,'objects'))[0])
+ const raw=fs.readFileSync(f)
+ raw[39]^=1;fs.writeFileSync(f,raw)
+ assert.throws(()=>list.forEach(s=>inspect(engine,dir,s.id,'verify')))
+ assert.equal(db.prepare('select count(*) n from notes').get().n,801)
+ console.log('本机增量快照通过：WAL 一致读、未变化零新增块、变更块复用、加密、保留两版、独立导出及损坏检测。')
+}
+run().catch(e=>{console.error('备份测试失败：',e.message.slice(0,180),e.stack.split('\n').slice(1,4));process.exitCode=1}).finally(()=>db.close())

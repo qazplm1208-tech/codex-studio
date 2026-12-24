@@ -13,7 +13,7 @@ using Microsoft.Win32;
 [assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.8")]
 
 // NSIS 只负责向导和解压。这里在当前用户权限下检查来源，装配到同卷临时目录并切换。
-internal static class SetupHost {
+internal static partial class SetupHost {
     const string Product = "CodexStudio.Windows.x64.01774";
     const string Marker = ".codex-studio-install.json";
     const string RegistryPath = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\CodexStudio01774";
@@ -53,6 +53,9 @@ internal static class SetupHost {
         public string sourceSha256 {get;set;}
         public bool portable {get;set;}
         public string[] files {get;set;}
+        public string rollback {get;set;}
+        public string rollbackVersion {get;set;}
+        public string rollbackSeal {get;set;}
     }
     class Problem : Exception {
         public int Code;
@@ -190,7 +193,7 @@ internal static class SetupHost {
     }
     static void CheckSpace() {
         var disk=new DriveInfo(Path.GetPathRoot(target));
-        Require(disk.AvailableFreeSpace>5200L*1024*1024,15,"安装目标可用空间不足。请预留至少 8 GB 后再安装。");
+        Require(disk.AvailableFreeSpace>5200L*1024*1024,15,"安装目标可用空间不足。请预留至少 10 GB 后再安装。");
     }
     static Payload Index() {
         var index=Path.Combine(Temp,"payload.json");
@@ -211,6 +214,7 @@ internal static class SetupHost {
             Require(Cmp.Equals(recorded,payload.files["engine/bin/"+bin]),14,"专用服务版本与启动器不一致。");
         }
         CopyChecked(Path.Combine(Temp,"Uninstall.exe"),Under(stage,"Uninstall.exe"),null);
+        CopyChecked(Self(),Under(stage,RollbackExe),Digest(Self()));
     }
     static OfficialInfo Assemble(string stage,Payload data,Installed original) {
         var candidate=Under(stage,".studio-stage-"+Guid.NewGuid().ToString("N").Substring(0,16));
@@ -272,7 +276,7 @@ internal static class SetupHost {
         Directory.CreateDirectory(Path.GetDirectoryName(file));
         link.TargetPath=exe;
         link.Arguments=args;
-        link.Description="Codex Studio "+BuildInfo.Version+" · 非官方本地适配";
+        link.Description="Codex Studio "+displayVersion+" · 非官方本地适配";
         link.WorkingDirectory=Path.GetDirectoryName(exe);
         link.IconLocation=Under(target,@"app\resources\icon-chatgpt.ico")+",0";
         link.WindowStyle=1;
@@ -283,8 +287,12 @@ internal static class SetupHost {
         Shortcut(Path.Combine(folder,"Codex Studio.lnk"),DesktopExe,"--official",remove);
         Shortcut(Path.Combine(folder,"自制界面（备用）.lnk"),DesktopExe,"--custom",remove);
         Shortcut(Path.Combine(folder,"Skydive.lnk"),DesktopExe,"--skydive",remove);
-        if(!Cmp.Equals(folder,target))
-            Shortcut(Path.Combine(folder,"查看今日用量.lnk"),"查看今日用量.cmd","",remove);
+        if(!Cmp.Equals(folder,target)){
+            foreach(var pair in Utilities){
+                bool available=File.Exists(Under(target,pair.Value));
+                Shortcut(Path.Combine(folder,pair.Key+".lnk"),pair.Value,"",remove||!available);
+            }
+        }
     }
     static void Register(bool remove) {
         if(portable)return;
@@ -305,7 +313,7 @@ internal static class SetupHost {
         string uninstaller=Quote(Under(target,"Uninstall.exe"));
         using(var key=Registry.CurrentUser.CreateSubKey(RegistryPath)){
             key.SetValue("DisplayName","Codex Studio (x64)");
-            key.SetValue("DisplayVersion",BuildInfo.Version);
+            key.SetValue("DisplayVersion",displayVersion);
             key.SetValue("Publisher","qazplm1208-tech");
             key.SetValue("InstallLocation",target);
             key.SetValue("DisplayIcon",Under(target,@"app\resources\icon-chatgpt.ico"));
@@ -364,8 +372,9 @@ internal static class SetupHost {
         if(portable)return;
         var expected=new Dictionary<string,string>(Cmp);
         if(desktop)expected[DesktopLink()]=DesktopExe;
-        foreach(string name in new[]{"Codex Studio","自制界面（备用）","Skydive","查看今日用量"})
-            expected[Path.Combine(Menu(),name+".lnk")]=name=="查看今日用量"?"查看今日用量.cmd":DesktopExe;
+        foreach(string name in new[]{"Codex Studio","自制界面（备用）","Skydive"})
+            expected[Path.Combine(Menu(),name+".lnk")]=DesktopExe;
+        foreach(var pair in Utilities)expected[Path.Combine(Menu(),pair.Key+".lnk")]=pair.Value;
         foreach(var x in expected){
             CheckAncestors(Path.GetDirectoryName(x.Key));
             if(!File.Exists(x.Key))continue;
@@ -375,9 +384,38 @@ internal static class SetupHost {
         using(var sub=Registry.CurrentUser.OpenSubKey(RegistryPath))
             Require(sub==null||Cmp.Equals(sub.GetValue("InstallLocation") as string,target),12,"另有不同位置的安装记录，已停止。");
     }
+    // 切换和登记是同一笔操作。验证和备份全部成功后才进入这里。
+    static bool Activate(string stage,string previous,Installed original,bool hadDesktop,Action register) {
+        bool moved=false,active=false;
+        try{
+            CheckRunning();
+            if(Directory.Exists(target)){
+                var current=ReadMarker(false);
+                Require((current==null)==(original==null)&&
+                    (current==null||(current.version==original.version&&current.sourceSha256==original.sourceSha256)),
+                    12,"安装目录已变化，请重试。");
+                Rename(target,previous);moved=true;
+            }
+            Rename(stage,target);active=true;
+            register();
+            return moved;
+        }catch{
+            if(active){
+                try{Register(true);}catch{}
+                Rename(target,stage);
+            }
+            if(moved&&!Directory.Exists(target)){
+                Rename(previous,target);
+                RestoreRegistration(original,hadDesktop);
+            }
+            throw;
+        }
+    }
     static string Install(Installed original) {
         OfficialInfo source;
         var index=Index();
+        CheckReplacement(original,BuildInfo.Version);
+        bool hadDesktop=!portable&&File.Exists(DesktopLink());
         Directory.CreateDirectory(parent);
         CheckAncestors(parent);
         var nonce=Guid.NewGuid().ToString("N").Substring(0,12);
@@ -385,7 +423,7 @@ internal static class SetupHost {
         var previous=Path.Combine(parent,".cs-old-"+nonce);
         Require(!Directory.Exists(stage)&&!Directory.Exists(previous),12,"暂存目录冲突，请重试。");
         Directory.CreateDirectory(stage);
-        bool moved=false,active=false,installed=false;
+        bool moved=false;
         try {
             InstallPayload(stage,index);
             source=Assemble(stage,index,original);
@@ -395,36 +433,29 @@ internal static class SetupHost {
                     Require(!Link(settings)&&new FileInfo(settings).Length<32768,12,"现有 Studio 设置异常，请检查后重试。");
                     var current=File.ReadAllText(settings,Utf8);
                     Require(Json.Deserialize<Dictionary<string,object>>(current)!=null,12,"现有 Studio 设置无效，保留旧版本。");
-                    File.WriteAllText(Under(stage,"live-compact.json"),current,Utf8);
+                    File.WriteAllBytes(Under(stage,"live-compact.json"),File.ReadAllBytes(settings));
                 }
+                Backup(stage,original);
+                if(File.Exists(settings))Require(Cmp.Equals(Digest(settings),Digest(Under(stage,"live-compact.json"))),12,"升级期间设置发生变化，请重新启动安装器。");
             }
-            CheckRunning();
-            if(Directory.Exists(target)){
-                var old=ReadMarker(false);
-                Require((old==null)==(original==null),12,"安装目录已变化，请重试。");
-                Rename(target,previous);moved=true;
-            }
-            Rename(stage,target);active=true;
-            Links(target,false);
-            var listing=new Installed {
-                product=Product,version=BuildInfo.Version,root=target,sourceVersion=source.version,source=source.source,sourceSha256=source.sha256,portable=portable,
-                files=Walk(target).Select(f=>Relative(target,f)).OrderBy(s=>s).ToArray()
-            };
-            File.WriteAllText(Under(target,Marker),Json.Serialize(listing),Utf8);
-            Register(false);
-            installed=true;
-        } catch {
-            if(active&&!installed){
-                if(original==null)try{Register(true);}catch{}
-                Rename(target,stage);
-            }
-            if(moved&&!installed&&!Directory.Exists(target))Rename(previous,target);
-            throw;
+            moved=Activate(stage,previous,original,hadDesktop,()=>{
+                Links(target,false);
+                var listing=new Installed {
+                    product=Product,version=BuildInfo.Version,root=target,sourceVersion=source.version,source=source.source,sourceSha256=source.sha256,portable=portable,
+                    files=Walk(target).Select(f=>Relative(target,f)).OrderBy(s=>s).ToArray()
+                };
+                RecordPrevious(listing,original,previous);
+                File.WriteAllText(Under(target,Marker),Json.Serialize(listing),Utf8);
+                Register(false);
+            });
         } finally {
             if(Directory.Exists(stage))try{DiscardStage(stage);}catch{}
         }
         string result="已安装 Codex Studio "+BuildInfo.Version+"，界面取自 OpenAI 官方 x64 直链原包 "+source.version+"。";
-        if(moved){
+        if(moved&&original!=null&&original.version!=BuildInfo.Version){
+            ForgetSaved(original);
+            result+=" 已保留可回退版本 "+original.version+"。";
+        }else if(moved){
             try{
                 if(original!=null)Forget(previous,original);
                 else EmptyDirectories(previous);
@@ -441,6 +472,7 @@ internal static class SetupHost {
     public static int Main(string[] args) {
         AppContext.SetSwitch("Switch.System.IO.UseLegacyPathHandling",false);
         AppContext.SetSwitch("Switch.System.IO.BlockLongPaths",false);
+        if(Cmp.Equals(Path.GetFileName(Self()),RollbackExe))return Rollback(args);
         try{
             Require(args.Length==4,12,"启动参数不完整。");
             string action=args[0];
@@ -452,6 +484,7 @@ internal static class SetupHost {
             CheckRunning();
             if(action=="remove"){
                 Register(true);
+                ForgetSaved(existing);
                 Forget(target,existing);
                 Report(Directory.Exists(target)?"已移除程序，目录中的非安装文件已保留。":"已卸载程序，聊天和个人配置未受影响。");
                 return 0;

@@ -56,6 +56,8 @@ async function test(opts={}){
  }
  const empty=path.join(store,'studio-updates')
  if(fs.existsSync(empty))fs.rmdirSync(empty)
+ const state=path.join(store,r.STATUS)
+ if(fs.existsSync(state))fs.unlinkSync(state)
  fs.rmdirSync(store)
  return {...stats,answer}
 }

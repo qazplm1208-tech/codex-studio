@@ -41,6 +41,7 @@ internal static class OfficialDesktop {
         public string etag {get;set;}
         public string sha256 {get;set;}
         public long bytes {get;set;}
+        public string modified {get;set;}
     }
     private sealed class Failure : Exception {
         internal Failure(string text) : base(text) {}
@@ -80,6 +81,16 @@ internal static class OfficialDesktop {
         internal bool Ranges;
     }
     static Remote Head() {
+        for(int i=0;;i++){
+            try { return Probe(); }
+            catch(WebException ex){
+                if(ex.Response!=null)ex.Response.Close();
+                if(i>=2)throw;
+                Thread.Sleep(600*(i+1));
+            }
+        }
+    }
+    static Remote Probe() {
         using(var res=(HttpWebResponse)Request("HEAD",16000).GetResponse()){
             Check(res.StatusCode==HttpStatusCode.OK&&res.ResponseUri==Endpoint,"官方安装包元数据地址异常。");
             var tag=res.Headers[HttpResponseHeader.ETag];
@@ -316,7 +327,40 @@ Write-Output 'VERIFIED'";
             return new Receipt{source=Channel,version=version,bytes=input.Length,etag=tag,sha256=Digest(input)};
         }
     }
+    static string Stamp(string file) {
+        return File.GetLastWriteTimeUtc(file).Ticks.ToString(System.Globalization.CultureInfo.InvariantCulture);
+    }
+    static void Remember(Receipt record){
+        string staging=Path.Combine(Cache,"index-"+Guid.NewGuid().ToString("N")+".json");
+        try {
+            record.modified=Stamp(Local);
+            File.WriteAllText(staging,Json.Serialize(record),Utf8);
+            Replace(staging,Index);
+        }finally{if(File.Exists(staging))File.Delete(staging);}
+    }
+    static bool online;
+    static void SaveStatus(bool ok,string note,Receipt receipt){
+        if(!online)return;
+        try{
+            Guard(Cache);
+            var file=Path.Combine(Cache,"last-check.json");
+            string last=null;
+            if(File.Exists(file)){
+                Regular(file);
+                if(new FileInfo(file).Length<4096){
+                    var old=Json.Deserialize<Dictionary<string,object>>(File.ReadAllText(file,Utf8));
+                    if(old!=null&&old.ContainsKey("success"))last=old["success"] as string;
+                }
+            }
+            string now=DateTime.UtcNow.ToString("o");
+            string staging=file+Guid.NewGuid().ToString("N")+".tmp";
+            File.WriteAllText(staging,Json.Serialize(new {checkedAt=now,success=ok?now:last,
+                state=ok?"ok":"failed",version=receipt==null?null:receipt.version,note=note}),Utf8);
+            Replace(staging,file);
+        }catch{}
+    }
     static void Result(Receipt receipt,bool changed,string status) {
+        if(receipt!=null)SaveStatus(true,status,receipt);
         Console.WriteLine(Json.Serialize(new {ok=true,changed=changed,package=receipt,status=status}));
     }
     static string Destination(string p) {
@@ -361,14 +405,23 @@ Write-Output 'VERIFIED'";
                         Result(signed,true,"已读取通过校验的官方新版。");return;
                     }
                 }
+                online=true;
                 Remote head=Head();
                 bool same=prior!=null&&prior.etag==head.Tag&&prior.bytes==head.Size;
                 if(same){
+                    // 仅后台探测可命中快速路径；它绝不解压、启用或执行缓存文件。
+                    if(background&&prior.modified==Stamp(Local)){
+                        Result(prior,false,"官方文件标记、长度和修改时间均未变化，已跳过重复扫描。");return;
+                    }
                     using(var held=File.OpenRead(Local)){
                         if(Digest(held)==prior.sha256){
-                            if(background){Result(prior,false,"官方原包没有变化。");return;}
+                            if(background){
+                                Remember(prior);
+                                Result(prior,false,"官方缓存已重新核验。");return;
+                            }
                             var checkedPackage=Inspect(Local,output,head.Tag,current,initial);
                             Check(checkedPackage.sha256==prior.sha256,"官方原包缓存发生变化。");
+                            Remember(checkedPackage);
                             Result(checkedPackage,initial||new Version(checkedPackage.version)>current,"已在线确认并验证缓存的官方原包。");return;
                         }
                     }
@@ -382,6 +435,7 @@ Write-Output 'VERIFIED'";
                     Check(next.bytes==head.Size,"官方包下载不完整。");
                     if(prior!=null&&new Version(next.version)<new Version(prior.version))
                         throw new Failure("官方原包版本回退，保留已缓存的版本。");
+                    next.modified=Stamp(pending);
                     File.WriteAllText(manifest,Json.Serialize(next),Utf8);
                     Replace(pending,Local);Replace(manifest,Index);
                     Result(next,initial||(!background&&new Version(next.version)>current),"已下载并核验 OpenAI 最新 x64 原包。");
@@ -406,6 +460,7 @@ Write-Output 'VERIFIED'";
                 "无法下载 OpenAI 原包，请检查网络或 Windows 系统代理后重试。":
                 ex is UnauthorizedAccessException?"无法访问官方包缓存或候选目录。":
                 ex is IOException?"官方原包不完整或文件被占用，请检查磁盘空间后重试。":"官方包验证没有完成。";
+            SaveStatus(false,message,null);
             Console.WriteLine(Json.Serialize(new {ok=false,error=message,code=ex.HResult.ToString("X8")}));
             return 10;
         }

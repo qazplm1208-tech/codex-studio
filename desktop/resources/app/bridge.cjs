@@ -8,6 +8,7 @@ const {EventEmitter}=require('node:events')
 function environment(exe, home) {
   const env={...process.env}
   for (const k of ['CODEX_THREAD_ID','CODEX_TURN_ID','CODEX_SESSION_ID','CODEX_APP_SERVER_WS_URL','CODEX_APP_TOOLS_PIPE_PATH','CODEX_INTERNAL_ORIGINATOR_OVERRIDE','CODEX_ELECTRON_RESOURCES_PATH','CODEX_ELECTRON_BUNDLED_PLUGINS_RESOURCES_PATH','CODEX_TPP_LOCAL_EXECUTOR_CLI_PATH','ELECTRON_RUN_AS_NODE','CODEX_SQLITE_HOME','CODEX_SHELL','CODEX_MANAGED_BY_NPM','CODEX_SANDBOX','CODEX_SANDBOX_NETWORK_DISABLED']) delete env[k]
+  delete env.CODEX_STUDIO_CHECKPOINT_IMPORT
   env.CODEX_HOME=home
   env.CODEX_CLI_PATH=exe
   env.CODEX_APP_RUNTIME_CLI_PATH=exe
@@ -36,6 +37,7 @@ class Bridge extends EventEmitter {
     if(this.adapter){
       env.CODEX_STUDIO_LIVE_COMPACT='1'
       env.CODEX_STUDIO_LC_HOME=this.adapter.home
+      if(this.adapter.checkpointImport===true)env.CODEX_STUDIO_CHECKPOINT_IMPORT='1'
     }
     const args=this.adapter?['--listen','stdio://']:['app-server','--listen','stdio://']
     const p=spawn(this.adapter?.exe||this.exe,[...args,...this.extra],{cwd:this.cwd,env,windowsHide:true,stdio:['pipe','pipe','pipe']})

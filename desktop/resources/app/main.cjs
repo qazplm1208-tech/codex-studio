@@ -38,7 +38,7 @@ app.setName('Codex Studio')
 const exe=path.join(root,'engine/bin/codex.exe')
 const allowedDirs=new Set(),picked=new Set(),active=new Map(),known=new Map(),loaded=new Map()
 let win,bridge,ready,checking,engineCheck,updateInfo,closing=false,lastDrop='',projects=[],nativeStarted=0
-const {mode,prepare:prepareOfficial}=require('./official.cjs')
+const {mode,prepare:prepareOfficial,requestedThread}=require('./official.cjs')
 const notify=(method,params)=>{if(win&&!win.isDestroyed()&&!win.webContents.isDestroyed())win.webContents.send('notice',{method,params})}
 const {routeFor}=require('./speech-route.cjs')
 async function voiceRoute(d){
@@ -64,12 +64,12 @@ function update(action){
  }).finally(()=>{checking=null;notify('update',updateInfo)})
  return checking
 }
-async function launchNative(which){
+async function launchNative(which,thread=null){
  if(checking)await checking
  if(Date.now()-nativeStarted<1400)return
  nativeStarted=Date.now()
  await worker('verify')
- const plan=await prepareOfficial(root,store,home,which)
+ const plan=await prepareOfficial(root,store,home,which,thread)
  try{
    const p=cp.spawn(plan.exe,plan.args,{env:plan.env,cwd:plan.cwd,detached:true,stdio:'ignore'})
    await new Promise((ok,bad)=>{p.once('spawn',ok);p.once('error',()=>bad(Error('官方界面未能启动，请检查副本文件')))})
@@ -390,27 +390,31 @@ function create(){
 }
 function foreground(){if(!win||win.isDestroyed())return;if(win.isMinimized())win.restore();win.show();win.focus()}
 // 只在 Studio 完整启动时提示。不会在运行中的会话里自动替换文件。
-let startPending=true
+let startPending=true,pendingRelease=null
+const manualRelease=()=>require('./release-dialog.cjs').startup(root,store,{manual:true}).catch(()=>false)
 if(!app.requestSingleInstanceLock())app.quit()
 else{
- app.on('second-instance',(_,args)=>{if(startPending)return;const m=mode(args);if(m)launchNative(m).catch(e=>dialog.showErrorBox('启动失败',clean(e.message)));else foreground()})
+ app.on('second-instance',(_,args)=>{if(startPending)return;if(args.includes('--studio-check-now')){void manualRelease();return}const m=mode(args);if(m)launchNative(m,requestedThread(args)).catch(e=>dialog.showErrorBox('启动失败',clean(e.message)));else foreground()})
  app.whenReady().then(async()=>{
   Menu.setApplicationMenu(null)
   session.defaultSession.setPermissionRequestHandler((_w,_p,cb)=>cb(false))
   session.defaultSession.setPermissionCheckHandler(()=>false)
   session.defaultSession.on('will-download',e=>e.preventDefault())
+  if(process.argv.includes('--studio-check-now')){await manualRelease();app.quit();return}
   const m=mode(process.argv)
   const regular=m==='official'||!m
   if(regular){
     const sync=update('auto')
-    const setup=await require('./release-dialog.cjs').startup(root,store).catch(()=>false)
+    const setup=await require('./release-dialog.cjs').startup(root,store,{background:task=>{pendingRelease=task}}).catch(()=>false)
     await sync
     if(setup){app.quit();return}
     updater.prefetch(root)
   }
   startPending=false
   if(m){
-    try{if(!regular)await update('auto');await launchNative(m)}catch(e){dialog.showErrorBox('启动失败',clean(e.message))}
+    try{if(!regular)await update('auto');await launchNative(m,requestedThread(process.argv))}catch(e){dialog.showErrorBox('启动失败',clean(e.message))}
+    // 只让轻量启动器继续后台重试，正式窗口已启动，不等待远端重连。
+    if(pendingRelease)await pendingRelease
     app.quit();return
   }
   compact=startCompact()

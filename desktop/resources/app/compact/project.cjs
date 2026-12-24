@@ -129,7 +129,7 @@ class Projector{
       const old=db.lookup(thread,r.id,digest)
       // 相同编号、相同预览而原始输出不同，不能复用先前的指针。
       const restricted=protect({...r,text:old?.raw||raw})||!!(old&&captured&&old.raw!==raw)
-      const isUsed=!restricted&&old&&((old.kind==='ingress'&&options.ingressOffload)||(['repeat','overlap'].includes(old.kind)&&options.ingressOffload&&options.deduplicate)||(old.kind==='cut'&&options.localCut)||(old.kind==='fold'&&options.stageFold))
+      const isUsed=!restricted&&old&&((old.kind==='ingress'&&options.ingressOffload)||((['repeat','overlap'].includes(old.kind)||old.kind==='delta'&&options.incrementalDiff)&&options.ingressOffload&&options.deduplicate)||(old.kind==='cut'&&options.localCut)||(old.kind==='fold'&&options.stageFold))
       const current=isUsed?old.preview:r.text
       const fresh=captured||(q.wire!==2&&!session.seen.has(key)&&r.group===group&&r.round===round)
       const doc={...r,protected:restricted,bytes,captured,seq:rows.length,key,digest,raw:old?.raw||raw,old,current,kind:old?.kind||'',newInput:fresh,tokens:tokens(current)}
@@ -153,7 +153,7 @@ class Projector{
       else if(options.localCut&&options.midTurn&&total>=options.midTokens&&total>options.keepRoundTokens&&total<options.bigGate&&round>options.keepRounds)budget.next=round+4
     }
     const repeated=duplicates(rows,options)
-    const suppressed=new Set(repeated.map(x=>x.doc.key))
+    const suppressed=new Set(repeated.flatMap(x=>x.basis?[x.doc.key,x.basis.doc.key]:[x.doc.key]))
     const canCut=options.localCut&&total<options.bigGate&&total>=options.minTokens&&
        (!mid||(options.midTurn&&total>=options.midTokens&&total>options.keepRoundTokens))
     const inputs=rows.map(r=>{
@@ -170,7 +170,7 @@ class Projector{
       decision=session.p.decide({model:q.model||'',host:q.host,provider:q.provider,options,stepKey,group,round,window,total,rows:inputs,archiveReads:state.reads||0,priorPrune:session.prune})
       session.prune=null
     }catch(e){session.p?.close();this.sessions.delete(thread);throw e}
-    const edits=new Map(),newRows=[],stats={repeat:0,overlap:0,diagnostics:0,wire:packet.wire,refill:!!packet.refill,protectedPrefix:false,version:session.version,at:Date.now(),model:q.model,route:decision.engine,window,total,projection,round,ingress:0,cut:0,fold:0,reused:0,saved:0,stage:false,earliest:null,reason:'本轮没有可缩短的输出'}
+    const edits=new Map(),newRows=[],stats={repeat:0,overlap:0,delta:0,diagnostics:0,wire:packet.wire,refill:!!packet.refill,protectedPrefix:false,version:session.version,at:Date.now(),model:q.model,route:decision.engine,window,total,projection,round,ingress:0,cut:0,fold:0,reused:0,saved:0,stage:false,earliest:null,reason:'本轮没有可缩短的输出'}
     const apply=(row,text)=>{
        if(!text||text===row.text||tokens(text)>=tokens(row.text)||Buffer.byteLength(text)>=Buffer.byteLength(row.text))return
        edits.set(row.index,{index:row.index,id:row.id,text})
@@ -180,6 +180,9 @@ class Projector{
     const planned=new Set()
     for(const item of repeated){
        if(item.doc.seq<=lastCut||item.doc.protected)continue
+       if(item.basis&&!planned.has(item.basis.doc.key)){
+          planned.add(item.basis.doc.key);newRows.push(item.basis)
+       }
        planned.add(item.doc.key);newRows.push(item)
     }
     for(const choice of (decision.chosen||[]).slice(0,48)){
@@ -213,7 +216,7 @@ class Projector{
     // 只授权同一已完成阶段中相邻的组，保护最近的工具轮与当前用户输入。
     const authorized=new Set(Array.isArray(decision.foldIds)?decision.foldIds:[])
     if(options.stageFold&&decision.notice&&authorized.size){
-       const candidates=rows.filter(d=>!d.protected&&authorized.has(d.key)&&d.group<group&&d.round<=round-options.keepRounds&&!['fold','repeat','overlap'].includes(d.kind)&&d.tokens>=150&&!planned.has(d.key))
+       const candidates=rows.filter(d=>!d.protected&&authorized.has(d.key)&&d.group<group&&d.round<=round-options.keepRounds&&!['fold','repeat','overlap','delta','basis'].includes(d.kind)&&d.tokens>=150&&!planned.has(d.key))
        const groupRows=groupByTurn(candidates).sort((a,b)=>b.reduce((s,x)=>s+x.tokens,0)-a.reduce((s,x)=>s+x.tokens,0))[0]
        if(groupRows&&groupRows.reduce((s,r)=>s+r.tokens,0)>700){
           const refs=groupRows.map(r=>r.old?.ref||'stage:'+r.key.slice(1))
@@ -232,7 +235,7 @@ class Projector{
              for(const item of newRows){
                const {doc,kind,text,ref}=item
                db.write(thread,doc,kind,text,ref)
-               if(kind!=='stage'){apply(doc,text);stats[kind]++;if(text.includes('诊断候选行 '))stats.diagnostics++}
+               if(kind!=='stage'&&kind!=='basis'){apply(doc,text);stats[kind]++;if(text.includes('诊断候选行 '))stats.diagnostics++}
              }
           })
           if(charge){budget.charges.push(charge);budget.after=total-charge.saved}
@@ -243,7 +246,7 @@ class Projector{
     for(const r of rows){session.seen.add(r.key);const edit=edits.get(r.index);if(edit)stats.saved+=Math.max(0,tokens(r.text)-tokens(edit.text))}
     if(session.seen.size>10000)session.seen=new Set(rows.map(r=>r.key))
     if(!stats.protectedPrefix&&!stats.reason.startsWith('归档已达到')){
-      stats.reason=stats.repeat||stats.overlap?'已缩短本次读取中的重复文本':stats.ingress||stats.cut?'已完成本地压缩':stats.reused?'沿用已验证的归档预览':stats.stage?'可进行阶段折叠':stats.reason
+      stats.reason=stats.delta?'已发送新增、删除和替换行的差异':stats.repeat||stats.overlap?'已缩短本次读取中的重复文本':stats.ingress||stats.cut?'已完成本地压缩':stats.reused?'沿用已验证的归档预览':stats.stage?'可进行阶段折叠':stats.reason
     }
     stats.used=edits.size
     stats.current=Math.max(0,Number(q.total)-stats.saved)

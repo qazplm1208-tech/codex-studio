@@ -43,7 +43,7 @@ foreach($pair in @(@('service',$Service),@('binaries',$Binaries),@('modules',$Mo
 }
 & $Python @parts
 if($LASTEXITCODE){throw '不能生成安装材料。'}
-& $tool /nologo /utf8output /codepage:65001 /platform:x64 /target:winexe /optimize+ /reference:System.Web.Extensions.dll /reference:Microsoft.CSharp.dll "/win32manifest:$PSScriptRoot\SetupHost.manifest" "/out:$stage\SetupHost.exe" "$stage\BuildInfo.cs" "$PSScriptRoot\SetupHost.cs"
+& $tool /nologo /utf8output /codepage:65001 /platform:x64 /target:winexe /optimize+ /reference:System.Web.Extensions.dll /reference:System.Windows.Forms.dll /reference:Microsoft.CSharp.dll "/win32manifest:$PSScriptRoot\SetupHost.manifest" "/out:$stage\SetupHost.exe" "$stage\BuildInfo.cs" "$PSScriptRoot\SetupHost.cs" "$PSScriptRoot\Rollback.cs"
 if($LASTEXITCODE){throw '装配程序编译失败。'}
 & $exe /INPUTCHARSET UTF8 /V3 "/DVERSION=$version" "/DFILEVERSION=$fileVersion" "/DSTAGE=$stage" "/DOUTPUT=$setup" (Join-Path $PSScriptRoot 'Studio.nsi')
 if($LASTEXITCODE -or !(Test-Path -LiteralPath $setup -PathType Leaf)){throw '未生成完整安装包。'}

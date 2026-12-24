@@ -49,20 +49,73 @@ function flags(signal,headers={}){
  return {method:'GET',redirect:'manual',credentials:'omit',cache:'no-store',referrerPolicy:'no-referrer',signal,
    headers:{'User-Agent':'CodexStudio-Windows/'+CURRENT,...headers}}
 }
-async function lookup(fetcher,ms=4500){
+
+const STATUS='studio-update-status.json'
+const lastStatus=store=>{
+ try{
+    const file=path.join(store,STATUS),st=fs.lstatSync(file)
+    if(!st.isFile()||st.isSymbolicLink()||st.size>12000)return {}
+    const data=JSON.parse(fs.readFileSync(file,'utf8'))
+    if(!data||data.schema!==1)return {}
+    return data
+ }catch{return {}}
+}
+function logStatus(store,record){
+ try{
+   const dir=fs.lstatSync(store)
+   if(!dir.isDirectory()||dir.isSymbolicLink())return
+   const now=Date.now(),old=lastStatus(store)
+   const file=path.join(store,STATUS),dst=fs.lstatSync(file,{throwIfNoEntry:false})
+   if(dst&&(!dst.isFile()||dst.isSymbolicLink()))return
+   const temp=file+'.'+crypto.randomBytes(6).toString('hex')
+   const next={schema:1,checked:now,installed:CURRENT,latest:record.latest||old.latest||null,
+     lastSuccess:record.ok?now:old.lastSuccess||null,attempt:record.attempt||1,
+     result:record.result,reason:record.reason||null}
+   fs.writeFileSync(temp,JSON.stringify(next),{flag:'wx'})
+   fs.renameSync(temp,file)
+ }catch{}
+}
+const failure=(result,reason,retry=false)=>({ok:false,result,reason,retry})
+async function lookupDetailed(fetcher,ms=4500){
  const timer=new AbortController()
  const job=setTimeout(()=>timer.abort(),ms)
  try{
    const res=await fetcher(API,flags(timer.signal,{Accept:'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28'}))
-   if(res.status!==200||!res.body||Number(res.headers.get('content-length'))>MAX_META)return null
+   if(res.status!==200||!res.body)return failure('http','GitHub 返回状态 '+Number(res.status),[408,429,500,502,503,504].includes(res.status))
+   if(Number(res.headers.get('content-length'))>MAX_META)return failure('metadata','版本信息过大')
    const parts=[];let bytes=0
    for await(const chunk of Readable.fromWeb(res.body)){
-     if((bytes+=chunk.length)>MAX_META)return null
+     if((bytes+=chunk.length)>MAX_META)return failure('metadata','版本信息过大')
      parts.push(chunk)
    }
-   return candidate(JSON.parse(Buffer.concat(parts).toString('utf8')))
- }catch{return null}
- finally{clearTimeout(job);timer.abort()}
+   let meta
+   try{meta=JSON.parse(Buffer.concat(parts).toString('utf8'))}catch{return failure('metadata','版本信息无法解析')}
+   const version=typeof meta?.tag_name==='string'&&meta.tag_name.startsWith('v')?meta.tag_name.slice(1):''
+   if(!components(version)||meta.draft!==false||meta.prerelease!==false||meta.html_url!==HOME+'/tag/v'+version)
+     return failure('metadata','未得到可核验的正式版信息')
+   if(!newer(version))return {ok:true,result:'current',latest:version}
+   const info=candidate(meta)
+   if(!info)return failure('incomplete','新版附件名称、大小、来源或 SHA-256 不完整')
+   return {ok:true,result:'available',info,latest:version}
+ }catch{
+   return timer.signal.aborted?failure('timeout','检查更新超时',true):failure('network','网络或系统代理不可用',true)
+ }finally{clearTimeout(job);timer.abort()}
+}
+async function lookup(fetcher,ms){return (await lookupDetailed(fetcher,ms)).info||null}
+async function refresh(opts,attempt=1){
+ const result=await lookupDetailed(opts.fetcher,attempt===1?opts.timeout:(opts.retryTimeout||11000))
+ logStatus(opts.store,{...result,attempt})
+ return result
+}
+async function retryLater(opts){
+ const sleep=opts.sleep||((ms)=>new Promise(resolve=>setTimeout(resolve,ms)))
+ for(const [i,delay] of [2500,8000].entries()){
+    await sleep(delay)
+    if(!opts.manual&&!enabled(opts.root))return
+    const result=await refresh(opts,i+2)
+    if(result.info&&opts.notifyLater)await opts.notifyLater(result.info)
+    if(!result.retry)return result
+ }
 }
 function trusted(url,start){
  const u=new URL(url)
@@ -97,6 +150,21 @@ async function verified(file,info){
  const st=fs.lstatSync(file,{throwIfNoEntry:false})
  return !!st&&st.isFile()&&!st.isSymbolicLink()&&st.size===info.size&&await hashFile(file)===info.sha
 }
+
+async function reusable(info,directory,signal){
+ // 不相信缓存清单或文件名：每次复用重新校验文件长度与本次发布摘要。
+ const candidates=fs.readdirSync(directory,{withFileTypes:true}).filter(v=>v.isDirectory()&&!v.isSymbolicLink()&&/^release-[a-zA-Z0-9_-]{6}$/.test(v.name))
+ for(const child of candidates){
+    if(signal.aborted)throw sleepError()
+    const file=path.join(directory,child.name,info.name)
+    try{
+      const dir=fs.lstatSync(path.dirname(file))
+      if(!dir.isDirectory()||dir.isSymbolicLink())continue
+      if(await verified(file,info))return file
+    }catch{}
+ }
+ return null
+}
 async function download(info,store,fetcher,signal,onProgress){
  if(!newer(info.version)||info.name!=='Codex-Studio-Setup-'+info.version+'-x64.exe'||
     info.url!==HOME+'/download/v'+info.version+'/'+info.name||
@@ -107,6 +175,12 @@ async function download(info,store,fetcher,signal,onProgress){
  for(const entry of [store,directory]){
    const stat=fs.lstatSync(entry)
    if(!stat.isDirectory()||stat.isSymbolicLink())throw Error('更新目录不允许使用链接')
+ }
+ const reuse=await reusable(info,directory,signal)
+ if(reuse){
+   if(signal.aborted)throw sleepError()
+   onProgress(info.size,info.size)
+   return reuse
  }
  const temp=fs.mkdtempSync(path.join(directory,'release-')),part=path.join(temp,'setup.part'),file=path.join(temp,info.name)
  // 每次都用新目录，只清理本次下载未完成的文件。
@@ -131,7 +205,7 @@ async function download(info,store,fetcher,signal,onProgress){
    fs.renameSync(part,file);done=true
    return file
  }finally{
-   clearTimeout(control);signal.removeEventListener('abort',stop)
+clearTimeout(control);signal.removeEventListener('abort',stop)
    controller.abort()
    if(!done){
      try{fs.unlinkSync(part)}catch{}
@@ -167,9 +241,14 @@ function launch(file,root){
 }
 async function run(opts){
  const {root,store,fetcher,ask,progress,openPage,failed,start=launch}=opts
- if(!enabled(root))return false
- const info=await lookup(fetcher,opts.timeout)
- if(!info)return false
+ if(!opts.manual&&!enabled(root))return false
+ const result=await refresh(opts)
+ if(!result.info){
+   if(result.retry&&opts.background)opts.background(retryLater(opts).catch(()=>{}))
+   if(opts.onStatus)await opts.onStatus(result)
+   return false
+ }
+ const info=result.info
  let ui
  try{
    const action=await ask(info)
@@ -182,12 +261,14 @@ async function run(opts){
    if(ui.signal.aborted)return false
    ui.finish()
    await start(file,root)
+   logStatus(store,{result:'wizard',latest:info.version})
    return true
  }catch{
    if(ui?.signal.aborted)return false
    ui?.finish()
+   logStatus(store,{result:'download',reason:'安装包下载、校验或启动失败；已保留当前版本。',latest:info.version})
    if(await failed(info))await openPage(info.page)
    return false
  }finally{ui?.finish()}
 }
-module.exports={CURRENT,API,HOME,components,newer,candidate,enabled,lookup,trusted,verified,download,portable,run}
+module.exports={STATUS,lastStatus,lookupDetailed,refresh,retryLater,CURRENT,API,HOME,components,newer,candidate,enabled,lookup,trusted,verified,download,portable,run}

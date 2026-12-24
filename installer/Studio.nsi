@@ -42,7 +42,7 @@ VIAddVersionKey "CompanyName" "qazplm1208-tech"
 !define MUI_ICON "${NSISDIR}\Contrib\Graphics\Icons\modern-install.ico"
 !define MUI_UNICON "${NSISDIR}\Contrib\Graphics\Icons\modern-uninstall.ico"
 !define MUI_WELCOMEPAGE_TITLE "安装 Codex Studio"
-!define MUI_WELCOMEPAGE_TEXT "这是独立的非官方副本，使用固定的 0.177.4 引擎。$\r$\n$\r$\n安装器将联网向 OpenAI 下载最新的 x64 原包（约 820 MiB），验证签名后提取窗口和 Skydive。不需要预装 Codex，不会注册原包。$\r$\n$\r$\n安装后默认共享本机的聊天与配置，使用精简的指令模板，部分确认提示可能不同。用量统计默认保存在本机 60 天，可关闭。$\r$\n$\r$\n请预留至少 8 GB 空间。若要升级，请先退出旧的 Studio 副本。"
+!define MUI_WELCOMEPAGE_TEXT "这是独立的非官方副本，使用固定的 0.177.4 引擎。$\r$\n$\r$\n安装器将联网向 OpenAI 下载最新的 x64 原包（约 820 MiB），验证签名后提取窗口和 Skydive。不需要预装 Codex，不会注册原包。$\r$\n$\r$\n安装后默认共享本机的聊天与配置，使用精简的指令模板，部分确认提示可能不同。用量统计默认保存在本机 60 天，可关闭。$\r$\n$\r$\n请预留至少 10 GB 空间。升级前请退出 Studio。升级会自动增量备份并保留上一版程序。"
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_INSTFILES
 !define MUI_FINISHPAGE_TITLE "Codex Studio 已安装"
@@ -136,7 +136,7 @@ Section "Codex Studio"
     File /r "${STAGE}\payload\*"
     SetOutPath "$PLUGINSDIR"
     SetDetailsPrint both
-    DetailPrint "正在获取 OpenAI 最新 x64 原包、验证签名并连接引擎。首次下载约 820 MiB，请稍候…"
+    DetailPrint "正在获取并验证官方原包、检查连接和创建升级前备份。首次下载约 820 MiB，请稍候…"
     !insertmacro RunHelper install
     SetErrorLevel 0
 SectionEnd

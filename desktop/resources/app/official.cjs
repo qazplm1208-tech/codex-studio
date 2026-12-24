@@ -11,7 +11,12 @@ function mode(args){
  return 'official'
 }
 
-async function prepare(root,store,home,which){
+function requestedThread(args){
+ const arg=args.find(v=>typeof v==='string'&&v.startsWith('--studio-thread='))
+ const id=arg?.slice('--studio-thread='.length)
+ return id&&/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(id)?id:null
+}
+async function prepare(root,store,home,which,thread=null){
  if(!['official','dot','skydive','stock'].includes(which))throw Error('未知的原版窗口')
  const native=path.join(root,'app')
  const stock=which==='stock'
@@ -37,6 +42,7 @@ async function prepare(root,store,home,which){
    }
    env.CODEX_ELECTRON_USER_DATA_PATH=data
    const args=['--user-data-dir='+data]
+   if(which==='official'&&thread&&requestedThread(['--studio-thread='+thread])===thread)args.push('--single-argument','codex://threads/'+thread)
    if(which==='skydive')args.push('--open-skydive')
    if(which==='dot')args.push('--single-argument','codex://dots')
    return {exe:path.join(native,'ChatGPT.exe'),env,args,compact,cwd:native}
@@ -45,4 +51,4 @@ async function prepare(root,store,home,which){
    throw error
  }
 }
-module.exports={mode,prepare}
+module.exports={mode,prepare,requestedThread}

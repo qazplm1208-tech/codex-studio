@@ -11,7 +11,8 @@ function transport({session,net}){
      await isolated.setProxy({mode:'system'})
      return isolated
    })()
-   const s=await route
+   let s
+   try{s=await route}catch(e){route=null;throw e}
    const signal=options.signal
    if(signal.aborted)throw Error('已取消更新。')
    return new Promise((resolve,reject)=>{

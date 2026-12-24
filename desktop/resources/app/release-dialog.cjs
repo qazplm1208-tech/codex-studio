@@ -29,9 +29,19 @@ async function progress(info){
     if(!box.isDestroyed())box.destroy()
  }}
 }
-async function startup(root,store){
+async function startup(root,store,options={}){
  return release.run({
-   root,store,fetcher,
+   root,store,fetcher,manual:options.manual,background:options.background,
+   onStatus:options.manual?async result=>{
+     await dialog.showMessageBox({type:result.ok?'info':'warning',title:'检查 Studio 更新',
+       message:result.ok?'当前已经是最新版本 '+release.CURRENT+'。':result.reason,buttons:['确定']})
+   }:undefined,
+   notifyLater:async info=>{
+     const result=await dialog.showMessageBox({type:'info',title:'Codex Studio 更新',
+        message:'后台重试发现新版 '+info.version,detail:'当前窗口已启动。退出应用后重新打开即可安装，也可以查看发布说明。',
+        buttons:['稍后','查看发布说明'],defaultId:0,cancelId:0,noLink:true})
+     if(result.response===1)await shell.openExternal(info.page)
+   },
    ask:async info=>{
      const answer=await dialog.showMessageBox({type:'info',title:'Codex Studio 更新',
        message:'发现新版 Codex Studio '+info.version,
