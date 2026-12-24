@@ -125,12 +125,14 @@ def main():
         def released_link(match):
             value=match.group(1)
             if value.startswith(('https://','http://','#')):return match.group(0)
-            ref=((ROOT/name).parent/value).resolve()
+            # 锚点是页面内的位置，不属于磁盘路径。校验真实文件，改写到版本链接时保留锚点。
+            pathname,sep,fragment=value.partition('#')
+            ref=((ROOT/name).parent/pathname).resolve()
             if not ref.exists() or not ref.is_relative_to(ROOT):raise ValueError('文档链接无效：'+name)
             relative=ref.relative_to(ROOT).as_posix()
             if relative.startswith('docs/') or relative in ('live-compact.json','README.md','THIRD_PARTY.md'):return match.group(0)
             kind='tree' if ref.is_dir() else 'blob'
-            return '](https://github.com/qazplm1208-tech/codex-studio/'+kind+'/v'+VERSION+'/'+relative+')'
+            return '](https://github.com/qazplm1208-tech/codex-studio/'+kind+'/v'+VERSION+'/'+relative+sep+fragment+')'
         text=re.sub(r'\]\(([^)]+)\)',released_link,(ROOT/name).read_text('utf-8-sig'))
         put(name,content=text.encode('utf8'))
     for name in ['LICENSE','NOTICE']:
