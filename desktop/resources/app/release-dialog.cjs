@@ -43,9 +43,11 @@ async function startup(root,store,options={}){
      if(result.response===1)await shell.openExternal(info.page)
    },
    ask:async info=>{
+     options.beforePrompt?.()
+     const already=options.alreadyStarted?.()
      const answer=await dialog.showMessageBox({type:'info',title:'Codex Studio 更新',
        message:'发现新版 Codex Studio '+info.version,
-       detail:'当前版本 '+release.CURRENT+'。安装包约 '+Math.ceil(info.size/1048576)+' MiB，来自 GitHub 的 qazplm1208-tech/codex-studio。\n\n确认后将下载并核对 SHA-256，再打开安装向导。请先保存任务并退出旧的 Studio 副本。官方界面将从 OpenAI 直链原包提取，无需预装 Codex。',
+       detail:(already?'应用已启动，下载不会强行关闭当前窗口。安装前请从托盘退出原版窗口及 Skydive。\n\n':'')+'当前版本 '+release.CURRENT+'。安装包约 '+Math.ceil(info.size/1048576)+' MiB，来自 GitHub 的 qazplm1208-tech/codex-studio。\n\n确认后将下载并核对 SHA-256，再打开安装向导。请先保存任务并退出旧的 Studio 副本。官方界面将从 OpenAI 直链原包提取，无需预装 Codex。',
        buttons:['下载并安装','稍后','查看发布说明'],defaultId:1,cancelId:1,noLink:true})
      return ['install','later','page'][answer.response]||'later'
    },

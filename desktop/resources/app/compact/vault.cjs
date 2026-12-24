@@ -53,6 +53,7 @@ class Vault{
    const c=cp.spawnSync(path.join(__dirname,'VaultKey.exe'),[],{windowsHide:true,stdio:['ignore','pipe','ignore'],timeout:4000,maxBuffer:1024,env:{SystemRoot:process.env.SystemRoot,USERPROFILE:process.env.USERPROFILE,LOCALAPPDATA:process.env.LOCALAPPDATA,CODEX_STUDIO_LC_HOME:home}})
    if(c.status!==0||c.stdout?.length!==32)throw Error('Windows 无法打开本机归档，已保留原文')
    this.key=c.stdout
+   this.statements=new Map()
    this.db=new DatabaseSync(path.join(home,'history.sqlite'))
    this.db.exec("PRAGMA busy_timeout=800; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA trusted_schema=OFF; PRAGMA foreign_keys=ON;")
    this.db.exec([
@@ -64,10 +65,19 @@ class Vault{
     'CREATE TABLE IF NOT EXISTS folds (thread TEXT NOT NULL, ref TEXT NOT NULL, members TEXT NOT NULL, summary BLOB NOT NULL, ts INTEGER NOT NULL, PRIMARY KEY(thread,ref))'
    ].join(';'))
  }
- close(){try{this.db.close()}finally{this.key.fill(0)}}
- set(k,...params){return this.db.prepare(k).run(...params)}
- get(k,...params){return this.db.prepare(k).get(...params)}
- all(k,...params){return this.db.prepare(k).all(...params)}
+ close(){try{this.statements.clear();this.db.close()}finally{this.key.fill(0)}}
+ statement(sql){
+   let s=this.statements.get(sql)
+   if(!s){
+     s=this.db.prepare(sql)
+     if(this.statements.size>=40)this.statements.delete(this.statements.keys().next().value)
+     this.statements.set(sql,s)
+   }
+   return s
+ }
+ set(k,...params){return this.statement(k).run(...params)}
+ get(k,...params){return this.statement(k).get(...params)}
+ all(k,...params){return this.statement(k).all(...params)}
  atomic(fn){
     this.db.exec('BEGIN IMMEDIATE')
     try{const result=fn();this.db.exec('COMMIT');return result}
@@ -134,8 +144,11 @@ class Vault{
    if(typeof original.raw!=='string'||typeof original.preview!=='string'||hash(original.raw)!==row.sourceHash)throw Error('原文验证失败')
    return original
  }
+ archiveRow(thread,callId,visibleHash){
+   return this.get('SELECT * FROM archive WHERE thread=? AND callId=? AND visibleHash=?',thread,callId,visibleHash)
+ }
  lookup(thread,callId,visibleHash){
-   const row=this.get('SELECT * FROM archive WHERE thread=? AND callId=? AND visibleHash=?',thread,callId,visibleHash)
+   const row=this.archiveRow(thread,callId,visibleHash)
    if(!row)return null
    return {...row,...this.decode(row),payload:undefined}
  }

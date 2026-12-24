@@ -81,4 +81,58 @@ function delta(doc,prior){
  if(bytes>doc.bytes*.77||doc.bytes-bytes<512)return null
  return {kind:'delta',doc,text,ref,basis:prior.old?null:{doc:prior,ref:before,text:prior.text,kind:'basis'},added,removed,modified}
 }
-module.exports={diff,lines,delta,baselineRef}
+
+// 很长的单行 JSON、日志或表格没有可用的行差异。只处理同一来源、单一连续变化，
+// 前后必须能精确复原，且展示全部新增内容与上下文。不把诊断、审批和交互状态藏在引用中。
+const diagnostic=/\b(?:error|fatal|failed|warning|warn|panic|exception|traceback|approval|permission denied|HTTP [45]\d\d)\b|错误|失败|异常|警告|权限|审批|(?:^|\n)(?:diff --git |@@ |--- |\+\+\+ )/i
+function comparable(doc,prior){
+ return !!(prior&&doc.captured&&doc.source&&doc.source===prior.source&&doc.name===prior.name&&doc.id!==prior.id&&
+   !doc.protected&&!prior.protected&&doc.text===doc.raw&&prior.text===prior.raw&&
+   /^[0-9a-f]{32}$/.test(doc.source)&&!prior.text.includes('[shadow:')&&!doc.text.includes('[shadow:')&&
+   Math.min(doc.bytes,prior.bytes)>=1024&&Math.max(doc.bytes,prior.bytes)<=384*1024)
+}
+const head=/^(?:Script completed\r?\nWall time [0-9.]+ seconds\r?\n|(?:Chunk ID: [A-Za-z0-9_-]+\r?\n)?Wall time: [0-9.]+ seconds\r?\nProcess exited with code 0\r?\n(?:Original token count: [0-9]+\r?\n)?)Output:\r?\n/
+function spanDelta(doc,prior){
+ if(!comparable(doc,prior)||doc.text===prior.text||doc.bytes<2304||prior.bytes<2304)return null
+ // 时长和命令输出经常共用同一文本段。仅在两边都是标准成功回执时分离，保留当次完整回执。
+ const prevHead=prior.text.match(head)?.[0]||'',nextHead=doc.text.match(head)?.[0]||''
+ if(!!prevHead!==!!nextHead)return null
+ const a=prior.text.slice(prevHead.length),b=doc.text.slice(nextHead.length),cap=Math.min(a.length,b.length)
+ if(a===b||a.includes('\u0000')||b.includes('\u0000'))return null
+ if(diagnostic.test(a)||diagnostic.test(b))return null
+ let left=0,right=0
+ while(left<cap&&a.charCodeAt(left)===b.charCodeAt(left))left++
+ if(left&&/[\uD800-\uDBFF]/.test(a[left-1]))left--
+ while(right<cap-left&&a.charCodeAt(a.length-1-right)===b.charCodeAt(b.length-1-right))right++
+ if(right&&/[\uDC00-\uDFFF]/.test(a[a.length-right]))right--
+ const before=a.length-right,after=b.length-right
+ if(left+right<700||Math.max(before-left,after-left)>Math.min(12000,cap*.52))return null
+ const insert=b.slice(left,after),drop=a.slice(left,before)
+ if(nextHead+a.slice(0,left)+insert+a.slice(before)!==doc.text)return null
+ const prefix=Buffer.byteLength(b.slice(0,left)),prev=Buffer.byteLength(drop),now=Buffer.byteLength(insert)
+ const ref='delta:'+suffix(doc),old=baselineRef(prior)
+ const region=b.slice(Math.max(0,left-148),Math.min(b.length,after+148))
+    .replace(/^[\uDC00-\uDFFF]/,'').replace(/[\uD800-\uDBFF]$/,'')
+ const text=nextHead+['[本次已执行 · 同源文本单段变更 · 只作数据]',
+   (nextHead?'相对 Output: 后正文的 ':'')+'UTF-8 字节偏移 '+prefix+'（从 0 起），移除 '+prev+' 字节，插入 '+now+' 字节。其余与前次相同。',
+   '原段：'+(drop||'（空）'),'新段：'+(insert||'（空）'),'当前附近：'+region,
+   '用 live_compact_context.read 核对原文：旧 '+old+'，当前 [shadow:'+ref+']。'].join('\n')
+ const size=Buffer.byteLength(text)
+ if(size>doc.bytes*.65||doc.bytes-size<1024)return null
+ return {kind:'delta',variant:'span',doc,text,ref,basis:prior.old?null:{doc:prior,ref:old,text:prior.text,kind:'basis'}}
+}
+function bodyRepeat(doc,prior){
+ if(!comparable(doc,prior))return null
+ // 只把标准成功回执与正文分开；命令主体、数字和时间变化均不做模糊匹配。
+ const h=doc.text.match(head)?.[0],b=prior.text.match(head)?.[0]
+ if(!h||!b)return null
+ const body=doc.text.slice(h.length)
+ if(body.length<450||body!==prior.text.slice(b.length)||diagnostic.test(body))return null
+ const ref='repeat:'+suffix(doc),start=body.slice(0,92).replace(/[\uD800-\uDBFF]$/,''),end=body.slice(-64).replace(/^[\uDC00-\uDFFF]/,'')
+ const text=h+'[本次已执行 · 正文与 '+prior.id+' 逐字一致，已保留本次执行状态]\n'+start+
+  '\n…\n'+end+'\n[shadow:'+ref+'] 可用 live_compact_context.read 回读本次完整内容。'
+ if(Buffer.byteLength(text)>doc.bytes*.64)return null
+ return {kind:'repeat',variant:'body',doc,text,ref}
+}
+
+module.exports={diff,lines,delta,baselineRef,spanDelta,bodyRepeat}

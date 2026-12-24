@@ -1,6 +1,8 @@
 #![recursion_limit = "256"]
 // Studio 官方界面入口。应用服务直接调用 0.177.4 的库，其余子命令交给相邻的固定版 CLI。
 mod studio_app;
+mod probe;
+mod probe_tasks;
 use clap::Parser;
 use codex_app_server::{
     AppServerCodeModeHostArgs, AppServerRuntimeOptions, AppServerTransport, PluginMcpLaunchArgs,
@@ -91,6 +93,10 @@ fn stock(args: &[OsString]) -> anyhow::Result<()> {
 
 fn main() -> anyhow::Result<()> {
     let mut argv = std::env::args_os().collect::<Vec<_>>();
+    if argv.len()==2 && argv[1]=="studio-quality-check" {
+        probe::main();
+        return Ok(());
+    }
     let Some(index) = server_index(&argv) else {return stock(&argv)};
     argv.remove(index);
     let mut args = NativeServer::parse_from(argv);

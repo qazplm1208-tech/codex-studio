@@ -26,5 +26,14 @@
   "resumeIdleMinutes": 180,
   "resumeMinTokens": 160000,
   "autoBackup": true,
-  "backupRetention": 3
+  "backupRetention": 3,
+  "historyIndex": true,
+  "routeMonitor": true,
+  "routeIntervalMinutes": 15,
+  "autoProbe": false,
+  "probeEveryMinutes": 360,
+  "probeDailyLimit": 3,
+  "probeModel": "gpt-6.3-astra",
+  "probeEffort": "low",
+  "lowerModel": "gpt-6-luna"
 }

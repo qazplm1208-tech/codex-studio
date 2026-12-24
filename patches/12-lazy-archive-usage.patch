@@ -1,0 +1,55 @@
+diff --git a/codex-rs/core/src/studio_compact.rs b/codex-rs/core/src/studio_compact.rs
+--- a/codex-rs/core/src/studio_compact.rs
++++ b/codex-rs/core/src/studio_compact.rs
+@@ -164,6 +164,9 @@
+     Some((text, ok))
+ }
+
++// 纯对话无需单独唤醒归档进程。只保留有界的最新用量数字，不保存用户文字。
++// 逐响应统计仍独立写入 usage-v1；下一次需要工具投影时一并提交这个快照。
++static LAST_USAGE: Mutex<Vec<(String,Value)>>=Mutex::const_new(Vec::new());
+ pub(crate) async fn native_usage(
+     turn: &TurnContext,
+     thread: &str,
+@@ -171,15 +174,16 @@
+ ) {
+     if !active(turn) { return; }
+     let last = &usage.last_token_usage;
+-    let _ = request(json!({
+-        "type": "usage", "thread": thread,
+-        "usage": { "modelContextWindow": usage.model_context_window, "last": {
++    let value = json!({ "modelContextWindow": usage.model_context_window, "last": {
+             "inputTokens": last.input_tokens,
+             "cachedInputTokens": last.cached_input_tokens,
+             "cacheWriteInputTokens": last.cache_write_input_tokens,
+             "outputTokens": last.output_tokens, "totalTokens": last.total_tokens
+-        }}
+-    })).await;
++    }});
++    let mut recent=LAST_USAGE.lock().await;
++    recent.retain(|(id,_)|id!=thread);
++    if recent.len()>=256 {recent.remove(0);}
++    recent.push((thread.to_owned(),value));
+ }
+
+ use codex_protocol::models::FunctionCallOutputPayload;
+@@ -453,6 +457,10 @@
+     let host=t.config.model_provider.base_url.as_deref().and_then(|s|url::Url::parse(s).ok())
+         .and_then(|u|u.host_str().map(|h|h.trim_matches(&['[',']'][..]).to_owned()));
+     // 只在第一次发送或本地缓存淘汰后补交历史原文。宿主缺项时不允许部分替换。
++    let last_usage={
++        let recent=LAST_USAGE.lock().await;
++        recent.iter().rev().find(|(id,_)|id==thread).map(|(_,value)|value.clone())
++    };
+     let payload = |need: Option<&HashSet<usize>>| {
+         let list:Vec<Value> = rows.iter().map(|row| {
+             let mut v = json!(row);
+@@ -461,7 +469,7 @@
+             }
+             v
+         }).collect();
+-        json!({"type":"project","wire":2,"host":host,"thread":thread,"turn":t.sub_id,"model":model,
++        json!({"type":"project","wire":2,"latestUsage":last_usage,"host":host,"thread":thread,"turn":t.sub_id,"model":model,
+             "provider":t.config.model_provider_id,"window":window,"total":total,"group":group,"round":round,"rows":list})
+     };
+     let Some(mut reply)=request(payload(None)).await else { return };

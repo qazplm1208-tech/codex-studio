@@ -31,6 +31,7 @@ async function handle(q){
      return {success:false,archive:/^[\u4e00-\u9fff]/.test(e.message)?e.message:'归档校验未通过，已保留原内容。'}
    }
  }
+ if(q.type==='project'&&q.latestUsage?.last)controller.backgroundCheck()
  if(q.type==='capture'||q.type==='project')return projector.request(q)
  return {}
 }

@@ -1,13 +1,43 @@
 'use strict'
 // 只缓存当前进程和会话里的纯文本。摘要用于定位，实际替换还要逐段验证。
 const {hash}=require('./vault.cjs')
-const {delta}=require('./delta.cjs')
-const MAX=48*1024*1024,TTL=180000
+const {delta,spanDelta,bodyRepeat}=require('./delta.cjs')
+const MAX=32*1024*1024,TTL=180000
+// 仅本次进程的文本缓存可以携带已经复核的预览。协议里的同名字段不能伪造这项标记。
+const RECEIPT=Symbol('本机投影')
 class TextBank{
  constructor(max=MAX,ttl=TTL){this.max=max;this.ttl=ttl;this.map=new Map();this.bytes=0}
  reset(){this.map.clear();this.bytes=0}
- forget(k){const hit=this.map.get(k);if(hit){this.bytes-=hit.bytes;this.map.delete(k)}}
+ forget(k){const hit=this.map.get(k);if(hit){this.bytes-=hit.bytes+(hit.cost||0);this.map.delete(k)}}
  clearThread(thread){for(const k of this.map.keys())if(k.startsWith(thread+'/'))this.forget(k)}
+ reduce(){
+    while(this.bytes>this.max||this.map.size>10000)this.forget(this.map.keys().next().value)
+ }
+ lookup(vault,thread,segment,digest){
+    const hit=segment[RECEIPT]
+    if(!hit||hit.text!==segment.text||hit.digest!==digest||!vault.archiveRow)return vault.lookup(thread,segment.id,digest)
+    const row=vault.archiveRow(thread,segment.id,digest)
+    if(!row)return null
+    const memo=hit.receipt
+    // 即使已命中内存，也重新查看数据库。会话、引用、密文、原文指纹必须与上次验证完全一致。
+    // 新内容、折叠、外部编辑及部分预览一律重新走解密校验。回读、写后核验从不用此分支。
+    if(memo&&memo.thread===row.thread&&memo.ref===row.ref&&row.sourceHash===digest&&memo.kind===row.kind&&
+       memo.visibleHash===row.visibleHash&&memo.payload.equals(row.payload)){
+      return {...row,raw:hit.text,preview:memo.preview,payload:undefined}
+    }
+    const fresh=vault.decode(row)
+    if(fresh.raw===hit.text&&digest===row.sourceHash&&this.map.get(hit.key)===hit){
+       const cost=Buffer.byteLength(fresh.preview)+row.payload.byteLength
+       if(cost<=192*1024){
+          this.bytes+=cost-(hit.cost||0)
+          hit.cost=cost
+          hit.receipt={thread:row.thread,ref:row.ref,kind:row.kind,visibleHash:row.visibleHash,
+            preview:fresh.preview,payload:Buffer.from(row.payload)}
+          this.reduce()
+       }
+    }
+    return {...row,...fresh,payload:undefined}
+ }
  hydrate(q,enabled){
     const now=Date.now()
     if(!enabled)this.reset()
@@ -23,21 +53,21 @@ class TextBank{
        if(typeof r.text==='string'){
           if(Buffer.byteLength(r.text)!==r.bytes)throw Error('分段长度不符')
           loaded+=r.bytes
-          const value={text:r.text,bytes:r.bytes,digest:hash(r.text),ts:now}
-          incoming.push([key,value]);rows.push({...r,digest:value.digest})
+          const value={key,text:r.text,bytes:r.bytes,digest:hash(r.text),restricted:protectedText(r.text),ts:now}
+          incoming.push([key,value]);rows.push({...r,digest:value.digest,[RECEIPT]:enabled?value:null})
        }else{
           const hit=this.map.get(key)
           if(!hit){missing.push(i);continue}
           this.map.delete(key);hit.ts=now;this.map.set(key,hit)
           reused+=r.bytes
-          rows.push({...r,text:hit.text,digest:hit.digest})
+          rows.push({...r,text:hit.text,digest:hit.digest,[RECEIPT]:hit})
        }
     }
     // 缺项的请求只返回所缺的序号。先不做归档、决策或部分替换。
     if(missing.length)return {need:missing}
     if(enabled){
        for(const [k,v] of incoming){this.forget(k);this.map.set(k,v);this.bytes+=v.bytes}
-       while(this.bytes>this.max||this.map.size>12000)this.forget(this.map.keys().next().value)
+       this.reduce()
     }
     return {rows,wire:{loaded,reused,total},refill:q.rows.some(r=>r.round<q.round&&typeof r.text==='string')}
  }
@@ -46,8 +76,10 @@ class TextBank{
 // 运行状态、失败、审批和带交互的结果不参加压缩。历史文本中单独出现 error 不视作本次失败。
 const protectedStatus=/^(?:Script (?:running|failed|error)|Process running with session|Command failed|Process exited with code (?!0\b)-?\d+|Exit code:\s*(?!0\b)-?\d+|(?:权限|授权|审批)(?:请求|确认)|Waiting for (?:input|approval)|工具执行失败|Traceback \(most recent call last\):)|"(?:exit_code|exitCode)"\s*:\s*(?!0\b)-?\d+|"(?:requires_approval|requires_confirmation)"\s*:\s*true/im
 const protectedTool=/^(?:apply_patch|write|edit|update_plan|request_permissions|request_user_input(?:_async)?|send_message_to_user_async|live_compact_context|untrusted_input|request_approval|guardian|spawn_agent|send_input|wait|close_agent|resume_agent|turn_diff)$/
+const protectedText=text=>protectedStatus.test(text)||text.includes('\u0000')
 function protect(r){
- return !!r.failed||protectedTool.test(r.name)||protectedStatus.test(r.text)||r.text.includes('\u0000')
+ const hit=r[RECEIPT]
+ return !!r.failed||protectedTool.test(r.name)||(hit&&hit.text===r.text?hit.restricted:protectedText(r.text))
 }
 
 const MIN=8,MAX_BLOCKS=5,MAX_PART=384*1024
@@ -127,7 +159,7 @@ function duplicates(rows,options){
     if(r.captured&&!r.old&&out.length<24){
        const source=exact.get(r.name+'/'+r.digest)
        const item=source&&source.text===r.text&&!forbidden.test(r.text)
-          ?compactRepeat(r,source):((options.incrementalDiff!==false&&prior&&delta(r,prior))||overlap(r,index))
+          ?compactRepeat(r,source):((prior&&bodyRepeat(r,prior))||(options.incrementalDiff!==false&&prior&&(delta(r,prior)||spanDelta(r,prior)))||overlap(r,index))
        if(item){out.push(item);continue}
     }
     if(r.old||r.current!==r.text)continue

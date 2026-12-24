@@ -77,12 +77,14 @@ async function loadSettings(){
       const k=item.property,p=data.schema.properties[k],v=data.values[k]
       const attrs=' data-setting="'+esc(k)+'" aria-label="'+esc(p.title)+'"'
       const control=p.type==='boolean'?'<label class="switch"><input type="checkbox" role="switch" '+attrs+(v?' checked':'')+'></label>':
+        p.type==='string'?'<select'+attrs+'>'+p.enum.map(k=>opt(k,({low:'低',medium:'中',high:'高',none:'不指定'})[k]||k,v)).join('')+'</select>':
         '<input type="number" '+attrs+' min="'+p.minimum+'" max="'+p.maximum+'" value="'+v+'">'
       return row(p.title,p.description,control)
    }).join('')
    return group(g.title,'<div class="settings">'+rows+'</div>')
  }).join('')
- return heading('Studio 设置','修改后自动保存，仅作用于本机 Studio。')+blocks
+ return heading('Studio 设置','修改后自动保存，仅作用于本机 Studio。')+blocks+
+  group('本机查询加速',row('用量索引','仅清理可重新生成的匿名计数，不删除原始记录。',btn('clear-index','清理索引…'),'mob'))
 }
 async function taskAction(action,val){
  if(action==='search'){

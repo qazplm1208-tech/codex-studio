@@ -105,6 +105,54 @@ async function eachLine(file,fn,cap=80*1024*1024){
  }
  return bad
 }
+
+// 统计不解析聊天正文。对长行先按 UTF-8 头判断类型，不把大附件或整段工具输出扩展为 JS 字符串。
+// 极少数类型跨块时保留前缀，确认需要后再拼接整行；原始回读和指令研究仍使用完整解析器。
+async function eachUsageLine(file,fn,accept){
+ const src=fs.createReadStream(file,{highWaterMark:256*1024})
+ const max=80*1024*1024,peek=768
+ let keep=[],size=0,checked=false,skip=false,bad=0,lastByte=0
+ const trim=(line,final)=>{
+   if(!line)return
+   if(line.length>max){bad++;return}
+   if(final&&!line.trimEnd().endsWith('}')){if(line.trim())bad++;return}
+   fn(line.endsWith('\r')?line.slice(0,-1):line)
+ }
+ function part(buf){
+   let pos=0
+   while(pos<buf.length){
+     const at=buf.indexOf(10,pos),end=at===-1?buf.length:at
+     if(end>pos)lastByte=buf[end-1]
+     const n=end-pos
+     if(!skip&&n){
+       if(!size&&at>=0){
+         if(n<=peek||accept(buf.toString('utf8',pos,pos+peek)))trim(buf.toString('utf8',pos,end),false)
+       }else{
+         const b=buf.subarray(pos,end)
+         keep.push(b);size+=n
+         if(!checked&&size>=peek){
+           checked=true
+           const prefix=keep.length===1?b:Buffer.concat(keep,peek)
+           if(!accept(prefix.toString('utf8',0,peek))){skip=true;keep=[]}
+         }
+         if(!skip&&size>max*3){skip=true;keep=[];bad++}
+       }
+     }
+     if(at<0)break
+     if(!skip&&size)trim(Buffer.concat(keep,size).toString('utf8'),false)
+     keep=[];size=0;checked=false;skip=false;lastByte=0
+     pos=at+1
+   }
+ }
+ const consume=async stream=>{for await(const b of stream)part(b)}
+ if(file.endsWith('.zst')){
+   if(!zlib.createZstdDecompress)throw Error('需要支持 Zstandard 的运行时')
+   await pipeline(src,zlib.createZstdDecompress({chunkSize:256*1024}),consume)
+ }else await pipeline(src,consume)
+ if(size&&!skip)trim(Buffer.concat(keep,size).toString('utf8'),true)
+ if(skip&&lastByte!==125&&lastByte!==13&&lastByte!==32&&lastByte!==9)bad++
+ return bad
+}
 // 文件在读取期间可能被宿主压缩。每次重试使用独立收集器，不重放半截文件的计数。
 async function readRollout(home,record,newReader){
  const tried=new Set()
@@ -115,7 +163,7 @@ async function readRollout(home,record,newReader){
    const reader=newReader()
    let valid=true,hasHeader=false,readable=false
    try{
-    const oversize=await eachLine(file,line=>{
+    const accept=line=>{
      if(!valid)return
      // 出现空壳或截断的首份文件时尝试另一个格式，不能将空壳当作已覆盖的会话。
      if(!readable&&line.trimStart().startsWith('{')&&line.trimEnd().endsWith('}'))readable=true
@@ -126,7 +174,8 @@ async function readRollout(home,record,newReader){
       if(!hasHeader&&meta?.id){hasHeader=true;if(meta.id!==record.id){valid=false;return}}
      }
      reader.accept(line)
-    })
+    }
+    const oversize=reader.statisticsOnly?await eachUsageLine(file,accept,h=>!readable||h.includes('session_meta')||reader.prefix(h)):await eachLine(file,accept)
     if(!valid||!readable)continue
     return {compressed:file.endsWith('.zst'),oversize,value:reader.finish()}
    }catch{}

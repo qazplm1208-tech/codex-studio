@@ -12,12 +12,24 @@ const variant=process.argv.includes('--custom')?'custom':'official'
 const option=process.argv.includes('--code')?'code':'normal'
 const noStats=process.argv.includes('--no-stats')
 const noDiag=process.argv.includes('--no-diagnostics')
-const increment=process.argv.includes('--delta')
+const noRoute=process.argv.includes('--no-route')
+const single=process.argv.includes('--single-line')
+const increment=single||process.argv.includes('--delta')
+const idleCheck=process.argv.includes('--idle')
+function children(){
+ const powershell=path.join(process.env.SystemRoot,'System32/WindowsPowerShell/v1.0/powershell.exe')
+ const code='$rows=@(Get-CimInstance Win32_Process -Filter ("ParentProcessId="+$env:QA_PARENT)|Where-Object {$_.ExecutablePath -eq $env:QA_RUNNER -and $_.CommandLine.Contains("native-host.cjs")}|ForEach-Object{[math]::Round($_.WorkingSetSize/1MB,1)});ConvertTo-Json -InputObject $rows -Compress'
+ const out=require('node:child_process').spawnSync(powershell,['-NoProfile','-NonInteractive','-Command',code],{
+  env:{...process.env,QA_PARENT:String(bridge.proc.pid),QA_RUNNER:path.join(root,'desktop/Codex Studio.exe')},encoding:'utf8',windowsHide:true,timeout:10000})
+ assert.equal(out.status,0,'未能核对独立应用服务的归档进程')
+ return JSON.parse(out.stdout)
+}
 const background=process.argv.includes('--background')
 const model='gpt-6.3-astra',delay=ms=>new Promise(r=>setTimeout(r,ms))
 const marker='LOCAL-PROBE-NEVER-IN-METRICS-'+Date.now()
-const raw=Array.from({length:94},(_,i)=>(i+1)+'\t'+marker+' 查看目标文档内容 [reference '+i+']').join('\n')
-const delta=raw.replace('47\t','47\tCHANGED_VALUE_47 ')
+const raw=single?JSON.stringify(Array.from({length:94},(_,i)=>({id:i+1,entry:marker+' reference '+i,state:'queued'}))):Array.from({length:94},(_,i)=>(i+1)+'\t'+marker+' 查看目标文档内容 [reference '+i+']').join('\n')
+const delta=single?raw.replace('reference 46','reference 46 CHANGED_VALUE_47 📚'):raw.replace('47\t','47\tCHANGED_VALUE_47 ')
+const changedLine=single?1:47
 const sample={n:0,requests:[],tools:[],errors:[],done:[],compact:false}
 let bridge,ctl,threadId,stage='seed',probe
 function emit(res,n,item,complete=false){
@@ -61,7 +73,7 @@ const server=http.createServer(async(req,res)=>{
   const chunks=[];for await(const d of req)chunks.push(d)
   if(!req.url.endsWith('/responses')){res.writeHead(404);res.end();return}
   const b=Buffer.concat(chunks),payload=JSON.parse(req.headers['content-encoding']==='zstd'?zlib.zstdDecompressSync(b):b)
-  const n=++sample.n,items=payload.input||[],last=items.at(-1)
+  const n=stage==='plain'?27:++sample.n,items=payload.input||[],last=items.at(-1)
   if(n>28)throw Error('模拟请求过多')
   const outputs=items.filter(i=>i.type==='function_call_output'||i.type==='custom_tool_call_output').map(o=>{
     const fields=typeof o.output==='string'?[o.output]:o.output.map(c=>c.text||'')
@@ -72,7 +84,7 @@ const server=http.createServer(async(req,res)=>{
   console.log('请求',n,stage,trigger?'压缩':'普通',outputs.map(o=>[o.id,o.bytes,o.text.includes('[shadow:')]))
   if(trigger)return emit(res,n,{type:'compaction',encrypted_content:'test_compaction_result'},true)
   if(stage==='seed'&&n<=3)return emit(res,n,option==='code'?codeCall(n,n===3):action(n,'read_file',{number:increment?1:n}))
-  if(stage==='read'&&sample.requests.filter(r=>r.stage==='read').length===1)return emit(res,n,action(n,'live_compact_context',{action:'read',target:probe,offset:47,limit:1}))
+  if(stage==='read'&&sample.requests.filter(r=>r.stage==='read').length===1)return emit(res,n,action(n,'live_compact_context',{action:'read',target:probe,offset:changedLine,limit:1}))
   if(stage==='help'&&sample.requests.filter(r=>r.stage==='help').length===1)return emit(res,n,action(n,'live_compact_context',{action:'help'}))
   if(stage==='fail'&&sample.requests.filter(r=>r.stage==='fail').length===1)return emit(res,n,action(n,'read_file',{number:4}))
   if(stage==='media'&&sample.requests.filter(r=>r.stage==='media').length===1)return emit(res,n,action(n,'read_file',{number:5}))
@@ -150,6 +162,12 @@ async function go(){
    console.log('验证完成，独立核对未采纳的后台压缩用量')
    return
  }
+ if(idleCheck){
+   await send('plain')
+   const observed=children()
+   console.log('纯聊天归档进程',JSON.stringify(observed))
+   if(!process.argv.includes('--baseline'))assert.equal(observed.length,0,'纯聊天不需要启动归档服务')
+ }
  const seed=await send('seed')
  if(option==='normal')assert.deepEqual(sample.tools,[1,2,3])
  const [a,b,c]=seed.outputs
@@ -162,15 +180,33 @@ async function go(){
    assert.equal(r.id,'ct_'+(i+1))
  }
  const before=Buffer.byteLength(raw+delta),after=Buffer.byteLength(b.fields[1]+c.fields[1])
+ if(single){
+   assert.ok(c.fields[1].includes('📚')&&c.fields[1].includes('单段变更'))
+   assert.ok(after<before/3)
+ }
  console.log('模型收到的两次后续正文',before,after,'字节')
  const info=ctl.status(threadId)
  assert.ok(info.last.wire.reused>0,'按需复用未发生')
  const entry=ctl.vault.list(threadId).find(r=>r.callId==='ct_3')
  assert.ok(entry);probe=entry.ref
- assert.ok(ctl.vault.tool(threadId,{action:'read',target:probe+'#L47-L47'}).text.includes('CHANGED_VALUE_47'))
+ assert.ok(ctl.vault.tool(threadId,{action:'read',target:probe+'#L'+changedLine+'-L'+changedLine}).text.includes('CHANGED_VALUE_47'))
  const full=await bridge.rpc('thread/turns/list',{threadId,limit:10,sortDirection:'desc',itemsView:'full'})
  if(option==='normal')assert.ok(JSON.stringify(full).includes('CHANGED_VALUE_47')&&JSON.stringify(full).includes('reference 73'))
  console.log('后台按需传输',info.last.wire)
+ if(idleCheck){
+   const active=children()
+   assert.equal(active.length,1)
+   console.log('使用工具后归档进程工作集 MiB',JSON.stringify(active))
+   if(process.argv.includes('--baseline')||process.argv.includes('--short'))return
+   await delay(186000)
+   assert.equal(children().length,0,'归档子进程在真实空闲期后没有退出')
+   const replay=await send('after-idle')
+   for(let i=0;i<seed.outputs.length;i++)assert.deepEqual(seed.outputs[i].fields,replay.outputs[i].fields)
+   const read=await send('read')
+   assert.ok(read.outputs.at(-1).text.includes('CHANGED_VALUE_47'))
+   console.log('真实空闲回收通过：纯聊天不启动；有工具时启动；闲置 186 秒退出；唤醒后相同前缀和原文回读均正确。')
+   return
+ }
  if(option==='normal'){
    const read=await send('read');assert.ok(read.outputs.at(-1).text.includes('CHANGED_VALUE_47'),'回读校验失败')
    const guide=await send('help');assert.ok(guide.outputs.at(-1).text.includes('nextColumn'),'帮助未按需出现')
@@ -204,10 +240,23 @@ async function go(){
  assert.equal(rep.总计.合计,(sample.n-1)*7540+8162)
  assert.equal(rep.压缩合计.请求,1);assert.equal(rep.压缩合计.输入,8101)
  assert.equal(rep.零命中压缩样本[0].输入,8101)
+ if(noRoute||noDiag){
+   const folder=path.join(dirname,'live-compact/usage-v1')
+   const raw=fs.readdirSync(folder).filter(v=>v.endsWith('.jsonl')).flatMap(v=>
+      fs.readFileSync(path.join(folder,v),'utf8').trim().split(/\r?\n/).filter(Boolean).map(l=>JSON.parse(l)))
+   assert.equal(raw.length,sample.n)
+   if(noRoute){
+     assert.ok(raw.every(x=>!Object.hasOwn(x,'route')),'关掉路由观测后不应记录标识或时间')
+     console.log('关闭路由后无路由字段，继续核对独立缓存诊断。')
+   }else{
+     const ordinary=raw.filter(x=>x.kind==='sample')
+     assert.ok(ordinary.length&&ordinary.every(x=>x.route?.v===1&&x.route.body===model),'关闭缓存诊断不应关掉路由观测')
+   }
+ }
  if(noDiag){
    assert.equal(rep.统计覆盖.有前缀诊断的请求,0)
    assert.equal(rep.工具输入估算.length,0)
-   console.log('关闭缓存诊断后仅保留匿名用量，不记录请求指纹。')
+   console.log('关闭缓存诊断后仍保留已启用的路由观测，不记录前缀诊断。')
    return
  }
  if(increment){

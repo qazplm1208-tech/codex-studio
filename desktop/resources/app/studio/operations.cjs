@@ -53,12 +53,15 @@ async function usage(ctx,a){
  if(detail==='issues'||detail==='quota')args.push('--issues')
  if(detail==='requests')args.push('--requests')
  if(detail==='turns')args.push('--turns')
- const report=await u.collect(u.parse(args),homeDir(ctx),ctx.home)
+ const opts=u.parse(args)
+ if(opts.requests)opts.requestPage=a.page||0
+ const report=await u.collect(opts,homeDir(ctx),ctx.home)
  const sample={issues:report.缓存异常,requests:report.逐响应,threads:report.按会话,turns:report.按轮次?.reverse(),
      tasks:report.按任务,agents:report.按子代理,models:report.按推理强度,builds:report.按版本,quota:report.额度历史?.reverse()}[detail]
- const result={detail,records:chunk(sample||[],a.page)}
+ const result={detail,records:report.响应分页||chunk(sample||[],a.page)}
+ if(key==='today'&&!a.thread&&!a.build)result.routeHint=require('./routes.cjs').brief(ctx)
  for(const k of ['开始日期','结束日期','最后响应时间戳','统计覆盖','会话数','任务轮数','用户轮次及子任务轮次','总计','压缩合计','压缩后首条',
-    '单次响应均值','本地上下文估算','异常数','忽略异常','无法读取的文件','额度观测数'])result[k]=report[k]
+    '单次响应均值','本地上下文估算','历史加速','异常数','忽略异常','无法读取的文件','额度观测数'])result[k]=report[k]
  for(const k of ['按请求类型','按执行者','按模型','按推理强度','按版本','按服务档位','按会话','按子代理',
     '按主会话归集','按任务','工具输入估算','缓存异常','额度快照','零命中压缩样本'])result[k]=(report[k]||[]).slice(0,12)
  result.按日期=(report.按日期||[]).map(x=>({日期:x.日期,输入:x.输入,输出:x.输出,未命中输入:x.未命中输入,缓存读取:x.缓存读取,请求:x.请求}))
@@ -121,9 +124,15 @@ function snapshots(ctx,a,mode){
 }
 async function execute(ctx,name,a){
  switch(name){
+  case 'studio_route_scan':
+  case 'studio_route_read':return require('./routes.cjs').scan(ctx,a,name==='studio_route_scan')
+  case 'studio_probe_once':return require('./routes.cjs').probe(ctx,a)
+  case 'studio_clear_index':
+   need(a.accept===true,'请确认仅清理本机用量索引。')
+   return require('../compact/history-index.cjs').clear(homeDir(ctx))
   case 'studio_query':
    switch(a.view){
-    case 'usage':return usage(ctx,a)
+    case 'usage':return require('./report-worker.cjs').usage(ctx,a)
     case 'tasks':return list(ctx,a)
     case 'preview':return preview(ctx,a,select(ctx,a))
     case 'status':return current(ctx)

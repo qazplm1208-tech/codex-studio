@@ -2,7 +2,7 @@
 const periods={today:'今天',yesterday:'昨天',week:'近 7 天',month:'近 30 天',custom:'自定义'}
 const dimensions={models:'模型与强度',model:'模型总量',speed:'加速与普通',threads:'会话排名',turns:'逐轮明细',
  tasks:'主任务（含子代理）',agents:'子代理',requests:'逐次响应',type:'请求类型',builds:'版本对比',tool:'工具结果',quota:'额度历史'}
-const versions={'':'全部版本',c5:'Studio c5',c4:'Studio c4',c3:'Studio c3',c1:'c1 计数模块',history:'共享历史补充',upstream:'上游模板'}
+const versions={'':'全部版本',c6:'Studio c6',c5:'Studio c5',c4:'Studio c4',c3:'Studio c3',c1:'c1 计数模块',history:'共享历史补充',upstream:'上游模板'}
 function stat(label,value,hint,number=true){
  return '<div class="stat"><div class="label">'+esc(label)+'</div><strong title="'+esc(number?num(value):value)+'">'+esc(number?concise(value):value)+'</strong><small>'+esc(hint)+'</small></div>'
 }
@@ -47,7 +47,7 @@ function table(head,rows,none='此范围内没有可显示的记录'){
 }
 function filters(cache){
  const custom=state.period==='custom'?'<div class="date"><input aria-label="起始日期" type="date" id="from" value="'+esc(state.from)+'"><span>至</span><input aria-label="结束日期" type="date" id="to" value="'+esc(state.to)+'">'+btn('dates','应用')+'</div>':''
- const thread=state.thread?'<div class="line filters">'+chip('会话 '+state.thread,'blue')+'<label class="checkbox"><input type="checkbox" id="family" '+(state.family?'checked':'')+'>计入子代理</label>'+link('clear-thread','移除筛选')+'</div>':''
+ const thread=state.thread?'<div class="line filters">'+chip('会话 '+state.thread,'blue')+'<label class="checkbox"><input type="checkbox" id="family" '+(state.family?'checked':'')+'>计入子代理</label>'+link('route-thread','查看此会话路由','data-val="'+esc(state.thread)+'"')+link('clear-thread','移除筛选')+'</div>':''
  return custom+thread
 }
 function dashboard(r){
@@ -57,7 +57,10 @@ function dashboard(r){
     stat('输入 Token',t.输入,'已缓存 '+concise(t.缓存读取))+stat('未命中输入',t.未命中输入,'平均 '+concise(t.平均每次未命中输入)+' / 次')+
     stat('输出 Token',t.输出,'其中推理 '+concise(t.其中推理))+'</div>'+graph(r.按日期)+'</div>':
     '<div class="card">'+empty('没有可核对的用量','试试更长的时间范围。未采集的用量不会被当成零消耗。','chart')+'</div>'
- return top+coverage(r.统计覆盖)+quota(r)+breakdown(r)
+ const h=r.routeHint
+ const signal=h&&(h.mismatch||h.conflict)?'<div class="between note warning"><span>近 24 小时自动检查：'+
+   num(h.mismatch)+' 条标识不同，'+num(h.conflict)+' 条冲突。</span>'+link('route','查看路由','data-val="routes"')+'</div>':''
+ return top+signal+coverage(r.统计覆盖)+(r.历史加速?'<p class="caption">复用本机索引 '+num(r.历史加速.命中)+' 份 · 新读 '+num(r.历史加速.重读)+' 份</p>':'')+quota(r)+breakdown(r)
 }
 function reqRow(x){
  const signs=(x.迹象||[]).map(s=>chip(s)).join(' ')
@@ -70,7 +73,7 @@ function reqRow(x){
      ['连续一致项',x.之前项数==null?'未知':num(x.连续一致项数)+' / '+num(x.之前项数)],
      [x.间隔来源==='未知'?'请求间隔':x.间隔来源,gap],['压缩后首条',x.压缩后首条?'是':'否'],
      ['基础段指纹',x.基础段指纹],['工具指纹',x.工具指纹],['匿名会话',x.会话],['响应编号',x.响应],['轮次',x.轮次],['统计版本',x.版本]
-   ])+'<div class="end" style="margin-top:12px">'+link('thread','查看此会话','data-val="'+esc(x.会话)+'"')+'</div></div></details>'
+   ])+'<div class="end" style="margin-top:12px">'+link('thread','查看此会话','data-val="'+esc(x.会话)+'"')+link('route-thread','查看此会话路由','data-val="'+esc(x.会话)+'"')+'</div></div></details>'
 }
 function requests(r){
  return r.records.items.length?'<div class="card">'+r.records.items.map(reqRow).join('')+'</div>'+pager(r.records):
@@ -87,7 +90,7 @@ function breakdown(r){
    body=table(['工具类别','出现请求','结果次数','结果字节','估算 Token'],r.工具输入估算.map(v=>[esc(v.工具),num(v.请求数),num(v.结果出现次数),bytes(v.输入结果字节),num(v.估算Token)]),'暂无工具结果计数')+
    '<p class="help">按每次逻辑请求中的结果字节数除以 4 粗估。包含再次发送的历史，不是计费明细。</p>'
    const m=r.本地上下文估算
-   if(m&&!m.异常)body+='<div class="section card inset">'+pairs([['本机归档',num(m.本地归档条数)],['完全重复',num(m.完全重复)],['重叠片段',num(m.连续重叠)],['行级增量',num(m.增量)],['进程间少传',bytes(m.本地管道少传字节)],['前缀保护',num(m.因前缀保护跳过次数)]])+'</div>'
+   if(m&&!m.异常)body+='<div class="section card inset">'+pairs([['本机归档',num(m.本地归档条数)],['完全重复',num(m.完全重复)],['重叠片段',num(m.连续重叠)],['差异增量',num(m.增量)],['进程间少传',bytes(m.本地管道少传字节)],['前缀保护',num(m.因前缀保护跳过次数)]])+'</div>'
  }else{
    const flat={model:r.按模型,type:r.按请求类型,speed:r.按服务档位}
    const items=flat[d]||c.items

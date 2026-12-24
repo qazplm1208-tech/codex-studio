@@ -390,7 +390,7 @@ function create(){
 }
 function foreground(){if(!win||win.isDestroyed())return;if(win.isMinimized())win.restore();win.show();win.focus()}
 // 只在 Studio 完整启动时提示。不会在运行中的会话里自动替换文件。
-let startPending=true,pendingRelease=null
+let startPending=true,pendingRelease=null,finishingCheck=false
 const manualRelease=()=>require('./release-dialog.cjs').startup(root,store,{manual:true}).catch(()=>false)
 const maintenance=process.argv.indexOf('--studio-maintenance')
 if(maintenance>0){
@@ -416,10 +416,12 @@ else{
   const m=mode(process.argv)
   const regular=m==='official'||!m
   if(regular&&!requestedThread(process.argv)){
-    const sync=update('auto')
-    const setup=await require('./release-dialog.cjs').startup(root,store,{background:task=>{pendingRelease=task}}).catch(()=>false)
-    await sync
-    if(setup){app.quit();return}
+    const flow=require('./launch-flow.cjs')
+    const check=options=>require('./release-dialog.cjs').startup(root,store,options)
+    const status=await flow.startup(update('auto'),check,flow.knownUpdate(store))
+    pendingRelease=status.complete
+    if(status.install){app.quit();return}
+    finishingCheck=!!m
     updater.prefetch(root)
   }
   startPending=false
@@ -427,6 +429,7 @@ else{
     try{if(!regular)await update('auto');await launchNative(m,requestedThread(process.argv))}catch(e){dialog.showErrorBox('启动失败',clean(e.message))}
     // 只让轻量启动器继续后台重试，正式窗口已启动，不等待远端重连。
     if(pendingRelease)await pendingRelease
+    finishingCheck=false
     app.quit();return
   }
   compact=startCompact()
@@ -445,6 +448,6 @@ else{
   create()
   compact.backgroundCheck()
  }).catch(e=>{dialog.showErrorBox('无法启动',clean(e.message));app.quit()})
- app.on('window-all-closed',()=>{if(!startPending)app.quit()})
+ app.on('window-all-closed',()=>{if(!startPending&&!finishingCheck)app.quit()})
  app.on('before-quit',()=>{closing=true;dictation.close();bridge?.stop();compact?.close()})
 }

@@ -17,12 +17,13 @@ const codexHome=()=>process.env.CODEX_HOME||path.join(os.homedir(),'.codex')
 
 function parse(args,now=new Date()){
  let days=1,date=day(now),from='',to='',mode=args.includes('--study')?'history':'native',thread='',build='',top=10,range=false
- let study=false,json=false,turns=false,requests=false,issues=false,fallback=false,family=false
+ let noIndex=false,study=false,json=false,turns=false,requests=false,issues=false,fallback=false,family=false
  const valid=s=>{if(!/^\d{4}-\d{2}-\d{2}$/.test(s)||day(new Date(s+'T00:00:00'))!==s)throw Error('日期格式为本地年-月-日');return s}
  const number=(s,max)=>{if(!/^\d+$/.test(s)||+s<1||+s>max)throw Error('数量应为 1 至 '+max+' 之间的整数');return +s}
  for(let i=0;i<args.length;i++){
   const a=args[i]
   if(a==='--json')json=true
+  else if(a==='--no-index')noIndex=true
   else if(a==='--if-empty-history')fallback=true
   else if(['--native','--history','--merged'].includes(a))mode=a.slice(2)
   else if(a==='--study')study=true
@@ -54,7 +55,7 @@ function parse(args,now=new Date()){
  if(from){start=new Date(from+'T00:00:00');date=to}
  else start.setDate(start.getDate()-days)
  if(+end<=+start||+end-+start>365*86400000+7200000)throw Error('时间段须按先后顺序且不超过 365 天')
- return {start:+start,end:+end,since:day(start),until:date,mode,turns,thread,study,json,fallback,requests,issues,build,family,top}
+ return {start:+start,end:+end,since:day(start),until:date,mode,turns,thread,study,json,fallback,requests,issues,build,family,top,noIndex}
 }
 function empty(){return {请求:0,输入:0,缓存读取:0,缓存写入:0,未命中输入:0,输出:0,其中推理:0,合计:0,零命中:0,不完整响应:0}}
 function add(a,x){
@@ -127,6 +128,7 @@ function stats(options,catalog){
    const k=[snap.limit,snap.mode,snap.minutes,snap.reset,snap.used].join('/')
    if((snapshots.get(k)?.at??0)<snap.at)snapshots.set(k,snap)
  }
+ let serial=0
  const record=x=>{
    if(!x||x.v!==1||!Number.isSafeInteger(x.at)||!schema.every(k=>Number.isSafeInteger(x[k])&&x[k]>=0)||x.cached>x.input
       ||!isId(x.thread)||!isId(x.turn)||!isId(x.response)||!Object.hasOwn(roleNames,x.role)||!Object.hasOwn(kinds,x.kind)){
@@ -134,47 +136,74 @@ function stats(options,catalog){
    }
    if(x.at<options.start||x.at>=options.end)return
    if(isId(x.cache?.parent)&&!parents.has(x.thread))parents.set(x.thread,x.cache.parent)
-   const k=x.thread+'/'+x.response
-   const old=seen.get(k)
-   if(!old){seen.set(k,{entry:x,shared:!isNative(x),native:isNative(x),conflict:false});return}
+   let rows=seen.get(x.thread)
+   if(!rows){rows=new Map();seen.set(x.thread,rows)}
+   const old=rows.get(x.response)
+   if(!old){rows.set(x.response,{entry:x,shared:!isNative(x),native:isNative(x),conflict:false,order:serial++});return}
    summary.忽略重复++
    if(schema.some(field=>x[field]!==old.entry[field]))old.conflict=true
    if(!isNative(x))old.shared=true
    else if(!old.native){old.entry=x;old.native=true}
  }
- const group=(table,k)=>{if(!table.has(k))table.set(k,empty());return table.get(k)}
- const table=(m,key)=>[...m].map(([label,v])=>({[key]:label,...finish(v)})).sort((a,b)=>b.合计-a.合计)
- const report=()=>{
+ // 按会话归并后立即释放逐响应记录；相同总量的分组仍按首条时间和原输入顺序排列。
+ const first=new WeakMap()
+ let at=0,seq=0
+ const orderByTime=(a,b)=>a.at-b.at||a.order-b.order
+ const group=(table,k)=>{
+    let value=table.get(k)
+    if(!value){value=empty();table.set(k,value);first.set(value,{at,order:seq})}
+    else{
+       const old=first.get(value)
+       if(at<old.at||(at===old.at&&seq<old.order)){old.at=at;old.order=seq}
+    }
+    return value
+ }
+ const table=(m,key)=>[...m].sort(([,a],[,b])=>b.合计-a.合计||orderByTime(first.get(a),first.get(b)))
+   .map(([label,v])=>({[key]:label,...finish(v)}))
+ const top=options.issues?500:10
+ const important=(a,b)=>b.item.未命中输入-a.item.未命中输入||orderByTime(a,b)
+ const paged=Number.isSafeInteger(options.requestPage)&&options.requestPage>=0
+ const pageSize=16,requestLimit=paged?(options.requestPage+1)*pageSize:Infinity
+ const newest=(a,b)=>orderByTime(b,a)
   const all=empty(),comp=empty(),groups=new Map(),threads=new Map(),turns=new Map(),dates=new Map(),models=new Map(),byRole=new Map()
-  const buildsMap=new Map(),speed=new Map(),modelTotals=new Map(),efforts=new Map(),taskMap=new Map(),families=new Map(),prev=new Map(),tools=new Map()
-  const details=[],problems=[],after=empty(),lost=[],snap=Array.from(snapshots.values()).sort((a,b)=>a.at-b.at)
-  const selected=[...seen.values()].filter(o=>matches(o.entry.thread)&&buildFilter(o.entry,options.build)).sort((a,b)=>a.entry.at-b.entry.at)
+  const buildsMap=new Map(),speed=new Map(),modelTotals=new Map(),efforts=new Map(),taskMap=new Map(),families=new Map(),tools=new Map()
+  const details=[],problems=[],after=empty(),lost=[]
   const ct={后台独有:0,历史独有:0,两边均有:0,计数冲突:0}
-  let diag=0,totalAfter=0,beforeComp=0
-  for(const {entry:x,native,shared,conflict} of selected){
+  let diag=0,totalAfter=0,beforeComp=0,issues=0
+ const flush=tid=>{
+  const rows=seen.get(tid)
+  if(!rows)return
+  seen.delete(tid)
+  if(!matches(tid))return
+  let prior
+  const parent=identify(tid)
+  const selected=[...rows.values()].sort((a,b)=>a.entry.at-b.entry.at||a.order-b.order)
+  for(const {entry:x,native,shared,conflict,order} of selected){
+    if(!buildFilter(x,options.build))continue
+    at=x.at;seq=order
     if(native&&shared)ct.两边均有++
     else if(native)ct.后台独有++
     else ct.历史独有++
     if(conflict)ct.计数冲突++
-    summary.最后响应时间戳=x.at
+    summary.最后响应时间戳=Math.max(summary.最后响应时间戳||0,x.at)
     const role=roleNames[x.role],kind=kinds[x.kind],client=known(builds,x.client)
-    const effort=safe(x.effort),tier=safe(x.tier)
-    const label=[client,safe(x.build),known(templates,x.template),modelName(x.model),effort,tier].join(' · ')
+    const effort=safe(x.effort),tier=safe(x.tier),model=modelName(x.model)
+    const label=[client,safe(x.build),known(templates,x.template),model,effort,tier].join(' · ')
     add(all,x)
     if(x.kind!=='sample')add(comp,x)
     add(group(groups,kind),x);add(group(byRole,role),x);add(group(models,label),x)
     add(group(speed,tier==='priority'||tier==='fast'?'Fast 加速':tier==='default'||tier==='standard'?'普通':tier==='unknown'?'未知':tier),x)
-    add(group(modelTotals,modelName(x.model)),x)
-    add(group(buildsMap,versionLabel(x)),x);add(group(efforts,modelName(x.model)+' · '+effort),x)
+    add(group(modelTotals,model),x)
+    add(group(buildsMap,versionLabel(x)),x);add(group(efforts,model+' · '+effort),x)
     add(group(dates,day(new Date(x.at))),x)
-    const parent=identify(x.thread),s=group(threads,x.thread)
+    const s=group(threads,x.thread)
     add(s,x);s.身份=role;s.根会话=parent.slice(0,12)
     const fam=group(families,parent);add(fam,x)
     fam.子代理请求=(fam.子代理请求||0)+(x.role==='agent'?1:0)
-    const t=group(turns,x.thread+'/'+x.turn);add(t,x);t.最后响应=localTime(x.at)
+    const t=group(turns,x.thread+'/'+x.turn);add(t,x);if(options.turns)t.最后响应=localTime(x.at)
     const task=group(taskMap,parent+'/'+(isId(x.root)?x.root:x.turn));add(task,x)
     task.子代理请求=(task.子代理请求||0)+(x.role==='agent'?1:0)
-    const prior=prev.get(x.thread),c=x.cache?.schema===1?x.cache:null
+    const c=x.cache?.schema===1?x.cache:null
     if(c){
       diag++
       for(const [name,val] of Object.entries(c.tools||{})){
@@ -183,7 +212,6 @@ function stats(options,catalog){
         const r=tools.get(name);r.请求数++;r.调用出现次数+=val.calls;r.结果出现次数+=val.results;r.输入结果字节+=val.bytes
       }
     }
-    if(x.kind!=='background')prev.set(x.thread,x)
     if(x.kind==='sample'&&((c&&c.afterCompact)||(!c&&['compact','historical'].includes(prior?.kind)))){
       add(after,x)
       if(prior&&['compact','historical'].includes(prior.kind)){
@@ -191,14 +219,28 @@ function stats(options,catalog){
       }
     }
     if(x.kind!=='sample'){
-      if(x.input>0&&x.cached===0)lost.push({时间:localTime(x.at),会话:x.thread.slice(0,12),输入:x.input,类别:kind})
+      if(x.input>0&&x.cached===0)lost.push({at,order,item:{时间:localTime(x.at),会话:x.thread.slice(0,12),输入:x.input,类别:kind}})
     }
-    if(options.requests||severity(x,c)){
+    const problem=severity(x,c)
+    if(problem)issues++
+    if(options.requests||problem){
       const item=describe(x,prior)
-      if(item.异常)problems.push(item)
-      if(options.requests)details.push(item)
+      const ref={at,order,item}
+      if(problem){
+        problems.push(ref)
+        if(problems.length>2*top){problems.sort(important);problems.length=top}
+      }
+      if(options.requests){
+        details.push(ref)
+        if(details.length>2*requestLimit){details.sort(newest);details.length=requestLimit}
+      }
     }
+    if(x.kind!=='background')prior=x
   }
+ }
+ const report=()=>{
+  for(const tid of seen.keys())flush(tid)
+  const snap=Array.from(snapshots.values()).sort((a,b)=>a.at-b.at)
   const sessions=table(threads,'编号').map(row=>({...row,编号:row.编号.slice(0,12)}))
   const turnsOf=map=>table(map,'id').map(({id,...v})=>{
    const [session,turn]=id.split('/')
@@ -217,15 +259,18 @@ function stats(options,catalog){
     单次响应均值:{输入:all.请求?round(all.输入/all.请求):null,未命中:all.请求?round(all.未命中输入/all.请求):null,输出:all.请求?round(all.输出/all.请求):null},
     压缩后首条:{...finish(after),压缩前总输入:beforeComp,配对后总输入:totalAfter,输入缩短比例百分比:beforeComp?round((1-totalAfter/beforeComp)*100):null},
     工具输入估算:[...tools.values()].map(x=>({...x,估算Token:Math.ceil(x.输入结果字节/4)})).sort((a,b)=>b.输入结果字节-a.输入结果字节),
-    异常数:problems.length,缓存异常:problems.sort((a,b)=>b.未命中输入-a.未命中输入).slice(0,options.issues?500:10),
+    异常数:issues,缓存异常:problems.sort(important).slice(0,top).map(x=>x.item),
     额度快照:[...windows.values()],额度观测数:snap.length,显示上限:options.top||10,模式:options.mode,筛选版本:options.build||null}
-  if(lost.length)ret.零命中压缩样本=lost.sort((a,b)=>b.输入-a.输入).slice(0,10)
+  if(lost.length)ret.零命中压缩样本=lost.sort((a,b)=>b.item.输入-a.item.输入||orderByTime(a,b)).slice(0,10).map(x=>x.item)
   if(options.turns)ret.按轮次=turnsOf(turns).sort((a,b)=>a.最后响应.localeCompare(b.最后响应))
-  if(options.requests)ret.逐响应=details
+  if(options.requests&&paged){
+    const size=all.请求,total=Math.ceil(size/pageSize),index=Math.min(options.requestPage,Math.max(0,total-1))
+    ret.响应分页={items:details.sort(newest).slice(index*pageSize,(index+1)*pageSize).map(x=>x.item),size,total,index}
+  }else if(options.requests)ret.逐响应=details.sort(orderByTime).map(x=>x.item)
   if(options.issues)ret.额度历史=snap.map(q=>({时间:localTime(q.at),额度组:q.limit,窗口:q.mode,分钟:q.minutes,已用百分比:q.used,剩余百分比:q.remaining,重置时间:q.reset?localTime(q.reset):null}))
   return ret
  }
- return {record,report,summary,coverage,matches,limit}
+ return {record,report,summary,coverage,matches,limit,flush}
 }
 async function localUsage(home,options,agg){
  const folder=path.join(home,'usage-v1')
@@ -277,8 +322,11 @@ async function collect(options,home=usageHome(),source=codexHome()){
  const a=stats(opt,catalog)
  if(opt.mode!=='history')await localUsage(home,opt,a)
  if(opt.mode!=='native'){
-   if(catalog)await historical(catalog,opt,a)
-   else {a.coverage.索引不可用=true;a.summary.无法读取的文件++}
+   if(catalog){
+      const cache=require('./history-index.cjs').create(home,catalog,opt)
+      try{await historical(catalog,opt,a,cache)}
+      finally{if(cache)a.summary.历史加速=cache.close()}
+   }else {a.coverage.索引不可用=true;a.summary.无法读取的文件++}
  }
  const r=a.report()
  if(opt.mode!=='history'&&!opt.thread&&!opt.build)r.本地上下文估算=archiveStats(home,opt)
@@ -306,6 +354,7 @@ function present(r){
     '历史文件覆盖：'+c.可读会话+'/'+c.候选会话+'（'+P(c.可读率百分比)+'，含 '+c.压缩文件+' 份 Zstandard）。部分可读 '+c.部分可读会话+'，含用量 '+c.有用量会话+'。')
  }
  if(r.模式==='merged')lines.push('双方重合 '+c.两边均有+'，仅后台 '+c.后台独有+'，仅历史 '+c.历史独有+'，计数冲突 '+c.计数冲突+'（优先后台）。')
+ if(r.历史加速)lines.push('本机历史索引复用 '+r.历史加速.命中+' 份，重新读取 '+r.历史加速.重读+' 份。')
  lines.push('每次响应平均：输入 '+N(r.单次响应均值.输入||0)+'，未命中 '+N(r.单次响应均值.未命中||0)+'，输出 '+N(r.单次响应均值.输出||0)+'。')
  block('请求类型',r.按请求类型,x=>x.类型)
  const a0=r.压缩后首条
@@ -361,8 +410,8 @@ lines.push('','命中率按缓存读取量除以输入总量计算。缓存写�
  return lines.join('\n')
 }
 
-module.exports={parse,stats,collect,present,archiveStats,describe}
-const help='用量：--today / --yesterday / --days 7 / --days 30 / --date YYYY-MM-DD / --from YYYY-MM-DD --to YYYY-MM-DD；--merged / --history / --native；--thread 匿名编号 [--family]、--build c4、--turns、--requests、--issues、--study、--top 10、--json。'
+module.exports={parse,stats,collect,present,archiveStats,describe,localUsage}
+const help='用量：--today / --yesterday / --days 7 / --days 30 / --date YYYY-MM-DD / --from YYYY-MM-DD --to YYYY-MM-DD；--merged / --history / --native；--thread 匿名编号 [--family]、--build c6、--turns、--requests、--issues、--study、--top 10、--no-index、--json。'
 if(require.main===module)(async()=>{
  const args=process.argv.slice(2)
  if(args.includes('--help')){console.log(help);return}

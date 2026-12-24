@@ -30,6 +30,11 @@ const tier=s=>s==='priority'||s==='fast'?'priority':s==='default'||s==='standard
 function reader(record,opt){
  const turns=new Map(),compactions=new Set(),items=[],study=Object.create(null),snapshots=new Map()
  let bad=0,template='other',effort='unknown',service='unknown',lastTurn=''
+ const prefix=line=>{
+   const h=line.slice(0,135)
+   return /"type"\s*:\s*"(token_usage_record|world_state|turn_context|compacted|event_msg)"/.test(h)&&
+     (!h.includes('event_msg')||/token_count|thread_settings_applied|task_started/.test(line.slice(0,235)))
+ }
  const accept=line=>{
   const h=line.slice(0,135)
   if(!/"type"\s*:\s*"(token_usage_record|world_state|turn_context|compacted|event_msg)"/.test(h)&&
@@ -99,19 +104,21 @@ function reader(record,opt){
      reasoning:u.reasoning_output_tokens??0,total:u.total_tokens})
   }catch{bad++}
  }
- return {accept,finish(){
+ return {accept,prefix,statisticsOnly:!opt.study,finish(){
     for(const entry of items)if(compactions.has(entry.response))entry.kind='historical'
     return {items,bad,study,snapshots:[...snapshots.values()]}
  }}
 }
-async function historical(catalog,opt,agg){
+async function historical(catalog,opt,agg,index=null){
  const study=Object.create(null),c=agg.coverage
  for(const row of catalog.threads.values()){
    if(!agg.matches(row.tid))continue
    if(Number.isFinite(row.updated_at)&&row.updated_at<Math.floor(opt.start/1000))continue
    if(Number.isFinite(row.created_at)&&row.created_at>=Math.ceil(opt.end/1000))continue
    c.候选会话++
-   const result=await readRollout(catalog.home,row,()=>reader(row,opt))
+   const key=index?.find(row)
+   const result=key?.result??await readRollout(catalog.home,row,()=>reader(row,opt))
+   if(key&&!key.result)index.save(row,key,result)
    if(!result){c.不可读会话++;agg.summary.无法读取的文件++;continue}
    c.可读会话++
    if(result.compressed)c.压缩文件++
@@ -119,6 +126,7 @@ async function historical(catalog,opt,agg){
    if(result.value.items.length)c.有用量会话++
    agg.summary.忽略异常+=result.oversize+result.value.bad
    for(const x of result.value.items)agg.record(x)
+   agg.flush(row.tid)
    for(const snap of result.value.snapshots)agg.limit(snap)
    if(opt.study)for(const [k,v] of Object.entries(result.value.study)){
       const row=study[k]??={新增次数:0,字节数:0}

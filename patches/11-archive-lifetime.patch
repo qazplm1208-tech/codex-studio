@@ -1,0 +1,69 @@
+diff --git a/codex-rs/core/src/studio_compact.rs b/codex-rs/core/src/studio_compact.rs
+--- a/codex-rs/core/src/studio_compact.rs
++++ b/codex-rs/core/src/studio_compact.rs
+@@ -45,7 +45,16 @@
+     Arc::from(list)
+ }
+
+-struct Broker { _proc:Child, tx:ChildStdin, rx:BufReader<ChildStdout> }
++// 归档进程只在需要读取或投影时保留。计时器只释放自己创建的空闲实例。
++const BROKER_IDLE: Duration = Duration::from_secs(180);
++static NEXT_BROKER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
++struct Broker {
++    _proc:Child,
++    tx:ChildStdin,
++    rx:BufReader<ChildStdout>,
++    id:u64,
++    last:std::time::Instant,
++}
+ static BROKER:Mutex<Option<Broker>>=Mutex::const_new(None);
+ impl Broker {
+     fn launch()->Option<Self>{
+@@ -67,7 +76,29 @@
+         let mut child=cmd.spawn().ok()?;
+         let tx=child.stdin.take()?;
+         let rx=BufReader::new(child.stdout.take()?);
+-        Some(Self{_proc:child,tx,rx})
++        let id=NEXT_BROKER.fetch_add(1,std::sync::atomic::Ordering::Relaxed);
++        tokio::spawn(Self::release_idle(id));
++        Some(Self{_proc:child,tx,rx,id,last:std::time::Instant::now()})
++    }
++    async fn release_idle(id:u64){
++        let mut delay=BROKER_IDLE;
++        loop {
++            tokio::time::sleep(delay).await;
++            let mut guard=BROKER.lock().await;
++            let Some(current)=guard.as_ref() else{return};
++            if current.id!=id {return;}
++            let age=current.last.elapsed();
++            if age<BROKER_IDLE {
++                delay=BROKER_IDLE-age;
++                continue;
++            }
++            let Some(mut old)=guard.take() else{return};
++            drop(guard);
++            // 串行队列空闲且已从共享槽取出，不会中断正在处理中的回读。
++            let _=old.tx.shutdown().await;
++            let _=timeout(Duration::from_secs(2),old._proc.wait()).await;
++            return;
++        }
+     }
+     async fn send(&mut self,buf:&[u8])->Option<Reply>{
+         self.tx.write_all(buf).await.ok()?;
+@@ -100,6 +131,7 @@
+         // 超时、取消和读写异常都会释放旧进程，避免下一次收到前一次的回复。
+         let mut client=slot.take().or_else(Broker::launch)?;
+         let result=client.send(&bytes).await?;
++        client.last=std::time::Instant::now();
+         *slot=Some(client);
+         Some(result)
+     };
+@@ -366,6 +398,8 @@
+     projection: &mut Projection,
+ ) {
+     if !active(t) { return; }
++    // 没有可投影的工具输出时，不再为整个历史重复估算长度。
++    if !items.iter().any(|item|result(item).is_some()) {return;}
+     let mut calls: HashMap<&str, (&str, bool, bool, u32, &str)> = HashMap::new();
+     let mut ids = HashSet::new();
+     let (mut group, mut round, mut total, mut size) = (0u32,0u32,prefix as i64,0usize);

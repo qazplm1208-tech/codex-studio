@@ -98,13 +98,26 @@ $version=(Get-Content -LiteralPath '.\desktop\resources\app\package.json' -Raw -
 .\installer\smoke.ps1 -Installer ".\dist\release\Codex-Studio-Setup-$version-x64.exe" -Integration -Upgrade
 ```
 
-### c5 原生插件验收
+### 原生插件验收
 
 - 保留官方的两个界面归档和可执行程序。新增部分位于 [studio](../desktop/resources/app/studio)；[本机注册逻辑](../crates/native-rs/src/studio_app.rs)仅在专用桌面标准输入服务启用。用户禁用和插件管理策略继续有效。目录由程序自带，服务以子进程的标准输入输出通信，不监听本机端口。
 - 源码装配和安装版分别由 `registry.cjs` 和安装器在程序安装目录写入本地启动清单。不要把生成的绝对路径、用户配置或原包提交进仓库。上游 CLI 和共享插件缓存均不需要修改。
 - 在 [官方扩展规范](https://github.com/openai/mcp-extensions/blob/main/docs/spec.md)中，`openai/settings` 定义原生属性与操作按钮，`openai/ui` 声明入口。应用视图是随安装器发布的离线资源，采用 MCP Apps 交互和宿主主题。设置、报告等工具只对应用可见。
 
 [完全访问测试](../tests/access-test.cjs)使用隔离的用户目录和回环服务，在新建、切换、恢复和分叉时核对实际批准设置。测试只执行一次输出固定文本的普通命令，不修改执行规则或强制校验。
+
+### 路由与资源回归
+
+- [应用入口测试](../tests/menu-test.cjs)通过真实标准输入连接检查 5 组 21 项设置、用量和路由双向查询、无额外模型调用及模型端工具隔离。
+- [观测测试](../tests/route-signal.cjs)运行本机 HTTP 和 WebSocket 回环，分别验证一致、异名、缺失、冲突和复用连接。重连时只采用当前流的数据。不能将前次握手、回显或自报身份视作单条请求的证明。
+- [判定与定时测试](../tests/route-state.cjs)使用模拟时钟和合成数据，覆盖停止、去重、次数上限、标识变化、缺测、同模型样本隔离和开销变化。[合成题测试](../tests/route-problems.cjs)用第二套算法独立验算。自动化测试套件不请求真实订阅。
+- [用量索引](../tests/history-index-test.cjs)、[预览复核](../tests/preview-integrity.cjs)、[增量投影](../tests/tool-compact.cjs)与[启动时序](../tests/launch-test.cjs)均包含在回归套件。对超长单行和普通按行结果，两个引擎都要经过回环请求、归档回读、线程重开和压缩前缀检查。
+
+要单独验收真实空闲回收，设好 `$env:LC_RUN_ROOT` 后在源码目录运行以下命令。该项实等约 186 秒，不纳入默认短套件。
+
+```powershell
+node --no-warnings tests/flow.cjs --delta --idle
+```
 
 ### 其他验收范围
 
@@ -114,6 +127,6 @@ $version=(Get-Content -LiteralPath '.\desktop\resources\app\package.json' -Raw -
 
 ## 7. 让已安装的客户端收到更新提示
 
-1. 将 [应用清单](../desktop/resources/app/package.json) 中的 `version` 递增，例如从 `0.177.4-c5` 改为 `0.177.4-c6`。启动器、安装向导、安装记录和文件名均读取该版本；不要改固定引擎清单。同步插件清单的版本、后台计数器构建标识、README 和安装文档的下载链接。
-2. 完成打包、独立解压校验和试装后，推送源码。以该提交创建正式 Release，例如 `v0.177.4-c6`。先在草稿中上传 `Codex-Studio-Setup-0.177.4-c6-x64.exe` 与 `SHA256SUMS.txt`，核对 GitHub 返回的文件大小和 SHA-256，再发布为最新正式版。
+1. 将 [应用清单](../desktop/resources/app/package.json) 中的 `version` 递增，例如从 `0.177.4-c6` 改为 `0.177.4-c7`。启动器、安装向导、安装记录和文件名均读取该版本；不要改固定引擎清单。同步插件清单的版本、后台计数器构建标识、README 和安装文档的下载链接。
+2. 完成打包、独立解压校验和试装后，推送源码。以该提交创建正式 Release，例如 `v0.177.4-c7`。先在草稿中上传 `Codex-Studio-Setup-0.177.4-c7-x64.exe` 与 `SHA256SUMS.txt`，核对 GitHub 返回的文件大小和 SHA-256，再发布为最新正式版。
 3. 仅推送代码、标签、草稿或预发布版不会触发安装提示。旧版启动器只接收此仓库更新的正式版，且必须同时满足预期文件名、下载来源、大小和摘要要求。

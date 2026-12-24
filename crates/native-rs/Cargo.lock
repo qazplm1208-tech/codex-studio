@@ -3851,13 +3851,21 @@ version = "0.177.4"
 dependencies = [
  "anyhow",
  "clap",
+ "codex-api",
  "codex-app-server",
  "codex-arg0",
  "codex-config",
+ "codex-core",
  "codex-features",
+ "codex-login",
+ "codex-model-provider",
  "codex-protocol",
  "codex-utils-cli",
  "codex-websocket-auth",
+ "futures",
+ "serde_json",
+ "tokio",
+ "url",
 ]
 
 [[package]]

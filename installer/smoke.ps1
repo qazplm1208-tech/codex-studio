@@ -94,6 +94,8 @@ $settings=Join-Path $destination 'live-compact.json'
 $initial=Get-Content -LiteralPath $settings -Raw | ConvertFrom-Json
 if($initial.checkStudioUpdates -isnot [bool] -or !$initial.checkStudioUpdates){throw '全新安装未默认开启 GitHub 更新提示'}
 Write-Output '全新安装已默认开启 GitHub 更新提示。'
+if($initial.autoProbe -isnot [bool] -or $initial.autoProbe -or $initial.routeMonitor -ne $true -or $initial.routeIntervalMinutes -ne 15){throw '默认路由检查不符合预期'}
+Write-Output '默认仅启用每 15 分钟本机核对，订阅抽测关闭。'
 if($Integration){
     $saved=$env:LC_RUN_ROOT
     try{
@@ -104,10 +106,19 @@ if($Integration){
         if($LASTEXITCODE -ne 0){throw '发行包的双来源用量检查失败'}
         & node.exe --no-warnings (Join-Path $root 'tests\studio-test.cjs')
         if($LASTEXITCODE -ne 0){throw '应用中的维护与设置校验未通过'}
+        foreach($testName in 'launch-test','history-index-test','route-state'){
+            & node.exe --no-warnings (Join-Path $root ("tests\"+$testName+'.cjs'))
+            if($LASTEXITCODE -ne 0){throw "安装版专项未通过：$testName"}
+        }
         # 临时便携安装使用自有设置。逐项关闭开关后，必须恢复原始设置再检查升级。
         Assert-PortableInstall
         $priorOptions=[IO.File]::ReadAllBytes($settings)
         try{
+            $initial.routeMonitor=$false
+            $initial | ConvertTo-Json -Depth 14 | Set-Content -LiteralPath $settings -Encoding utf8NoBOM
+            & node.exe --no-warnings (Join-Path $root 'tests\flow.cjs') --no-route
+            if($LASTEXITCODE -ne 0){throw '关闭路由观测后仍写入了路由字段或影响其他诊断'}
+            $initial.routeMonitor=$true
             $initial.cacheDiagnostics=$false
             $initial | ConvertTo-Json -Depth 14 | Set-Content -LiteralPath $settings -Encoding utf8NoBOM
             & node.exe --no-warnings (Join-Path $root 'tests\flow.cjs') --no-diagnostics

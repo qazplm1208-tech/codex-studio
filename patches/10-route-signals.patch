@@ -1,0 +1,432 @@
+diff --git a/codex-rs/codex-api/src/studio_signals.rs b/codex-rs/codex-api/src/studio_signals.rs
+new file mode 100644
+--- /dev/null
++++ b/codex-rs/codex-api/src/studio_signals.rs
+@@ -0,0 +1,216 @@
++//! Studio 本机路由观测。按请求绑定流，只收集模型名、档位和单调时钟。
++//! 不改请求、重试、协议事件、服务端提示或模型选择；不保存头集合、文本和标识符。
++use serde_json::{Value, json};
++use std::future::Future;
++use std::sync::{Arc, Mutex};
++use std::time::Instant;
++
++#[derive(Default)]
++struct Signal {
++    epoch: u32,
++    streams: u32,
++    opened: Option<Instant>,
++    sent: Option<Instant>,
++    first: Option<Instant>,
++    output: Option<Instant>,
++    visible: Option<Instant>,
++    end: Option<Instant>,
++    model: Option<String>,
++    requested_tier: Option<String>,
++    transport: Option<&'static str>,
++    header: Option<String>,
++    connection: Option<String>,
++    body: Option<String>,
++    tier: Option<String>,
++    changed: bool,
++    reused: bool,
++}
++#[derive(Clone, Default)]
++pub struct Tracker(Arc<Mutex<Signal>>);
++
++pub(crate) struct Binding {
++    tracker: Tracker,
++    epoch: u32,
++    stream: u32,
++}
++tokio::task_local! {
++    static CURRENT: Option<Tracker>;
++    static RECEIVING: Option<Binding>;
++}
++
++pub async fn measure<F: Future>(tracker: Option<Tracker>, job: F) -> F::Output {
++    CURRENT.scope(tracker, job).await
++}
++pub(crate) async fn stream<F: Future>(snapshot: Option<Binding>, job: F) -> F::Output {
++    RECEIVING.scope(snapshot, job).await
++}
++
++fn label(value: &str) -> Option<String> {
++    let text = value.trim();
++    if text.is_empty() || text.len() > 72
++        || !text.bytes().all(|c| c.is_ascii_alphanumeric() || b"-._".contains(&c))
++    {
++        return None;
++    }
++    let name = text.to_ascii_lowercase();
++    if ["gpt-", "o1", "o3", "o4", "codex-"].iter().any(|p| name.starts_with(p)) {
++        Some(name)
++    } else {
++        None
++    }
++}
++
++fn tier(value: &str) -> Option<String> {
++    match value {
++        "default" | "standard" | "auto" | "priority" | "fast" | "ultrafast" | "flex" | "scale" => Some(value.to_owned()),
++        _ => None,
++    }
++}
++
++fn put(slot: &mut Option<String>, next: Option<String>) -> bool {
++    let Some(next) = next else { return false; };
++    let changed = slot.as_ref().is_some_and(|old| old != &next);
++    *slot = Some(next);
++    changed
++}
++fn between(a: Option<Instant>, b: Option<Instant>) -> Option<u64> {
++    Some(b?.checked_duration_since(a?)?.as_millis().min(u128::from(u64::MAX)) as u64)
++}
++
++impl Tracker {
++    pub fn begin(&self, requested: &str, requested_tier: Option<&str>) {
++        if let Ok(mut s) = self.0.lock() {
++            let at = Instant::now();
++            *s = Signal {
++                epoch: s.epoch.saturating_add(1),
++                opened: s.opened.or(Some(at)),
++                sent: Some(at),
++                model: label(requested),
++                requested_tier: requested_tier.and_then(tier),
++                ..Default::default()
++            };
++        }
++    }
++
++    pub fn snapshot(&self) -> Option<Value> {
++        let s = self.0.lock().ok()?;
++        let end = s.end.or_else(|| Some(Instant::now()));
++        s.sent?;
++        Some(json!({
++            "v": 1,
++            "requested": s.model, "requestedTier": s.requested_tier,
++            "header": s.header, "body": s.body, "reportedTier": s.tier,
++            "connection": s.connection, "transport": s.transport,
++            "conflict": s.changed, "reused": s.reused,
++            "attempts": s.epoch, "streams": s.streams,
++            "firstEventMs": between(s.sent, s.first),
++            "firstOutputMs": between(s.sent, s.output),
++            "firstTextMs": between(s.sent, s.visible),
++            "durationMs": between(s.sent, end), "elapsedMs": between(s.opened, end),
++            "completed": s.end.is_some()
++        }))
++    }
++}
++
++pub(crate) fn attach(channel: &'static str, advertised: Option<&str>, reused: bool) -> Option<Binding> {
++    let tracker = CURRENT.try_with(Clone::clone).ok()??;
++    let mut s = tracker.0.lock().ok()?;
++    s.sent?;
++    if s.streams != 0 {
++        // 同一次操作重连时，上一次流里的型号和计时不得继承。保留整次操作的起点。
++        s.sent = Some(Instant::now());
++        s.first = None;
++        s.output = None;
++        s.visible = None;
++        s.end = None;
++        s.header = None;
++        s.connection = None;
++        s.body = None;
++        s.tier = None;
++        s.changed = false;
++    }
++    s.transport = Some(channel);
++    s.reused = reused;
++    s.streams = s.streams.saturating_add(1);
++    // WebSocket 握手可能早于最近一次换模。单独列出，不能当成本条响应的模型证据。
++    if channel == "ws" {
++        s.connection = advertised.and_then(label);
++    } else {
++        s.header = advertised.and_then(label);
++    }
++    let epoch = s.epoch;
++    let stream = s.streams;
++    drop(s);
++    Some(Binding { tracker, epoch, stream })
++}
++
++pub(crate) fn observe(kind: &str, has_delta: bool, response: Option<&Value>, header: impl FnOnce() -> Option<String>) {
++    let text = has_delta && kind == "response.output_text.delta";
++    let generated = text || (has_delta && matches!(kind,
++        "response.reasoning_text.delta" | "response.reasoning_summary_text.delta" |
++        "response.custom_tool_call_input.delta" | "response.function_call_arguments.delta"));
++    let metadata = matches!(kind, "response.created" | "response.completed" | "response.incomplete"
++        | "response.in_progress" | "response.metadata" | "response.failed");
++    if !generated && !metadata && kind != "response.output_item.done" { return; }
++    let _ = RECEIVING.try_with(|entry| {
++        let Some(binding) = entry.as_ref() else { return; };
++        let Ok(mut s) = binding.tracker.0.lock() else { return; };
++        if binding.epoch != s.epoch || binding.stream != s.streams { return; }
++        if !metadata && s.output.is_some() && (!text || s.visible.is_some()) { return; }
++        let now = Instant::now();
++        s.first.get_or_insert(now);
++        if generated || kind == "response.output_item.done" { s.output.get_or_insert(now); }
++        if text { s.visible.get_or_insert(now); }
++        if metadata {
++            let from_body = response.and_then(|v| v.get("model")).and_then(Value::as_str).and_then(label);
++            let speed = response.and_then(|v| v.get("service_tier")).and_then(Value::as_str).and_then(tier);
++            let from_header = header().as_deref().and_then(label);
++            let diff1 = put(&mut s.header, from_header);
++            let diff2 = put(&mut s.body, from_body);
++            s.changed |= diff1 || diff2;
++            if speed.is_some() { s.tier = speed; }
++            if kind == "response.completed" { s.end = Some(now); }
++        }
++    });
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[tokio::test]
++    async fn retry_uses_only_current_stream() {
++        let tracker = Tracker::default();
++        tracker.begin("gpt-6.3-astra", Some("priority"));
++        measure(Some(tracker.clone()), async {
++            let old = attach("http", Some("gpt-6-luna"), false);
++            let previous = attach("ws", Some("gpt-6.2-sol"), true);
++            stream(previous, async {
++                let meta = json!({"model":"gpt-6-luna","service_tier":"default"});
++                observe("response.created", false, Some(&meta), || Some("gpt-6-luna".to_owned()));
++                observe("response.output_text.delta", true, None, || None);
++            }).await;
++            let current = attach("ws", Some("gpt-6.3-astra"), true);
++            stream(old, async {
++                observe("response.completed", false, None, || Some("gpt-6-luna".to_owned()));
++            }).await;
++            let info = tracker.snapshot().expect("已启动本次请求");
++            for key in ["body", "header", "reportedTier", "firstTextMs", "firstOutputMs", "firstEventMs"] {
++                assert!(info[key].is_null(), "不应复用过期字段：{key}");
++            }
++            assert_eq!(info["completed"], false);
++            assert_eq!(info["connection"], "gpt-6.3-astra");
++            assert_eq!(info["streams"], 3);
++            stream(current, async {
++                let meta = json!({"model":"gpt-6.3-astra","service_tier":"priority"});
++                observe("response.completed", false, Some(&meta), || None);
++            }).await;
++            let info = tracker.snapshot().expect("已收到本次结果");
++            assert_eq!(info["body"], "gpt-6.3-astra");
++            assert_eq!(info["requestedTier"], "priority");
++            assert_eq!(info["reportedTier"], "priority");
++            assert_eq!(info["completed"], true);
++            assert_eq!(info["conflict"], false);
++        }).await;
++    }
++}
+diff --git a/codex-rs/codex-api/src/lib.rs b/codex-rs/codex-api/src/lib.rs
+--- a/codex-rs/codex-api/src/lib.rs
++++ b/codex-rs/codex-api/src/lib.rs
+@@ -13,6 +13,7 @@
+ pub(crate) mod safety_buffering;
+ pub(crate) mod search;
+ pub(crate) mod sse;
++pub mod studio_signals;
+ pub(crate) mod telemetry;
+
+ /// Path of the Responses endpoint, relative to a provider's base URL.
+diff --git a/codex-rs/codex-api/src/sse/responses.rs b/codex-rs/codex-api/src/sse/responses.rs
+--- a/codex-rs/codex-api/src/sse/responses.rs
++++ b/codex-rs/codex-api/src/sse/responses.rs
+@@ -73,6 +73,7 @@
+         let _ = turn_state.set(header_value.to_string());
+     }
+     let (tx_event, rx_event) = mpsc::channel::<Result<ResponseEvent, ApiError>>(1600);
++    let signal = crate::studio_signals::attach("http", server_model.as_deref(), false);
+     tokio::spawn(async move {
+         if let Some(model) = server_model {
+             let _ = tx_event.send(Ok(ResponseEvent::ServerModel(model))).await;
+@@ -88,14 +89,14 @@
+                 .send(Ok(ResponseEvent::ServerReasoningIncluded(true)))
+                 .await;
+         }
+-        process_sse_with_treatment(
++        let events = process_sse_with_treatment(
+             stream_response.bytes,
+             tx_event,
+             idle_timeout,
+             telemetry,
+             safety_buffering_treatment,
+-        )
+-        .await;
++        );
++        crate::studio_signals::stream(signal, events).await;
+     });
+
+     ResponseStream {
+@@ -406,6 +407,12 @@
+ pub fn process_responses_event(
+     event: ResponsesStreamEvent,
+ ) -> std::result::Result<Option<ResponseEvent>, ResponsesEventError> {
++    crate::studio_signals::observe(
++        event.kind(),
++        event.delta.as_ref().is_some_and(|t| !t.is_empty()),
++        event.response.as_ref(),
++        || event.response_model(),
++    );
+     match event.kind.as_str() {
+         "error" => {
+             if let Some(error) = parse_error_event(event.error.as_ref(), event.headers.as_ref()) {
+diff --git a/codex-rs/codex-api/src/endpoint/responses_websocket.rs b/codex-rs/codex-api/src/endpoint/responses_websocket.rs
+--- a/codex-rs/codex-api/src/endpoint/responses_websocket.rs
++++ b/codex-rs/codex-api/src/endpoint/responses_websocket.rs
+@@ -577,6 +577,7 @@
+             text: enriched.map(Utf8Bytes::from).unwrap_or(request_text),
+         };
+
++        let signal = crate::studio_signals::attach("ws", server_model.as_deref(), connection_reused);
+         let current_span = Span::current();
+         tokio::spawn(
+             #[expect(
+@@ -652,6 +653,7 @@
+                         interrupt.clone(),
+                         &mut completion,
+                     );
++                    let response = crate::studio_signals::stream(signal, response);
+                     tokio::pin!(response);
+
+                     tokio::select! {
+diff --git a/codex-rs/core/src/studio_diagnostics.rs b/codex-rs/core/src/studio_diagnostics.rs
+--- a/codex-rs/core/src/studio_diagnostics.rs
++++ b/codex-rs/core/src/studio_diagnostics.rs
+@@ -4,6 +4,7 @@
+ use crate::session::turn_context::TurnContext;
+ use chrono::Local;
+ use codex_api::ResponsesApiRequest;
++use codex_api::studio_signals::{self, Tracker};
+ use codex_protocol::models::ResponseItem;
+ use serde::Serialize;
+ use serde_json::{Value, json};
+@@ -92,6 +93,7 @@
+ struct Lane {
+     last: Option<Arc<Complete>>,
+     pending: Vec<Pending>,
++    routes: Vec<(String, &'static str, Tracker)>,
+     last_compaction: Option<i64>,
+ }
+ #[derive(Default)]
+@@ -99,6 +101,8 @@
+
+ struct Context {
+     meter: Arc<Meter>,
++    tracker: Option<Tracker>,
++    diagnostic: bool,
+     turn: String,
+     kind: &'static str,
+ }
+@@ -110,20 +114,34 @@
+ ) -> F::Output {
+     if turn.config.ephemeral
+         || std::env::var_os("CODEX_STUDIO_LIVE_COMPACT").as_deref() != Some(std::ffi::OsStr::new("1"))
+-        || !crate::studio_usage::diagnostics_enabled()
+     {
+         return task.await;
+     }
++    let (diagnostic, watch) = crate::studio_usage::monitors();
++    if !diagnostic && !watch { return task.await; }
++    let tracker = watch.then(Tracker::default);
+     let context = Context {
++        tracker: tracker.clone(),
++        diagnostic,
+         meter: sess.studio_meter().await,
+         turn: turn.sub_id.clone(),
+         kind,
+     };
+-    CURRENT.scope(context, task).await
++    studio_signals::measure(tracker, CURRENT.scope(context, task)).await
+ }
+
+ pub(crate) fn observe(request: &ResponsesApiRequest, meta: &CodexResponsesMetadata, transport: &'static str) {
+-    let _ = CURRENT.try_with(|ctx| inspect(ctx, request, meta, transport));
++    let _ = CURRENT.try_with(|ctx| {
++        if let Some(tracker) = &ctx.tracker {
++            tracker.begin(&request.model, request.service_tier.as_deref());
++            if let Ok(mut state) = ctx.meter.0.lock() {
++                state.routes.retain(|(t, lane, _)| t != &ctx.turn || *lane != ctx.kind);
++                if state.routes.len() >= 8 { state.routes.remove(0); }
++                state.routes.push((ctx.turn.clone(), ctx.kind, tracker.clone()));
++            }
++        }
++        if ctx.diagnostic { let _ = inspect(ctx, request, meta, transport); }
++    });
+ }
+
+ fn inspect(ctx: &Context, r: &ResponsesApiRequest, meta: &CodexResponsesMetadata, transport: &'static str) -> Option<()> {
+@@ -244,6 +262,14 @@
+ }
+
+ impl Meter {
++    pub(crate) fn route(&self, turn: &str, kind: &str) -> Option<Value> {
++        let mut state = self.0.lock().ok()?;
++        let i = state.routes.iter().position(|(t, lane, _)| t == turn && *lane == kind)?;
++        let tracker = state.routes.remove(i).2;
++        drop(state);
++        tracker.snapshot()
++    }
++
+     pub(crate) fn complete(&self, turn: &str, kind: &'static str, input: i64, incomplete: bool) -> Option<Value> {
+         let mut state = self.0.lock().ok()?;
+         let n = state.pending.iter().position(|e|e.turn==turn && e.lane==kind)?;
+diff --git a/codex-rs/core/src/studio_usage.rs b/codex-rs/core/src/studio_usage.rs
+--- a/codex-rs/core/src/studio_usage.rs
++++ b/codex-rs/core/src/studio_usage.rs
+@@ -60,9 +60,13 @@
+     }
+ }
+
+-pub(crate) fn diagnostics_enabled() -> bool {
+-    options().is_some_and(|v| v.get("usageStats").and_then(Value::as_bool)==Some(true)
+-        && v.get("cacheDiagnostics").and_then(Value::as_bool)!=Some(false))
++pub(crate) fn monitors() -> (bool, bool) {
++    let Some(v) = options() else { return (false, false); };
++    if v.get("usageStats").and_then(Value::as_bool) != Some(true) { return (false, false); }
++    (
++        v.get("cacheDiagnostics").and_then(Value::as_bool) != Some(false),
++        v.get("routeMonitor").and_then(Value::as_bool) != Some(false),
++    )
+ }
+
+ fn options() -> Option<Value> {
+@@ -76,12 +80,17 @@
+     Some(opts)
+ }
+
+-fn append(home: PathBuf, event: Value) -> Option<()> {
++fn append(home: PathBuf, mut event: Value) -> Option<()> {
+     if !home.is_absolute() || home.file_name()?.to_str()? != "live-compact" || !plain(&home) {
+         return None;
+     }
+     let opts = options()?;
+     if opts.get("usageStats").and_then(Value::as_bool) != Some(true) { return Some(()); }
++    // 在用户于这一轮中途关闭采集后，也不写入该类信息。
++    if let Some(row) = event.as_object_mut() {
++        if opts.get("routeMonitor").and_then(Value::as_bool)==Some(false) { row.remove("route"); }
++        if opts.get("cacheDiagnostics").and_then(Value::as_bool)==Some(false) { row.remove("cache"); }
++    }
+     let days = opts.get("usageRetentionDays").and_then(Value::as_i64).unwrap_or(60).clamp(1,365);
+     let dir = home.join("usage-v1");
+     let mut guard = DAY.lock().ok()?;
+@@ -136,7 +145,7 @@
+     let meter = session.studio_meter().await;
+     let diagnostic = meter.complete(&turn.sub_id, kind, usage.input_tokens, incomplete);
+     let mut event = json!({
+-        "v":1, "at":Local::now().timestamp_millis(), "build":"0.177.4-c5",
++        "v":1, "at":Local::now().timestamp_millis(), "build":"0.177.4-c6",
+         "client": if cfg!(windows) && std::env::current_exe().ok().and_then(|p|p.file_stem().map(|v|v=="codex-studio-native")) == Some(true) {"official"} else {"custom"},
+         "thread":key("thread",&thread), "turn":key("turn",&turn.sub_id), "root":key("root",&turn.root_turn_id()),
+         "response":key("response",response), "role":role, "kind":kind, "model":display_model,
+@@ -146,6 +155,9 @@
+         "write":usage.cache_write_input_tokens, "output":usage.output_tokens,
+         "reasoning":usage.reasoning_output_tokens, "total":usage.total_tokens
+     });
++    if let Some(route) = meter.route(&turn.sub_id, kind) {
++        event["route"] = route;
++    }
+     if let Some(value) = diagnostic {
+         event["cache"] = value;
+     }

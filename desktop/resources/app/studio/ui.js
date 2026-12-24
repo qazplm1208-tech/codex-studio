@@ -42,7 +42,7 @@ const track=p=>'<div class="track"><i style="width:'+Math.max(0,Math.min(100,Num
 const segments=(choices,current,action)=>'<div class="segment">'+Object.entries(choices).map(([k,v])=>'<button data-act="'+action+'" data-val="'+k+'" class="'+(k===current?'selected':'')+'" aria-pressed="'+(k===current)+'">'+esc(v)+'</button>').join('')+'</div>'
 const pairs=items=>'<dl class="pairs">'+items.map(([n,v])=>'<div class="pair"><dt>'+esc(n)+'</dt><dd>'+esc(v??'—')+'</dd></div>').join('')+'</dl>'
 const pager=c=>c?.total>1?'<div class="pager">'+btn('prev','上一页','',c.index?'':'disabled')+'<span class="caption">'+(c.index+1)+' / '+num(c.total)+'</span>'+btn('next','下一页','',c.index+1<c.total?'':'disabled')+'</div>':''
-const tabs={home:'用量',cache:'缓存诊断',resume:'接续任务',updates:'更新和备份'}
+const tabs={home:'用量',routes:'路由检测',cache:'缓存诊断',resume:'接续任务',updates:'更新和备份'}
 const state={route:'home',period:'today',build:'',from:today(),to:today(),thread:'',family:true,page:0,detail:'models',
  cache:'issues',search:'',selected:null,preview:null,taskPage:0,sequence:0,working:false}
 let origin='',rpcId=0,connected=false,firstView=false,checkTimer,toastTimer
@@ -77,9 +77,18 @@ function ask(title,text,action){
  return new Promise(ok=>{
   const d=$('confirm')
   $('confirm-title').textContent=title;$('confirm-detail').textContent=text;$('allow').textContent=action
-  $('deny').onclick=()=>d.close('no')
-  $('allow').onclick=()=>d.close('yes')
-  d.onclose=()=>ok(d.returnValue==='yes')
+  // 嵌入页不可见时，宿主可能延迟分发 close。按钮单击后立即完成，关闭或 Esc 默认取消。
+  let answered=false
+  const finish=accept=>{
+    if(answered)return
+    answered=true
+    if(d.open)d.close(accept?'yes':'no')
+    ok(accept)
+  }
+  $('deny').onclick=()=>finish(false)
+  $('allow').onclick=()=>finish(true)
+  d.oncancel=ev=>{ev.preventDefault();finish(false)}
+  d.onclose=()=>{if(!d.open)finish(false)}
   d.returnValue='no';d.showModal()
  })
 }
@@ -93,7 +102,8 @@ async function call(name,args={}){
 const query=(view,args={})=>call('studio_query',{view,...args})
 function showTabs(){
  const nav=$('nav')
- nav.innerHTML=Object.entries(tabs).map(([k,v])=>'<button type="button" data-act="route" data-val="'+k+'"'+(k===state.route?' aria-current="page"':'')+'>'+v+'</button>').join('')
+ const narrow=window.innerWidth<560
+ nav.innerHTML=Object.entries(tabs).map(([k,v])=>'<button type="button" data-act="route" data-val="'+k+'" aria-label="'+v+'" title="'+v+'"'+(k===state.route?' aria-current="page"':'')+'>'+(narrow?({home:'用量',routes:'路由',cache:'缓存',resume:'续接',updates:'更新'})[k]:v)+'</button>').join('')
  $('actions').innerHTML=glyph('reload','刷新','refresh','refresh')+glyph('settings','Studio 设置','settings',state.route==='settings'?'current':'')
 }
 function showError(e){
@@ -111,11 +121,23 @@ async function refresh(soft=false){
  try{
   let html
   if(state.route==='home'||state.route==='cache')html=await loadReport()
+  else if(state.route==='routes')html=await loadRoute()
   else if(state.route==='resume')html=await loadTasks()
   else if(state.route==='updates')html=await loadUpdates()
   else html=await loadSettings()
   if(seq!==state.sequence)return
   main.innerHTML=html
+  paintPlot()
+  if(state.route==='routes'&&state.routeData?.status.enabled){
+    const status=state.routeData.status
+    const delay=status.running?3500:Math.min(status.interval*60000,15*60000)
+    const rerender=()=>{
+      if(seq!==state.sequence)return
+      if(document.hidden||state.working||main.querySelector('details[open]')){checkTimer=setTimeout(rerender,12000);return}
+      void refresh(true)
+    }
+    checkTimer=setTimeout(rerender,delay)
+  }
   if(state.route==='updates'&&state.status?.job?.busy)checkTimer=setTimeout(()=>refresh(true),1400)
   if(!soft)window.scrollTo(0,0)
  }catch(e){if(seq===state.sequence)showError(e)}
@@ -123,6 +145,7 @@ async function refresh(soft=false){
 }
 function go(route){
  if(!Object.hasOwn(tabs,route)&&route!=='settings')return
+ if(state.route==='routes'&&route!=='routes'){state.routeData=null;state.chartData=null;routeObserver?.disconnect()}
  if(state.route==='resume'&&route!=='resume'){state.preview=null;state.selected=null;state.search='';state.taskPage=0}
  $('toast').hidden=true;clearTimeout(toastTimer)
  state.route=route;state.page=0;firstView=true
@@ -158,6 +181,7 @@ window.addEventListener('pagehide',closeBridge)
 
 /* STUDIO_REPORT */
 /* STUDIO_ACTIONS */
+/* STUDIO_ROUTES */
 
 function changeRange(){
  const from=$('from')?.value,to=$('to')?.value
@@ -170,6 +194,7 @@ async function click(b){
  if(a==='route')return go(val)
  if(a==='reload'){if(!connected)return boot();return refresh()}
  if(a==='settings')return go(state.route==='settings'?'home':'settings')
+ if(['chart','route-list','scan-now','probe-now','clear-index','route-thread','route-clear','route-usage'].includes(a))return perform(()=>routeAction(a,val))
  if(a==='period'){state.period=val;state.page=0;return refresh()}
  if(a==='dates')return changeRange()
  if(a==='prev'||a==='next'){
@@ -202,7 +227,10 @@ document.addEventListener('change',async e=>{
  const el=e.target,k=el.dataset.setting
  if(k){
    if(!el.checkValidity()){el.reportValidity();return}
-   const value=el.type==='checkbox'?el.checked:el.valueAsNumber
+   const value=el.type==='checkbox'?el.checked:el.tagName==='SELECT'?el.value:el.valueAsNumber
+   if(k==='autoProbe'&&value&&!await ask('启用定时订阅抽测？','每次会向当前 ChatGPT 订阅发送一份独立合成题并消耗额度。不会读取或发送原会话、工具结果或附件。','启用抽测')){
+     el.checked=false;return
+   }
    el.disabled=true
    try{
      const next=await call('studio_settings_update',{set:{[k]:value}})
@@ -214,6 +242,8 @@ document.addEventListener('change',async e=>{
    }finally{el.disabled=false}
    return
  }
+ if(el.id==='route-model'){state.routeModel=el.value;return refresh(true)}
+ if(el.id==='range'||el.id==='role'){state[el.id]=el.value;return refresh(true)}
  if(el.id==='dimension'){state.detail=el.value;state.page=0;return refresh(true)}
  if(el.id==='build'){state.build=el.value;state.page=0;return refresh()}
  if(el.id==='family'){state.family=el.checked;state.page=0;return refresh()}
@@ -243,5 +273,6 @@ async function boot(){
     setTimeout(()=>{if(!firstView)void go('home')},600)
  }catch(e){showTabs();showError(e)}
 }
+window.matchMedia('(max-width:559px)').addEventListener('change',showTabs)
 void boot()
 })()

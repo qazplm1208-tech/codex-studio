@@ -1,6 +1,6 @@
 # Windows x64 安装版
 
-从 [GitHub Releases](https://github.com/qazplm1208-tech/codex-studio/releases) 下载 `Codex-Studio-Setup-0.177.4-c5-x64.exe` 和同版本 `SHA256SUMS.txt`。
+从 [GitHub Releases](https://github.com/qazplm1208-tech/codex-studio/releases) 下载 `Codex-Studio-Setup-0.177.4-c6-x64.exe` 和同版本 `SHA256SUMS.txt`。
 
 已有 c1、c2、c3 或 c4 安装版可以直接覆盖升级。无需清空会话、登录信息或本地归档。更新后，旧会话在后续普通请求中会建立当前窗口使用的预览记录；不会补回已经消耗的用量。
 
@@ -11,7 +11,7 @@
 - 这是非官方安装器，当前发行文件没有代码签名。请从项目发布页获取文件，并在 PowerShell 中核对 SHA-256。摘要应与发布页和校验文件一致。
 
 ```powershell
-Get-FileHash -Algorithm SHA256 -LiteralPath '.\Codex-Studio-Setup-0.177.4-c5-x64.exe'
+Get-FileHash -Algorithm SHA256 -LiteralPath '.\Codex-Studio-Setup-0.177.4-c6-x64.exe'
 ```
 
 ## 安装和启动
@@ -27,11 +27,13 @@ Get-FileHash -Algorithm SHA256 -LiteralPath '.\Codex-Studio-Setup-0.177.4-c5-x64
 
 内置插件的显示名称为 **Codex Studio**，不是让你在 MCP 配置页编辑服务器。首次启动等候本机插件目录载入；需要时回到“插件 → 管理”再打开详情。插件只在 Studio 原版窗口中声明，安装器把本地启动路径写在程序目录。不往共享插件缓存安装额外副本，不手工更改用户的插件列表。使用原版窗口本身时，官方应用仍可能维护它自己的通知与本机工具路径。
 
+在 **插件 → 管理 → Codex Studio → 路由与速度** 查看折线图。升级不会给以前的请求补造型号或时延。定时核对只在本机读计数，不安装 Windows 计划任务。主动订阅抽测默认关闭，开启后会消耗订阅额度，详见[路由检测](usage.md#路由检测)。
+
 ## 数据和更新
 
 - 启动后默认沿用 `CODEX_HOME` 或当前用户的 `.codex`，与原版共用聊天、配置和登录状态。不同版本的历史库格式可能不同。重要数据请先备份，避免两边同时操作同一会话。安装和卸载程序不会迁移或清空聊天。
 - 本版包含精简指令。部分模型级确认文字与官方默认值不同。请先了解[窗口、权限与用量](usage.md)。
-- Studio 本身在启动时检查 GitHub 最新正式版。选择“下载并安装”后，核验文件大小和 SHA-256，再打开向导。选择“稍后”则照常启动。可将安装目录中 `live-compact.json` 的 `checkStudioUpdates` 设为 `false` 关闭此项。
+- Studio 在启动时并行检查本机候选文件和 GitHub 最新正式版。未知是否有新版时，远端检查的等待预算为启动阶段前 200 毫秒，结果回来后仍可提示。已知道有新版或已展示对话框时会等你选择。选择“下载并安装”后，核验文件大小和 SHA-256，再打开向导。选择“稍后”则照常启动。可将安装目录中 `live-compact.json` 的 `checkStudioUpdates` 设为 `false` 关闭此项。
 - 官方界面采用另一条更新路径。后台检查原包的文件标记（ETag），发生变化才下载。下次启动时，新窗口必须通过签名、组件和固定引擎连接检查才能替换旧版。断网时仍可打开已经安装的 Studio。首次安装或覆盖安装必须联网核实最新版本。
 - 通过验证的 MSIX 缓存在 `%LOCALAPPDATA%\CodexPinned-0.177.4\official-source`。再次安装时如果官方版本和摘要一致就复用缓存。压缩策略仍单独更新。
 - 从 Windows 的“已安装的应用”或安装目录的 `Uninstall.exe` 卸载。保留用户的 `.codex` 与 `%LOCALAPPDATA%\CodexPinned-0.177.4` 数据。
