@@ -2,7 +2,9 @@
 
 Windows x64 上的非官方 Codex 桌面适配项目。它把本地引擎固定在 **0.177.4**，在本机装配桌面窗口，并提供工具结果归档、按需回读和逐响应的 Token 用量统计。
 
-**当前源码版本：`0.177.4-c1`。** 这是一份源码和补丁仓库，不是可直接运行的安装包。仓库不分发 OpenAI 桌面程序、Skydive、商店资源或登录信息。
+**当前版本：`0.177.4-c1`。** [下载 Windows x64 安装包](https://github.com/qazplm1208-tech/codex-studio/releases/download/v0.177.4-c1/Codex-Studio-Setup-0.177.4-c1-x64.exe) · [发布说明与 SHA-256](https://github.com/qazplm1208-tech/codex-studio/releases/tag/v0.177.4-c1)
+
+**安装前请先安装 Microsoft Store 版 OpenAI Codex。** 安装器核验本机原版签名，再将桌面窗口、Skydive 和配套资源复制到独立的 Studio 目录。不会替换原版程序，不分发商店桌面资源或账号数据。本版安装器未签名，请先核对发布页摘要。默认复用当前用户的 Codex 配置与聊天，首次使用前请阅读[安装及卸载说明](docs/install.md)。
 
 [构建与验证](docs/build.md) · [使用与统计](docs/usage.md) · [第三方组件及许可](THIRD_PARTY.md)
 
@@ -18,7 +20,7 @@ Windows x64 上的非官方 Codex 桌面适配项目。它把本地引擎固定�
 | 听写 | 自制窗口包含流式与整段转写模块；原版窗口沿用其自带能力 |
 | 更新 | 只从本机已安装并通过校验的商店版本同步指定界面文件。独立引擎固定，上下文策略另行更新 |
 
-## 先验证源码
+## 从源码验证
 
 只看统计逻辑或验证补丁时，无需安装桌面程序，也无需登录账号。在仓库根目录使用 Node.js 24、Python 3.11+ 和 Git：
 

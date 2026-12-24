@@ -27,4 +27,6 @@
 
 ## 运行时边界
 
-Electron 和 OpenAI 的桌面程序、界面资源、Skydive、商店组件均需从各自渠道另行获得。项目没有打包这些程序，也不包含任何个人登录凭据或真实使用记录。名称仅用于描述兼容对象。
+GitHub 源码不包含运行时二进制。Windows 安装包包含 Electron 45.4.1 及其运行依赖，附带 Electron 的 LICENSE 和 LICENSES.chromium.html。安装器使用 NSIS，许可说明随安装包放在 `licenses/nsis/COPYING`。固定的 Codex 0.177.4 官方命令行组件与独立语音依赖保留原有版本和许可文件，见安装目录的 `licenses/codex` 与 `engine/codex-resources/voice`。后者含 GStreamer、GLib、Microsoft Visual C++ 运行库及其他依赖的说明。
+
+OpenAI 商店版桌面程序、窗口资源、Skydive 和其他商店组件由安装器从当前用户的已安装应用获取。项目的安装包不分发这些组件，也不包含任何个人登录凭据或真实使用记录。名称仅用于描述兼容对象。

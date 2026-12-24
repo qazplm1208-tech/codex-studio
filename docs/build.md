@@ -68,3 +68,13 @@ New-Item -ItemType Directory -Force -Path $env:CODEX_HOME | Out-Null
 ```
 
 测试前退出之前的 Studio 副本，以免已运行的窗口接管新入口。日常配置和各入口说明见[使用与统计](usage.md)。
+
+## 6. 生成独立的用户安装器
+
+在完成第 3 步编译和第 4 步运行时准备之后，使用 NSIS 3 Unicode、7-Zip、Python 3.11+ 和 PowerShell 7。安装器从独立的引擎、Electron 与源码清单取文件，**不要把装配后的 app 目录提交或作为发布内容**。生成安装器无需复制本机商店版。只有试装时才需要真实的原版应用。
+
+```powershell
+.\installer\build.ps1 -Engine 'D:\sdk\codex-0.177.4' -Electron 'D:\sdk\electron-45.4.1' -MakeNSIS 'C:\Program Files (x86)\NSIS\makensis.exe'
+```
+
+输出位于 `dist/release/`。只发布安装器和 `SHA256SUMS.txt`。脚本会验证固定文件、编译安装辅助程序、生成安装包，并通过 7-Zip 独立解压校验每个载荷文件。不要公开中间目录。用[独立目录模式](install.md)试装时，可将 `LC_RUN_ROOT` 设置为试装目录后执行集成测试。
