@@ -2,7 +2,7 @@
 
 Windows x64 上的非官方 Codex 桌面适配项目。它把本地引擎固定在 **0.177.4**，在本机装配桌面窗口，并提供工具结果归档、按需回读和逐响应的 Token 用量统计。
 
-**当前版本：`0.177.4-c2`。** [下载 Windows x64 安装包](https://github.com/qazplm1208-tech/codex-studio/releases/download/v0.177.4-c2/Codex-Studio-Setup-0.177.4-c2-x64.exe) · [发布说明与 SHA-256](https://github.com/qazplm1208-tech/codex-studio/releases/tag/v0.177.4-c2)
+**当前版本：`0.177.4-c3`。** [下载 Windows x64 安装包](https://github.com/qazplm1208-tech/codex-studio/releases/download/v0.177.4-c3/Codex-Studio-Setup-0.177.4-c3-x64.exe) · [发布说明与 SHA-256](https://github.com/qazplm1208-tech/codex-studio/releases/tag/v0.177.4-c3)
 
 **无需预装 Microsoft Store 版 Codex。** 首次安装时会从 OpenAI 下载[最新 x64 原包](https://persistent.oaistatic.com/codex-app-prod/ChatGPT-x64.msix)（约 820 MiB），核验签名和文件内容后提取官方窗口、Skydive 等组件，不向系统注册 MSIX。安装器本身未签名，请先核对发布页摘要。默认复用已有 Codex 聊天和配置，详见[安装及卸载说明](docs/install.md)。
 
@@ -21,6 +21,7 @@ Windows x64 上的非官方 Codex 桌面适配项目。它把本地引擎固定�
 | 窗口与引擎 | 默认连接本机装配的原版窗口，也保留独立的自制窗口。两者都可以使用同一套定制引擎逻辑 |
 | 历史与指令 | 识别已知旧版默认模板，在发送副本中处理重复的历史指令。保留手动覆盖，不批量改历史数据库 |
 | 上下文管理 | 将较长的工具正文写入本机加密归档，模型可按编号、行号或关键词取回原文 |
+| 压缩请求缓存 | 普通请求和远程压缩使用相同的基础指令与已发送的工具预览，不改写原始历史。实际缓存读取以服务端返回为准 |
 | 重复结果 | 命令仍然执行。对符合条件的读取，只缩短与近期结果逐字相同的长段，保留变化和原文引用 |
 | 用量统计 | 区分普通响应、前台和后台压缩、主会话与子代理。单独展示缓存读取、写入和未命中输入 |
 | 听写 | 自制窗口包含流式与整段转写模块；原版窗口沿用其自带能力 |

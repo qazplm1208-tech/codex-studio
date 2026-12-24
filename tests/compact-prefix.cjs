@@ -1,0 +1,191 @@
+'use strict'
+// 隔离的回环模型：只检查真实 App Server 发出的前缀，不把模拟 token 数当作线上命中率。
+const fs=require('node:fs'),path=require('node:path'),http=require('node:http'),zlib=require('node:zlib')
+const crypto=require('node:crypto'),assert=require('node:assert/strict')
+const {Bridge}=require('./test-bridge.cjs')
+const args=process.argv.slice(2),variant=args.includes('--custom')?'custom':'official'
+const trigger=args.includes('--background')?'background':args.includes('--inline')?'inline':'manual'
+const scenario=args.find(x=>x.startsWith('--history='))?.slice(10)||'upgrade'
+const observe=args.includes('--observe'),onlyStock=scenario==='stock'
+const root=path.resolve(process.env.LC_RUN_ROOT||path.join(__dirname,'../dist/Codex-0.177.4'))
+const {Compact}=require(path.join(root,'desktop/resources/app/compact/controller.cjs'))
+const model='gpt-6.3-astra'
+const tick=ms=>new Promise(ok=>setTimeout(ok,ms))
+const digest=v=>crypto.createHash('sha256').update(typeof v==='string'?v:JSON.stringify(v)??'undefined').digest('hex')
+const size=v=>Buffer.byteLength(JSON.stringify(v))
+const tmp=path.join(__dirname,'.tmp')
+fs.mkdirSync(tmp,{recursive:true})
+const trial=fs.mkdtempSync(path.join(tmp,'prefix-')),home=path.join(trial,'home'),cwd=path.join(trial,'project')
+for(const d of [home,cwd])fs.mkdirSync(d)
+for(const name of ['OPENAI_API_KEY','CODEX_API_KEY','CODEX_ACCESS_TOKEN','GH_TOKEN','GITHUB_TOKEN'])delete process.env[name]
+const requests=[],events=[],errors=[]
+let bridge,ctl,stage='seed',id,calls=0,compacted=false,meta,seq=0
+const testRaw=Array.from({length:90},(_,i)=>'SYNTHETIC_'+i+' 独立的只读工具测试正文，不访问用户文件。第'+i+'行。').join('\n')
+const slow=args.includes('--long'),marker='用户文本校验_'+crypto.randomBytes(6).toString('hex')
+const seedText=marker+(slow?'\n'+Array.from({length:6900},(_,i)=>('第'+i+'条限定长度的离线演练记录。检查较长历史中的原文引用和上下文顺序，不读取或改动用户文件。').repeat(3)).join('\n'):'')
+const custom='仅用于模拟、由用户指定的基础段。'+marker
+function sendSSE(res,n,item,high=false){
+ const response={id:'fixture_'+n,object:'response',model,created_at:Math.floor(Date.now()/1000),status:'in_progress',output:[]}
+ const write=e=>res.write('event: '+e.type+'\ndata: '+JSON.stringify(e)+'\n\n')
+ res.writeHead(200,{'Content-Type':'text/event-stream','Cache-Control':'no-store'})
+ write({type:'response.created',response})
+ if(item.type==='message'){
+   write({type:'response.output_item.added',output_index:0,item:{...item,content:[],status:'in_progress'}})
+   write({type:'response.output_text.delta',item_id:item.id,content_index:0,output_index:0,delta:item.content[0].text})
+ }else if(item.type==='function_call'){
+   write({type:'response.output_item.added',output_index:0,item:{...item,arguments:'',status:'in_progress'}})
+   write({type:'response.function_call_arguments.delta',item_id:item.id,output_index:0,delta:item.arguments})
+ }
+ write({type:'response.output_item.done',output_index:0,item})
+ const input_tokens=high?(trigger==='background'?140000:805000):8000
+ const usage={input_tokens,input_tokens_details:{cached_tokens:0},output_tokens:40,total_tokens:input_tokens+40}
+ write({type:'response.completed',response:{...response,status:'completed',output:[item],usage}})
+ res.end()
+}
+const server=http.createServer(async(req,res)=>{
+ try{
+  if(!req.url.endsWith('/responses')){res.writeHead(404);res.end();return}
+  const chunks=[];for await(const b of req)chunks.push(b)
+  const data=Buffer.concat(chunks)
+  const q=JSON.parse(req.headers['content-encoding']==='zstd'?zlib.zstdDecompressSync(data):data)
+  const input=q.input,comp=input?.at(-1)?.type==='compaction_trigger'
+  const n=++seq
+  assert.ok(n<=30,'意外生成了过多请求')
+  requests.push({n,q,comp,stage})
+  if(comp)return sendSSE(res,n,{type:'compaction',encrypted_content:'compact_fixture_'+n})
+  if(stage==='run'&&!args.includes('--no-tools')&&calls<2){
+   calls++
+   return sendSSE(res,n,{type:'function_call',name:'read_file',id:'fixture_call_'+n,call_id:'read_'+calls,arguments:JSON.stringify({n:calls}),status:'completed'})
+  }
+  const high=stage==='run'&&trigger!=='manual'&&!requests.some(r=>r.comp)
+  if(high&&trigger==='inline'){
+    return sendSSE(res,n,{type:'function_call',name:'read_file',id:'fixture_call_'+n,call_id:'continue_once',arguments:JSON.stringify({n:3}),status:'completed'},true)
+  }
+  return sendSSE(res,n,{type:'message',role:'assistant',id:'a_'+n,phase:'final_answer',status:'completed',content:[{type:'output_text',text:'已完成第'+n+'次本地验证',annotations:[]}]},high)
+ }catch(e){errors.push(e.name);res.writeHead(500);res.end()}
+})
+async function close(){
+ if(bridge){
+   const b=bridge;bridge=null;b.stop()
+   for(let i=0;i<150&&b.proc&&b.proc.exitCode==null&&b.proc.signalCode==null;i++)await tick(60)
+   assert.ok(!b.proc||b.proc.exitCode!=null||b.proc.signalCode!=null,'上个测试程序未退出')
+ }
+ ctl?.close();ctl=null
+}
+async function boot(kind){
+ await close()
+ const cfg=['model_provider="local"','model="'+model+'"','model_context_window=872000','check_for_update_on_startup=false','approval_policy="on-request"','sandbox_mode="read-only"']
+ if(trigger==='inline')cfg.push('model_auto_compact_token_limit=700000')
+ if(kind==='catalog'||kind==='first'){
+  const c=JSON.parse(fs.readFileSync(process.env.TEST_CATALOG,'utf8')).models.find(x=>x.slug===model)
+  if(kind==='first'){
+   const s=fs.readFileSync(process.env.TEST_BASE,'utf8').replace(/^\uFEFF/,'')
+   assert.equal(digest(s),'59f5788114af47961b07cded079de3b32a7fcbf57b2237454326da95eb451f2b')
+   c.model_messages.instructions_template=s
+  }
+  const dest=path.join(home,'catalog.json');fs.writeFileSync(dest,JSON.stringify({models:[c]}))
+  cfg.push('model_catalog_json='+JSON.stringify(dest))
+ }
+ cfg.push('[model_providers.local]','name="回环测试"','base_url="http://127.0.0.1:'+server.address().port+'/v1"','wire_api="responses"','supports_websockets=false','request_max_retries=0','stream_max_retries=0','[model_providers.local.capabilities]','remote_compaction="v2"','[analytics]','enabled=false','[feedback]','enabled=false')
+ if(trigger==='background'&&(kind==='current'||onlyStock))cfg.push('[features.async_compaction]','enabled=true','model_async_compact_threshold_percent=10')
+ fs.writeFileSync(path.join(home,'config.toml'),cfg.join('\n'))
+ let adapter
+ if(kind==='current'){
+   ctl=new Compact(root,trial,()=>{})
+   adapter=await ctl.adapter(variant)
+   assert.ok(adapter,'无法启动测试版服务')
+ }
+ bridge=new Bridge(path.join(root,'engine/bin/codex.exe'),home,cwd,[],adapter)
+ bridge.on('request',m=>{
+  if(m.method==='item/tool/call'&&m.params.tool==='read_file'){
+   return bridge.answer(m.id,{success:true,contentItems:[{type:'inputText',text:'Script completed\nWall time 0.03 seconds\nOutput:\n'},{type:'inputText',text:testRaw}]})
+  }
+  if(variant==='custom'&&ctl?.answer(bridge,m))return
+  errors.push(m.method);bridge.answer(m.id,null,'测试只支持本地模拟读取')
+ })
+ bridge.on('event',m=>{
+  if(m.method==='turn/completed')events.push(m.params.turn)
+  if(m.method==='error')errors.push(m.params.error?.code||'返回错误')
+  if(m.method==='item/completed'&&m.params.item?.type==='contextCompaction')compacted=true
+ })
+ await bridge.start()
+}
+async function turn(name,text){
+ stage=name
+ const t=await bridge.rpc('turn/start',{threadId:id,model,effort:'persistent',input:[{type:'text',text,text_elements:[]}]})
+ for(let i=0;i<450&&!events.find(v=>v.id===t.turn.id);i++)await tick(65)
+ assert.ok(events.find(v=>v.id===t.turn.id)?.status==='completed','本次测试轮次未完成')
+}
+function label(row){
+ if(!row)return '缺少'
+ return row.type==='message'?(row.internal_chat_message_metadata_passthrough?.content_item_kinds?.[0]||row.role):row.type
+}
+function compare(){
+ const i=requests.findIndex(r=>r.comp)
+ assert.ok(i>0,'未捕获压缩请求')
+ assert.equal(requests[i-1].stage,'run','压缩发生在会话迁移之前')
+ const x=requests[i-1].q,y=requests[i].q
+ const a=x.input,b=y.input
+ let j=0
+ while(j<a.length&&j<b.length&&digest(a[j])===digest(b[j]))j++
+ const controls=['model','instructions','tools','parallel_tool_calls','text','prompt_cache_key','prompt_cache_retention','prompt_cache_options']
+ const changed=controls.filter(k=>digest(x[k])!==digest(y[k]))
+ const tools=arr=>arr.filter(v=>['custom_tool_call_output','function_call_output'].includes(v.type))
+ const refs=arr=>tools(arr).filter(v=>JSON.stringify(v).includes('[shadow:')).length
+ const base=arr=>arr.find((v,i)=>label(v)==='model.base_instructions'||(v?.role==='developer'&&i===1&&arr[0]?.type==='additional_tools'))?.content?.[0]?.text
+ const projectedBase=base(a),compactBase=base(b)
+ const shape={入口:variant,历史:scenario,触发:trigger,普通项:a.length,压缩项:b.length,相同前缀项:j,首差:j===a.length?'无':label(a[j])+'/'+label(b[j]),
+    指令字节:[Buffer.byteLength(projectedBase||''),Buffer.byteLength(compactBase||'')],预览数:[refs(a),refs(b)],控制项差异:changed,
+    普通前缀字节:size(a),完全一致:j===a.length&&changed.length===0}
+ console.log('实际请求前缀',JSON.stringify(shape))
+ if(observe)return
+ if(['upgrade','first','catalog','cross'].includes(scenario)){
+   const old=base(requests[0].q.input)
+   assert.ok(old&&projectedBase&&compactBase,'未覆盖增量工具下的旧基础段')
+   assert.notEqual(digest(old),digest(projectedBase),'普通请求没有迁移旧基础段')
+   assert.equal(digest(projectedBase),digest(compactBase),'压缩请求未采用相同的基础段')
+ }
+ if(scenario==='custom')assert.equal(digest(projectedBase),digest(base(requests[0].q.input)),'自定义指令被刷新')
+ assert.ok(a.length>1&&b.length>a.length,'压缩请求应在历史后追加触发项')
+ assert.ok(j===a.length,'压缩前缀与紧邻的普通请求不同，首差位于第 '+(j+1)+' 项')
+ assert.equal(changed.length,0,'模型、工具或缓存设置与普通请求不同')
+ assert.equal(b.at(-1)?.type,'compaction_trigger')
+ assert.equal(b.filter(v=>v.type==='compaction_trigger').length,1)
+ assert.ok(JSON.stringify(b).includes(marker),'失败：模拟用户指令丢失')
+ if(!onlyStock&&!args.includes('--no-tools')){
+   assert.ok(refs(a)>0,'未覆盖工具去重路径')
+   assert.equal(refs(b),refs(a),'压缩请求不应还原已发出的工具预览或改写新输出')
+ }
+ if(scenario==='custom')assert.ok(JSON.stringify(b).includes(custom),'自定义基础指令未保留')
+}
+async function run(){
+ await new Promise(ok=>server.listen(0,'127.0.0.1',ok))
+ const initial=scenario==='fresh'?'current':scenario==='first'?'first':['catalog','cross'].includes(scenario)?'catalog':'stock'
+ await boot(initial)
+ const opt={cwd,historyMode:'paginated',model,dynamicTools:[{type:'function',name:'read_file',description:'读取固定合成样例',deferLoading:false,inputSchema:{type:'object',properties:{n:{type:'integer'}},additionalProperties:false,required:['n']}}]}
+ if(scenario==='custom')opt.baseInstructions=custom
+ id=(await bridge.rpc('thread/start',opt)).thread.id
+ await turn('seed',seedText)
+ if(scenario==='cross'){
+   await boot('first');await bridge.rpc('thread/resume',{model,threadId:id,excludeTurns:true});await turn('middle','第一次迁移')
+ }
+ if(!onlyStock&&scenario!=='fresh'){
+   await boot('current');await bridge.rpc('thread/resume',{model,threadId:id,excludeTurns:true})
+ }
+ await turn('run','继续验证，勿使用外部工具')
+ if(trigger==='manual'){stage='manual';await bridge.rpc('thread/compact/start',{threadId:id})}
+ for(let i=0;i<300&&!(trigger==='background'?requests.some(r=>r.comp):compacted);i++)await tick(50)
+ compare()
+ if(trigger!=='background'){
+   await turn('after','确认可以继续原会话')
+   assert.ok(requests.at(-1).q.input.some(i=>i.type==='compaction'),'下一次请求未安装压缩结果')
+ }
+ if(!onlyStock&&!args.includes('--no-tools')){
+   const raw=await bridge.rpc('thread/turns/list',{threadId:id,limit:10,sortDirection:'desc',itemsView:'full'})
+   const outputs=raw.data.flatMap(t=>t.items).filter(m=>m.tool==='read_file')
+   const original=outputs.filter(v=>JSON.stringify(v).includes('SYNTHETIC_88'))
+   assert.ok(original.length>=2,'模型预览不应替换历史中的完整工具原文')
+ }
+ assert.ok(!errors.length,'意外错误 '+errors.join(',').slice(0,110))
+}
+run().catch(e=>{console.error('前缀验证失败：',e.message.slice(0,140),e.stack.split('\n')[1]?.slice(0,150),errors.slice(-2));process.exitCode=1}).finally(async()=>{await close();server.closeAllConnections();server.close()})

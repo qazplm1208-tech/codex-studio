@@ -1,6 +1,8 @@
 # Windows x64 安装版
 
-从 [GitHub Releases](https://github.com/qazplm1208-tech/codex-studio/releases) 下载 `Codex-Studio-Setup-0.177.4-c2-x64.exe` 和同版本 `SHA256SUMS.txt`。
+从 [GitHub Releases](https://github.com/qazplm1208-tech/codex-studio/releases) 下载 `Codex-Studio-Setup-0.177.4-c3-x64.exe` 和同版本 `SHA256SUMS.txt`。
+
+已有 c1 或 c2 安装版可以直接覆盖升级。无需清空会话、登录信息或本地归档。更新后，旧会话在后续普通请求中会建立当前窗口使用的预览记录；不会补回已经消耗的用量。
 
 ## 安装前
 
@@ -9,7 +11,7 @@
 - 这是非官方安装器，当前发行文件没有代码签名。请从项目发布页获取文件，并在 PowerShell 中核对 SHA-256。摘要应与发布页和校验文件一致。
 
 ```powershell
-Get-FileHash -Algorithm SHA256 -LiteralPath '.\Codex-Studio-Setup-0.177.4-c2-x64.exe'
+Get-FileHash -Algorithm SHA256 -LiteralPath '.\Codex-Studio-Setup-0.177.4-c3-x64.exe'
 ```
 
 ## 安装和启动

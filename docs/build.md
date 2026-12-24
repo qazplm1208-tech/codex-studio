@@ -22,11 +22,11 @@ npm ci --prefix desktop/resources/app/compact --ignore-scripts --no-audit --no-f
 
 | 构建树 | 补丁顺序 |
 | --- | --- |
-| `build/official` | `01-live-compact` → `02-instructions` → `03-native` → `04-context-official` |
-| `build/custom` | `01-live-compact` → `02-instructions` → `04-context-custom` |
+| `build/official` | `01-live-compact` → `02-instructions` → `03-native` → `04-context-official` → `05-compact-prefix` |
+| `build/custom` | `01-live-compact` → `02-instructions` → `04-context-custom` → `05-compact-prefix` |
 | `build/voice` | 直接使用固定版上游库 |
 
-两份 `04` 补丁互斥。Rust 入口的路径依赖是相对于生成后的目录设计的，请勿在 `crates/` 中直接执行构建命令。输入源文件要改在 `crates/` 或 `patches/` 中，重新准备后才会反映到新构建树。
+两份 `04` 补丁互斥。两套服务在各自的 `04` 后应用同一份 [05 压缩前缀补丁](../patches/05-compact-prefix.patch)。Rust 入口的路径依赖是相对于生成后的目录设计的，请勿在 `crates/` 中直接执行构建命令。输入源文件要改在 `crates/` 或 `patches/` 中，重新准备后才会反映到新构建树。
 
 ## 3. 编译
 
@@ -61,6 +61,18 @@ node --no-warnings tests/run.cjs --integration
 
 自定义输出位置时，在测试前将 `$env:LC_RUN_ROOT` 设置为该位置的绝对路径。基础检查只需要 Node.js。集成测试需要完整装配；使用独立的临时项目、`CODEX_HOME` 和回环模型，结果来自合成请求。临时文件位于 `tests/.tmp/`。此目录及构建产物均由 Git 忽略。
 
+### 请求前缀回归
+
+`tests/compact-prefix.cjs` 通过真实 0.177.4 App Server 连接回环服务，比较相邻普通请求与 V2 压缩请求的模型、工具、格式、缓存参数及每个输入条目。覆盖上游对照、旧会话恢复、新会话、自定义指令、长输入、工具预览、手动压缩、轮中压缩、后台压缩和两个入口。普通请求应是压缩请求历史的完整前缀，压缩触发项只出现在末尾。测试还会回查原始工具结果。回环服务的用量是测试数据，不代表实际命中率。
+
+```powershell
+node --no-warnings tests/compact-prefix.cjs --history=stock --inline
+node --no-warnings tests/compact-prefix.cjs --history=upgrade --inline --long
+node --no-warnings tests/compact-prefix.cjs --history=upgrade --custom --background
+```
+
+在测试旧版本时附加 `--observe` 可查看首个差异位置，不输出正文。非默认的 `--history=first`、`catalog`、`cross` 需要本机已有历史模板测试材料，通过 `TEST_CATALOG` 指定对应的模型目录 JSON，通过 `TEST_BASE` 指定第一版精简文本。请勿将个人配置、历史或登录信息放入仓库。
+
 完整测试通过后，可先用一个独立的数据目录启动：
 
 ```powershell
@@ -88,6 +100,6 @@ $version=(Get-Content -LiteralPath '.\desktop\resources\app\package.json' -Raw -
 
 ## 7. 让已安装的客户端收到更新提示
 
-1. 将 [应用清单](../desktop/resources/app/package.json) 中的 `version` 递增，例如从 `0.177.4-c2` 改为 `0.177.4-c3`。启动器、安装向导、安装记录和文件名均读取该版本；不要改固定引擎清单。同步 README 和安装文档中的下载链接。
-2. 完成打包、独立解压校验和试装后，推送源码。以该提交创建正式 Release，例如 `v0.177.4-c3`。先在草稿中上传 `Codex-Studio-Setup-0.177.4-c3-x64.exe` 与 `SHA256SUMS.txt`，核对 GitHub 返回的文件大小和 SHA-256，再发布为最新正式版。
+1. 将 [应用清单](../desktop/resources/app/package.json) 中的 `version` 递增，例如从 `0.177.4-c3` 改为 `0.177.4-c4`。启动器、安装向导、安装记录和文件名均读取该版本；不要改固定引擎清单。同步 README 和安装文档中的下载链接。
+2. 完成打包、独立解压校验和试装后，推送源码。以该提交创建正式 Release，例如 `v0.177.4-c4`。先在草稿中上传 `Codex-Studio-Setup-0.177.4-c4-x64.exe` 与 `SHA256SUMS.txt`，核对 GitHub 返回的文件大小和 SHA-256，再发布为最新正式版。
 3. 仅推送代码、标签、草稿或预发布版不会触发安装提示。旧版启动器只接收此仓库更新的正式版，且必须同时满足预期文件名、下载来源、大小和摘要要求。

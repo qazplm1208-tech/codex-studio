@@ -178,6 +178,11 @@ async function go(){
  await bridge.rpc('thread/compact/start',{threadId})
  for(let i=0;i<220&&!sample.compact;i++)await delay(65)
  assert.ok(sample.compact&&sample.requests.some(r=>r.trigger),'没有完成压缩请求 '+sample.errors)
+ const compactRequest=sample.requests.find(r=>r.trigger)
+ for(const item of restored.outputs){
+    const same=compactRequest.outputs.find(o=>o.id===item.id)
+    assert.ok(same&&JSON.stringify(same.fields)===JSON.stringify(item.fields),'压缩应复用采样时的工具正文，不能重新计算或展开')
+ }
  await send('after')
  const rep=await collect(parse(['--turns']),path.join(dirname,'live-compact'))
  if(noStats){assert.equal(rep.总计.请求,0);console.log('停用统计后无用量写入');return}

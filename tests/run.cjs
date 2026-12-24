@@ -28,6 +28,12 @@ function main(){
  for(const [name,...flags] of [['edges'],['verify-context'],['wire'],['demand'],['demand','--custom'],['flow'],['flow','--custom'],['flow','--code'],['flow','--background']]){
    check(process.execPath,['--no-warnings','tests/'+name+'.cjs',...flags],env)
  }
+ // 真正的历史与编码控制字段对比。只发往回环地址，合成服务返回的计数不用于判断命中率。
+ for(const flags of [
+   ['--history=stock','--inline'],['--history=upgrade','--inline'],['--history=upgrade','--inline','--no-tools'],
+   ['--history=upgrade','--custom'],['--history=upgrade','--background'],['--history=upgrade','--custom','--background'],
+   ['--history=fresh','--inline'],['--history=custom','--inline'],['--history=upgrade','--long','--inline'],
+ ])check(process.execPath,['--no-warnings','tests/compact-prefix.cjs',...flags],env)
  console.log('集成测试全部通过。')
 }
 try{main()}catch(e){console.error('本地检查失败：'+e.message);process.exitCode=1}

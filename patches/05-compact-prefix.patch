@@ -1,0 +1,348 @@
+diff --git a/codex-rs/core/src/studio_usage.rs b/codex-rs/core/src/studio_usage.rs
+--- a/codex-rs/core/src/studio_usage.rs
++++ b/codex-rs/core/src/studio_usage.rs
+@@ -123,7 +123,7 @@
+     } else { "other" };
+     let effort = settings.effective_reasoning_effort().map(|e| e.to_string()).unwrap_or_default();
+     let event = json!({
+-        "v":1, "at":Local::now().timestamp_millis(), "build":"0.177.4-c1",
++        "v":1, "at":Local::now().timestamp_millis(), "build":"0.177.4-c3",
+         "client": if cfg!(windows) && std::env::current_exe().ok().and_then(|p|p.file_stem().map(|v|v=="codex-studio-native")) == Some(true) {"official"} else {"custom"},
+         "thread":key("thread",thread), "turn":key("turn",&turn.sub_id), "root":key("root",&turn.root_turn_id()),
+         "response":key("response",response), "role":role, "kind":kind, "model":display_model,
+diff --git a/codex-rs/core/src/studio_compact.rs b/codex-rs/core/src/studio_compact.rs
+--- a/codex-rs/core/src/studio_compact.rs
++++ b/codex-rs/core/src/studio_compact.rs
+@@ -282,9 +282,87 @@
+         .iter().any(|s| lower.contains(s))
+ }
+
++// 只记录上一次发给模型的文字替换，不保留第二份原始历史，也不重复运行归档策略。
++// 快照与这次普通请求的历史代次绑定；回退、换窗和重建历史时一起失效。
++#[derive(Default)]
++pub(crate) struct Projection {
++    model: String,
++    edits: Vec<WireEdit>,
++}
++
++struct WireEdit {
++    index: usize,
++    call: String,
++    slot: usize,
++    source: Uuid,
++    change: Change,
++}
++
++enum Change {
++    Preview(String),
++    Notice(String),
++}
++
++impl Change {
++    fn write(&self, value: &mut String) {
++        match self {
++            Self::Preview(text) => value.clone_from(text),
++            Self::Notice(text) => {
++                value.push('\n');
++                value.push_str(text);
++            }
++        }
++    }
++}
++
++impl Projection {
++    fn record(
++        &mut self,
++        items: &mut [ResponseItem],
++        index: usize,
++        slot: usize,
++        change: Change,
++    ) {
++        let Some(item) = items.get_mut(index) else { return };
++        let Some((call, _)) = result(item) else { return };
++        let call = call.to_owned();
++        let Some(value) = slot_mut(item, slot) else { return };
++        let source = Uuid::new_v5(&Uuid::NAMESPACE_OID, value.as_bytes());
++        change.write(value);
++        self.edits.push(WireEdit { index, call, slot, source, change });
++    }
++
++    pub(crate) fn freeze(mut self, model: &str) -> Option<Arc<Self>> {
++        if self.edits.is_empty() {
++            return None;
++        }
++        self.model = model.to_owned();
++        Some(Arc::new(self))
++    }
++
++    pub(crate) fn replay(&self, turn: &TurnContext, model: &str, items: &mut [ResponseItem]) {
++        if self.model != model || !active(turn) {
++            return;
++        }
++        for edit in &self.edits {
++            let Some(item) = items.get_mut(edit.index) else { continue };
++            let Some((call, output)) = result(item) else { continue };
++            if call != edit.call || text_parts(&output.body).is_none() {
++                continue;
++            }
++            let Some(value) = slot_mut(item, edit.slot) else { continue };
++            // 本地身份与普通投影采用相同的文本指纹；结果已裁剪或不再匹配时保留上游原样。
++            if Uuid::new_v5(&Uuid::NAMESPACE_OID, value.as_bytes()) == edit.source {
++                edit.change.write(value);
++            }
++        }
++    }
++}
++
+ pub(crate) async fn project(
+     t: &TurnContext, thread: &str, model: &str, window: Option<i64>, prefix: usize,
+     items: &mut [ResponseItem],
++    projection: &mut Projection,
+ ) {
+     if !active(t) { return; }
+     let mut calls: HashMap<&str, (&str, bool, bool, u32)> = HashMap::new();
+@@ -365,14 +443,12 @@
+     let tail=rows.last().map(|r|(r.item,r.slot));
+     drop(rows);
+     for (i,slot,text) in edits {
+-        if let Some(value)=slot_mut(&mut items[i],slot) { *value=text; }
++        projection.record(items, i, slot, Change::Preview(text));
+     }
+     if let Some(notice)=reply.notice
+         && notice.len()<=3500 && notice.starts_with("<live_compact_notice>")
+         && let Some((i,slot))=tail && i+1==items.len()
+-        && let Some(output)=slot_mut(&mut items[i],slot)
+     {
+-        output.push('\n');
+-        output.push_str(&notice);
+-    }
+-}
++        projection.record(items, i, slot, Change::Notice(notice));
++    }
++}
+diff --git a/codex-rs/core/src/context_manager/history.rs b/codex-rs/core/src/context_manager/history.rs
+--- a/codex-rs/core/src/context_manager/history.rs
++++ b/codex-rs/core/src/context_manager/history.rs
+@@ -126,6 +126,8 @@
+ /// Transcript of thread history
+ #[derive(Clone)]
+ pub(crate) struct ContextManager {
++    // 仅随当前窗口的内存快照传播，不序列化到历史、导出文件或遥测中。
++    pub(crate) studio_projection: Option<Arc<crate::studio_compact::Projection>>,
+     guardian_evidence_changes: LiveGuardianEvidenceChanges,
+     context_ids: ThreadContextIds,
+     sampling: super::sampling::SamplingProgress,
+@@ -440,6 +442,7 @@
+
+     pub(crate) fn new(context_ids: ThreadContextIds, retention: Option<MessageRetention>) -> Self {
+         Self {
++            studio_projection: None,
+             guardian_evidence_changes: LiveGuardianEvidenceChanges::default(),
+             context_ids,
+             sampling: Default::default(),
+@@ -1023,6 +1026,7 @@
+             if let Some(review_history) = &mut self.review_history {
+                 review_history.invalidate_projection();
+             }
++            self.studio_projection = None;
+             self.history_version = self.history_version.saturating_add(1);
+             self.guardian_review_context_revision = next_guardian_review_context_revision();
+             self.guardian_evidence_changes.notify();
+@@ -1141,6 +1145,7 @@
+         }
+         self.items = Arc::new(items);
+         self.reset_last_usage_boundary();
++        self.studio_projection = None;
+         self.history_version = self.history_version.saturating_add(1);
+         self.reset_version = self.history_version;
+         self.world_state_baseline = None;
+@@ -1184,6 +1189,7 @@
+         }
+         self.items = Arc::new(items);
+         self.reset_last_usage_boundary();
++        self.studio_projection = None;
+         self.history_version = self.history_version.saturating_add(1);
+         if promoted {
+             self.reset_version = self.history_version;
+diff --git a/codex-rs/core/src/session/turn.rs b/codex-rs/core/src/session/turn.rs
+--- a/codex-rs/core/src/session/turn.rs
++++ b/codex-rs/core/src/session/turn.rs
+@@ -2108,7 +2108,7 @@
+
+ // 只整理待发送的副本。恢复旧会话时，增量窗口会同时保留旧前缀和新模板通知。
+ // 仅识别引擎标记的独立基础段，保留自定义指令、对话正文和真正的模型切换。
+-fn refresh_studio_base(input: &mut Vec<ResponseItem>, base: &BaseInstructions, model: &str) {
++pub(crate) fn refresh_studio_base(input: &mut Vec<ResponseItem>, base: &BaseInstructions, model: &str) {
+     use crate::context::BaseInstructionsFragment;
+     use crate::context::ContextualUserFragment;
+     use crate::context::ModelInstructions;
+@@ -2349,13 +2349,22 @@
+         sess.services
+             .executed_tool_calls
+             .attach_to_prompt(&mut prompt_input, &mut executed_tool_calls_by_output);
++        let mut studio_projection = crate::studio_compact::Projection::default();
+         // 只处理即将发给模型的副本，先避让审核与原生实时会话。
+         if !guardian && !matches!(&sampling_step_context.native_realtime_origin, codex_extension_api::NativeRealtimeOrigin::Voice { .. }) {
+             crate::studio_compact::project(
+                 &turn_context, &sess.thread_id.to_string(), &step_context.settings.model_info.slug,
+                 step_context.settings.model_info.usable_context_window(),
+                 base_instructions.text.len().div_ceil(4), &mut prompt_input,
++                &mut studio_projection,
+             ).await;
++        }
++        {
++            let mut state = sess.state.lock().await;
++            if state.history.history_version() == history.history_version() {
++                state.history.studio_projection =
++                    studio_projection.freeze(&step_context.settings.model_info.slug);
++            }
+         }
+         let mut prompt = build_prompt(
+             prompt_input,
+diff --git a/codex-rs/core/src/compact_remote_v2_attempt.rs b/codex-rs/core/src/compact_remote_v2_attempt.rs
+--- a/codex-rs/core/src/compact_remote_v2_attempt.rs
++++ b/codex-rs/core/src/compact_remote_v2_attempt.rs
+@@ -64,7 +64,52 @@
+     pub(super) attempt: RemoteCompactV2Attempt,
+ }
+
++// 压缩请求需要普通采样的同一份前缀，但安装检查点必须仍使用原始条目和一一对应的元数据。
++// 前台和后台都在各自的快照上取得基础指令、工具预览，不能从未来的采样反读。
++struct StudioRequestView {
++    incremental_base: Option<BaseInstructions>,
++    tools: Option<Arc<crate::studio_compact::Projection>>,
++}
++
++impl StudioRequestView {
++    fn capture(
++        history: &mut ContextManager,
++        base: BaseInstructions,
++        incremental: bool,
++    ) -> (BaseInstructions, Self) {
++        let tools = history.studio_projection.take();
++        let (top, incremental_base) = if incremental {
++            (BaseInstructions { text: String::new(), provenance: None }, Some(base))
++        } else {
++            (base, None)
++        };
++        (top, Self { incremental_base, tools })
++    }
++
++    fn for_wire(
++        &self,
++        source: &Arc<Prompt>,
++        context: &StepContext,
++        model: &str,
++    ) -> Arc<Prompt> {
++        if self.incremental_base.is_none() && self.tools.is_none() {
++            return Arc::clone(source);
++        }
++        let mut wire = Arc::clone(source);
++        let items = &mut Arc::make_mut(&mut wire).input;
++        // 与 session/turn.rs 顺序相同：先按原槽位恢复预览，再刷新基础段并去掉重复的迁移通知。
++        if let Some(edits) = &self.tools {
++            edits.replay(&context.turn, model, items);
++        }
++        if let Some(base) = &self.incremental_base {
++            crate::session::turn::refresh_studio_base(items, base, model);
++        }
++        wire
++    }
++}
++
+ pub(crate) struct BackgroundCompactionInput {
++    studio_view: StudioRequestView,
+     prefix: CompactionPrefix,
+     turn_state: Option<String>,
+     window: (String, u64, codex_protocol::ContextWindowId),
+@@ -89,6 +134,7 @@
+         input_goal_ids,
+         trace_input_history,
+         base_instructions,
++        studio_view,
+         mut input,
+         mut prompt_input_metadata,
+         mut transport,
+@@ -100,14 +146,11 @@
+             let input_goal_ids = UserGoalUpdate::message_ids(history.raw_items());
+             let tools_in_history = step_context.incremental_tools_feature().is_some()
+                 && history.has_tool_declarations();
+-            let base_instructions = if tools_in_history {
+-                BaseInstructions {
+-                    text: String::new(),
+-                    provenance: None,
+-                }
+-            } else {
+-                sess.get_prompt_base_instructions().await
+-            };
++            let (base_instructions, studio_view) = StudioRequestView::capture(
++                &mut history,
++                sess.get_prompt_base_instructions().await,
++                tools_in_history,
++            );
+             let (rewritten_outputs, estimated_deleted_tokens) =
+                 trim_function_call_history_to_fit_context_window(
+                     &mut history,
+@@ -154,6 +197,7 @@
+                 input_goal_ids,
+                 trace_input_history,
+                 base_instructions,
++                studio_view,
+                 input,
+                 metadata,
+                 CompactionRequestTransport::Foreground(client_session, compaction_metadata.phase()),
+@@ -165,6 +209,7 @@
+             UserGoalUpdate::message_ids(input.input.iter()),
+             None,
+             input.base_instructions,
++            input.studio_view,
+             input.input,
+             input.metadata,
+             CompactionRequestTransport::Background(input.turn_state, input.prefix.auth_owner),
+@@ -277,7 +322,8 @@
+             .input
+             .push(ResponseItem::CompactionTrigger {});
+         // A retry can edit its input while the worker still holds this attempt's snapshot.
+-        let trace_prompt = Arc::clone(&prompt);
++        let wire_prompt = studio_view.for_wire(&prompt, step_context, &model_info.slug);
++        let trace_prompt = Arc::clone(&wire_prompt);
+         let trace_model = model_info.slug.clone();
+         let trace_attempt = compaction_trace.start_attempt(move || {
+             serde_json::json!({
+@@ -291,7 +337,7 @@
+             request,
+             sess,
+             step_context,
+-            &prompt,
++            &wire_prompt,
+             &responses_metadata,
+             &mut transport,
+             submitted_audio.as_ref(),
+@@ -370,15 +416,10 @@
+     auth_owner: Option<AuthOwner>,
+     window: (String, u64, codex_protocol::ContextWindowId),
+ ) -> BackgroundCompactionInput {
+-    let base_instructions =
+-        if step_context.incremental_tools_feature().is_some() && snapshot.has_tool_declarations() {
+-            BaseInstructions {
+-                text: String::new(),
+-                provenance: None,
+-            }
+-        } else {
+-            base_instructions
+-        };
++    let incremental =
++        step_context.incremental_tools_feature().is_some() && snapshot.has_tool_declarations();
++    let (base_instructions, studio_view) =
++        StudioRequestView::capture(&mut snapshot, base_instructions, incremental);
+     let prefix = CompactionPrefix {
+         generation: snapshot.history_version(),
+         len: snapshot.annotated_items().len(),
+@@ -401,6 +442,7 @@
+         .executed_tool_calls
+         .attach_to_compaction_prompt(&mut input);
+     BackgroundCompactionInput {
++        studio_view,
+         prefix,
+         turn_state,
+         window,
