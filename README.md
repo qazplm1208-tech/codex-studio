@@ -8,6 +8,12 @@ Windows x64 上的非官方 Codex 桌面适配项目。它把本地引擎固定�
 
 [构建与验证](docs/build.md) · [使用与统计](docs/usage.md) · [第三方组件及许可](THIRD_PARTY.md)
 
+### 更新从哪里来
+
+- **Studio 自有代码和补丁**：在 [main 提交记录](https://github.com/qazplm1208-tech/codex-studio/commits/main/) 查看改动。需要已验证的安装包时，请到 [GitHub Releases](https://github.com/qazplm1208-tech/codex-studio/releases/latest) 下载对应版本，退出 Studio 后覆盖安装。
+- **OpenAI 原版界面和 Skydive**：继续从本机已安装的商店版读取。只有通过签名与连接检查的界面更新才会启用，GitHub 不分发这些文件。
+- **Live Compact 算法**：沿用单独的策略更新流程。[配置说明](docs/usage.md)列出检查方式和关闭选项。
+
 ## 功能
 
 | 组件 | 行为 |
