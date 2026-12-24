@@ -4,6 +4,7 @@ param(
     [ValidateRange(1,32)] [int]$Jobs=3,
     [switch]$Offline,
     [switch]$HelpersOnly,
+    [switch]$ReleasePaths,
     [string]$Csc,
     [string]$Speech
 )
@@ -29,6 +30,17 @@ foreach($name in 'Recorder','Dictation','VaultKey'){
     Write-Output "已生成 $name.exe"
 }
 if($HelpersOnly){return}
+if($ReleasePaths){
+    # 发布构建将诊断中的绝对目录重映射为通用名称，不把开发机目录带入分发文件。
+    if([string]::IsNullOrWhiteSpace($env:CARGO_HOME)){$env:CARGO_HOME=Join-Path $env:USERPROFILE '.cargo'}
+    $env:CARGO_ENCODED_RUSTFLAGS=@("--remap-path-prefix=$env:USERPROFILE=/build/local","--remap-path-prefix=$env:CARGO_HOME=/build/cargo","--remap-path-prefix=$root=/build/codex-studio") -join [char]31
+    if($env:USERPROFILE -match '\s'){
+        $env:CC_SHELL_ESCAPED_FLAGS='1'
+        $env:AWS_LC_SYS_CFLAGS='/experimental:deterministic "/pathmap:'+$env:USERPROFILE+'=studio-build"'
+    }else{
+        $env:AWS_LC_SYS_CFLAGS="/experimental:deterministic /pathmap:$env:USERPROFILE=studio-build"
+    }
+}
 $env:RUST_MIN_STACK='33554432'
 $env:CARGO_INCREMENTAL='0'
 $env:CARGO_TARGET_DIR=Join-Path $build 'target'

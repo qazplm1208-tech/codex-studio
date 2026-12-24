@@ -36,6 +36,8 @@ npm ci --prefix desktop/resources/app/compact --ignore-scripts --no-audit --no-f
 
 C# 辅助程序写入 `build/helpers`。Rust 程序写入 `build/target/release`。只需 C# 时用 `-HelpersOnly`，已缓存 Cargo 依赖时可用 `-Offline`。构建脚本按四份锁文件编译，不修改正在运行的程序。
 
+使用近期 MSVC 的发布构建可以额外加 `-ReleasePaths`，将 Rust 和原生依赖的诊断路径改成通用名称。它会在当前构建进程中设置编译器参数。发布前请核对最终文件不含本机构建目录。
+
 ## 4. 准备本机运行时
 
 1. 使用 [Codex 0.177.4 的 Windows x64 发行包](https://github.com/openai/codex/releases/tag/rust-v0.177.4)。候选文件名、来源和原始摘要见 [runtime-sources.json](../scripts/runtime-sources.json)。解压后找到直接包含 `codex-package.json`、`bin`、`codex-path` 和 `codex-resources` 的目录，作为 `--engine`。如果缺少 `codex-windows-sandbox-service.exe`，可将同一版本的独立服务程序解压后用 `--service` 指定。
