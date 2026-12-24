@@ -74,6 +74,10 @@ Write-Output "准备验证 $($before.Hash)，临时目录 $test"
 if(Test-Path -LiteralPath $destination){throw '临时目标已存在'}
 Invoke-PortableInstall
 Test-StudioFiles
+$settings=Join-Path $destination 'live-compact.json'
+$initial=Get-Content -LiteralPath $settings -Raw | ConvertFrom-Json
+if($initial.checkStudioUpdates -isnot [bool] -or !$initial.checkStudioUpdates){throw '全新安装未默认开启 GitHub 更新提示'}
+Write-Output '全新安装已默认开启 GitHub 更新提示。'
 if($Integration){
     $saved=$env:LC_RUN_ROOT
     try{
@@ -83,15 +87,15 @@ if($Integration){
     }finally{$env:LC_RUN_ROOT=$saved}
 }
 if($Upgrade){
-    $settings=Join-Path $destination 'live-compact.json'
     $cfg=Get-Content -LiteralPath $settings -Raw | ConvertFrom-Json
     $cfg.usageRetentionDays=31
     $cfg.autoUpdate=$false
+    $cfg.checkStudioUpdates=$false
     $cfg | ConvertTo-Json -Depth 14 | Set-Content -LiteralPath $settings -Encoding utf8NoBOM
     Invoke-PortableInstall
     Test-StudioFiles
     $after=Get-Content -LiteralPath $settings -Raw | ConvertFrom-Json
-    if($after.usageRetentionDays -ne 31 -or $after.autoUpdate){throw '升级未保留配置'}
+    if($after.usageRetentionDays -ne 31 -or $after.autoUpdate -or $after.checkStudioUpdates -isnot [bool] -or $after.checkStudioUpdates){throw '升级未保留配置'}
     Write-Output '重复安装保留配置通过。'
 }
 Assert-PortableInstall
