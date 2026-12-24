@@ -462,7 +462,7 @@ diff --git a/codex-rs/core/src/studio_usage.rs b/codex-rs/core/src/studio_usage.
 +    let meter = session.studio_meter().await;
 +    let diagnostic = meter.complete(&turn.sub_id, kind, usage.input_tokens, incomplete);
 +    let mut event = json!({
-+        "v":1, "at":Local::now().timestamp_millis(), "build":"0.177.4-c4",
++        "v":1, "at":Local::now().timestamp_millis(), "build":"0.177.4-c5",
          "client": if cfg!(windows) && std::env::current_exe().ok().and_then(|p|p.file_stem().map(|v|v=="codex-studio-native")) == Some(true) {"official"} else {"custom"},
 -        "thread":key("thread",thread), "turn":key("turn",&turn.sub_id), "root":key("root",&turn.root_turn_id()),
 +        "thread":key("thread",&thread), "turn":key("turn",&turn.sub_id), "root":key("root",&turn.root_turn_id()),

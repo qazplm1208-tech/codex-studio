@@ -214,7 +214,20 @@ internal static partial class SetupHost {
             Require(Cmp.Equals(recorded,payload.files["engine/bin/"+bin]),14,"专用服务版本与启动器不一致。");
         }
         CopyChecked(Path.Combine(Temp,"Uninstall.exe"),Under(stage,"Uninstall.exe"),null);
-        CopyChecked(Self(),Under(stage,RollbackExe),Digest(Self()));
+        CopyChecked(Self(),Under(stage,RollbackPath),Digest(Self()));
+        // 本机插件引用最终安装路径；不写用户的 config.toml 或共享插件缓存。
+        string plugin=Under(stage,@"desktop\resources\app\studio\registry\plugins\codex-studio\.mcp.json");
+        var desktopRoot=Under(target,"desktop");
+        var server=new {
+            command=Under(target,DesktopExe),
+            args=new[]{Under(target,@"desktop\resources\app\studio\server.cjs")},
+            cwd=desktopRoot,
+            env=new { ELECTRON_RUN_AS_NODE="1",NODE_NO_WARNINGS="1" },
+            env_vars=new[]{"CODEX_HOME","CODEX_SQLITE_HOME","LOCALAPPDATA","APPDATA","USERPROFILE","SystemRoot","PROGRAMFILES"},
+            startup_timeout_sec=12,tool_timeout_sec=1500,required=false
+        };
+        Require(!File.Exists(plugin),14,"插件启动记录已存在。");
+        File.WriteAllText(plugin,Json.Serialize(new { mcpServers=new { codex_studio_ui=server } }),Utf8);
     }
     static OfficialInfo Assemble(string stage,Payload data,Installed original) {
         var candidate=Under(stage,".studio-stage-"+Guid.NewGuid().ToString("N").Substring(0,16));
@@ -289,7 +302,8 @@ internal static partial class SetupHost {
         Shortcut(Path.Combine(folder,"Skydive.lnk"),DesktopExe,"--skydive",remove);
         if(!Cmp.Equals(folder,target)){
             foreach(var pair in Utilities){
-                bool available=File.Exists(Under(target,pair.Value));
+                // 升级时只撤下属于旧版的独立入口；回退旧程序时恢复它原有的快捷方式。
+                bool available=displayVersion!=BuildInfo.Version&&File.Exists(Under(target,pair.Value));
                 Shortcut(Path.Combine(folder,pair.Key+".lnk"),pair.Value,"",remove||!available);
             }
         }

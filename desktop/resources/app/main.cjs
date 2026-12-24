@@ -392,7 +392,19 @@ function foreground(){if(!win||win.isDestroyed())return;if(win.isMinimized())win
 // 只在 Studio 完整启动时提示。不会在运行中的会话里自动替换文件。
 let startPending=true,pendingRelease=null
 const manualRelease=()=>require('./release-dialog.cjs').startup(root,store,{manual:true}).catch(()=>false)
-if(!app.requestSingleInstanceLock())app.quit()
+const maintenance=process.argv.indexOf('--studio-maintenance')
+if(maintenance>0){
+  // MCP 应用中的手动检查与下载沿用 Electron 的匿名网络能力，不打开第二个工具窗口。
+  const jobId=process.argv[maintenance+1]
+  const workerDir=path.join(store,'maintenance')
+  fs.mkdirSync(workerDir,{recursive:true})
+  app.setPath('userData',workerDir)
+  app.whenReady().then(async()=>{
+    Menu.setApplicationMenu(null)
+    const ctx={root,store,version:require('./package.json').version}
+    await require('./studio/jobs.cjs').worker(ctx,jobId,require('./release-net.cjs').transport(require('electron')))
+  }).then(()=>app.quit(),()=>app.exit(1))
+}else if(!app.requestSingleInstanceLock())app.quit()
 else{
  app.on('second-instance',(_,args)=>{if(startPending)return;if(args.includes('--studio-check-now')){void manualRelease();return}const m=mode(args);if(m)launchNative(m,requestedThread(args)).catch(e=>dialog.showErrorBox('启动失败',clean(e.message)));else foreground()})
  app.whenReady().then(async()=>{
@@ -403,7 +415,7 @@ else{
   if(process.argv.includes('--studio-check-now')){await manualRelease();app.quit();return}
   const m=mode(process.argv)
   const regular=m==='official'||!m
-  if(regular){
+  if(regular&&!requestedThread(process.argv)){
     const sync=update('auto')
     const setup=await require('./release-dialog.cjs').startup(root,store,{background:task=>{pendingRelease=task}}).catch(()=>false)
     await sync

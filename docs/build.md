@@ -22,11 +22,11 @@ npm ci --prefix desktop/resources/app/compact --ignore-scripts --no-audit --no-f
 
 | 构建树 | 补丁顺序 |
 | --- | --- |
-| `build/official` | `01-live-compact` → `02-instructions` → `03-native` → `04-context-official` → `05-compact-prefix` → `06-request-diagnostics` → `07-checkpoint-import` |
+| `build/official` | `01-live-compact` → `02-instructions` → `03-native` → `04-context-official` → `05-compact-prefix` → `06-request-diagnostics` → `07-checkpoint-import` → `08-local-studio-plugin` → `09-studio-full-access` |
 | `build/custom` | `01-live-compact` → `02-instructions` → `04-context-custom` → `05-compact-prefix` → `06-request-diagnostics` → `07-checkpoint-import` |
 | `build/voice` | 直接使用固定版上游库 |
 
-两份 `04` 补丁互斥。两套服务在各自的 `04` 后应用同一份 [05 压缩前缀补丁](../patches/05-compact-prefix.patch)、[06 请求诊断](../patches/06-request-diagnostics.patch)和[07 本机续接](../patches/07-checkpoint-import.patch)。Rust 入口的路径依赖是相对于生成后的目录设计的，请勿在 `crates/` 中直接执行构建命令。输入源文件要改在 `crates/` 或 `patches/` 中，重新准备后才会反映到新构建树。
+两份 `04` 补丁互斥。两套服务在各自的 `04` 后应用同一份 [05 压缩前缀补丁](../patches/05-compact-prefix.patch)、[06 请求诊断](../patches/06-request-diagnostics.patch)和[07 本机续接](../patches/07-checkpoint-import.patch)。仅原版入口使用[08 本机应用插件目录](../patches/08-local-studio-plugin.patch)和[09 完全访问选项](../patches/09-studio-full-access.patch)。Rust 入口的路径依赖是相对于生成后的目录设计的，请勿在 `crates/` 中直接执行构建命令。输入源文件要改在 `crates/` 或 `patches/` 中，重新准备后才会反映到新构建树。
 
 ## 3. 编译
 
@@ -98,14 +98,22 @@ $version=(Get-Content -LiteralPath '.\desktop\resources\app\package.json' -Raw -
 .\installer\smoke.ps1 -Installer ".\dist\release\Codex-Studio-Setup-$version-x64.exe" -Integration -Upgrade
 ```
 
-### c4 验收范围
+### c5 原生插件验收
+
+- 保留官方的两个界面归档和可执行程序。新增部分位于 [studio](../desktop/resources/app/studio)；[本机注册逻辑](../crates/native-rs/src/studio_app.rs)仅在专用桌面标准输入服务启用。用户禁用和插件管理策略继续有效。目录由程序自带，服务以子进程的标准输入输出通信，不监听本机端口。
+- 源码装配和安装版分别由 `registry.cjs` 和安装器在程序安装目录写入本地启动清单。不要把生成的绝对路径、用户配置或原包提交进仓库。上游 CLI 和共享插件缓存均不需要修改。
+- 在 [官方扩展规范](https://github.com/openai/mcp-extensions/blob/main/docs/spec.md)中，`openai/settings` 定义原生属性与操作按钮，`openai/ui` 声明入口。应用视图是随安装器发布的离线资源，采用 MCP Apps 交互和宿主主题。设置、报告等工具只对应用可见。
+
+[完全访问测试](../tests/access-test.cjs)使用隔离的用户目录和回环服务，在新建、切换、恢复和分叉时核对实际批准设置。测试只执行一次输出固定文本的普通命令，不修改执行规则或强制校验。
+
+### 其他验收范围
 
 基础测试包括压缩与未压缩历史的统一编号、双来源计数冲突、时间段筛选、异常与额度报告、GitHub 断网重试及已下载安装器的二次验证。集成测试另覆盖行级差异的逐字复原、真实引擎的缓存诊断、断点笔记导入后的重开和分页查询、SQLite 在线快照、加密增量复用与独立导出。
 
-试装脚本要求 PowerShell 7.4+，使用独立的配置与 SQLite 路径。启用集成测试后还会通过安装包内置运行时执行三个中文命令入口，检查推理强度变化、关闭诊断及关闭统计的实际效果。程序回退测试应另选全新便携目录，先安装上一正式版、修改两项试验偏好，再覆盖本版，确认两个服务更新、旧 CLI 和偏好保留、快照可核验；关闭试装窗口后回退并再次检查版本。不要在用户正式目录进行破坏性故障测试。
+试装脚本要求 PowerShell 7.4+，使用独立的配置与 SQLite 路径。启用集成测试后通过固定应用服务核对插件列表、原版插件详情、应用专用工具、原生设置、可读资源和本地回环请求；另检查强度变化、关闭诊断和关闭统计。程序回退测试应另选全新便携目录，先安装上一正式版、修改两项试验偏好，再覆盖本版，确认两个服务更新、旧 CLI 和偏好保留、快照可核验；关闭试装窗口后回退并再次检查版本。不要在用户正式目录进行破坏性故障测试。
 
 ## 7. 让已安装的客户端收到更新提示
 
-1. 将 [应用清单](../desktop/resources/app/package.json) 中的 `version` 递增，例如从 `0.177.4-c4` 改为 `0.177.4-c5`。启动器、安装向导、安装记录和文件名均读取该版本；不要改固定引擎清单。同步 README 和安装文档中的下载链接。若运行时计数器也有改动，应同步其构建标识。
-2. 完成打包、独立解压校验和试装后，推送源码。以该提交创建正式 Release，例如 `v0.177.4-c5`。先在草稿中上传 `Codex-Studio-Setup-0.177.4-c5-x64.exe` 与 `SHA256SUMS.txt`，核对 GitHub 返回的文件大小和 SHA-256，再发布为最新正式版。
+1. 将 [应用清单](../desktop/resources/app/package.json) 中的 `version` 递增，例如从 `0.177.4-c5` 改为 `0.177.4-c6`。启动器、安装向导、安装记录和文件名均读取该版本；不要改固定引擎清单。同步插件清单的版本、后台计数器构建标识、README 和安装文档的下载链接。
+2. 完成打包、独立解压校验和试装后，推送源码。以该提交创建正式 Release，例如 `v0.177.4-c6`。先在草稿中上传 `Codex-Studio-Setup-0.177.4-c6-x64.exe` 与 `SHA256SUMS.txt`，核对 GitHub 返回的文件大小和 SHA-256，再发布为最新正式版。
 3. 仅推送代码、标签、草稿或预发布版不会触发安装提示。旧版启动器只接收此仓库更新的正式版，且必须同时满足预期文件名、下载来源、大小和摘要要求。

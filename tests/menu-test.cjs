@@ -1,30 +1,140 @@
 'use strict'
-// 在空白的临时用户目录运行发行包自带的三个脚本，不启动窗口、不连接任何模型。
-const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict')
-const {spawnSync}=require('node:child_process'),{DatabaseSync}=require('node:sqlite')
-if(!process.env.LC_RUN_ROOT)throw Error('未提供试装目录')
-const root=path.resolve(process.env.LC_RUN_ROOT)
-const temp=path.join(__dirname,'.tmp')
-fs.mkdirSync(temp,{recursive:true})
-const home=fs.mkdtempSync(path.join(temp,'menu-'))
-const db=new DatabaseSync(path.join(home,'state_5.sqlite'))
-db.exec('CREATE TABLE threads(id TEXT PRIMARY KEY,rollout_path TEXT,source TEXT,updated_at INTEGER)')
-db.close()
-const env={SystemRoot:process.env.SystemRoot,WINDIR:process.env.SystemRoot,
-  PATH:path.join(process.env.SystemRoot,'System32'),TEMP:home,TMP:home,USERPROFILE:home,
-  CODEX_HOME:home,CODEX_SQLITE_HOME:home,LOCALAPPDATA:home,APPDATA:home}
-function check(name,heading,second,interactive=false){
- const file=path.join(root,name+'.cmd')
- const content=fs.readFileSync(file,'utf8')
- assert.ok(content.includes('%~dp0desktop\\')&&!content.includes('..\\dist\\'),'入口没有指向本次安装')
- const job=spawnSync(path.join(process.env.SystemRoot,'System32/cmd.exe'),['/d','/c',name+'.cmd'],{
-   cwd:root,windowsHide:true,env:interactive?env:{...env,STUDIO_USAGE_NO_PAUSE:'1'},
-   input:'\r\n',encoding:'utf8',timeout:20000})
- assert.equal(job.status,0,'不能运行'+name+'，请检查安装器的脚本和运行环境')
- assert.ok(job.stdout.includes(heading)&&job.stdout.includes(second),'未能读取'+name+'的本机输出')
+// 在原版专用的 0.177.4 标准输入连接上验收应用目录、原生设置和 MCP Apps 资源。
+// 不使用用户的 CODEX_HOME、凭据或第三方 MCP 服务，不启动图形化助手。
+const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path')
+const http=require('node:http'),crypto=require('node:crypto'),vm=require('node:vm')
+const {Bridge}=require('./test-bridge.cjs')
+const root=path.resolve(process.env.LC_RUN_ROOT||path.join(__dirname,'../dist/Codex-0.177.4'))
+const base=path.join(root,'desktop/resources/app'),version=require(path.join(base,'package.json')).version
+const tmp=path.join(__dirname,'.tmp')
+fs.mkdirSync(tmp,{recursive:true})
+const sample=fs.mkdtempSync(path.join(tmp,'mcp-app-')),home=path.join(sample,'home'),cwd=path.join(sample,'workspace')
+const local=path.join(sample,'Local'),lc=path.join(local,'CodexPinned-0.177.4/live-compact')
+for(const p of [home,cwd,local,lc])fs.mkdirSync(p,{recursive:true})
+for(const k of Object.keys(process.env))if(/^(CODEX_|OPENAI_|GH_TOKEN|GITHUB_TOKEN|CHATGPT_)/i.test(k))delete process.env[k]
+process.env.LOCALAPPDATA=local
+const exe=path.join(root,'engine/bin/codex-studio-native.exe')
+const server='codex_studio_ui'
+let calls=0,modelTools=false,bridge,requests=0
+const host=http.createServer(async(req,res)=>{
+ if(!req.url.endsWith('/responses')){res.writeHead(404);res.end();return}
+ calls++
+ const parts=[];for await(const chunk of req)parts.push(chunk)
+ const buffer=Buffer.concat(parts)
+ const data=req.headers['content-encoding']==='zstd'?require('node:zlib').zstdDecompressSync(buffer):buffer
+ const body=data.toString('utf8')
+ modelTools=/studio_settings_update|studio_settings_read|studio_continue|studio_home|studio_rollback|ui:\/\/codex-studio\//.test(body)
+ const response={id:'st_usage',model:'gpt-6.3-astra',status:'in_progress',object:'response',created_at:Math.floor(Date.now()/1000),output:[]}
+ const send=e=>res.write('event: '+e.type+'\ndata: '+JSON.stringify(e)+'\n\n')
+ res.writeHead(200,{'Content-Type':'text/event-stream'})
+ send({type:'response.created',response})
+ const item={id:'local_ok',type:'message',role:'assistant',status:'completed',phase:'final_answer',content:[{type:'output_text',text:'本地通信已完成',annotations:[]}]}
+ send({type:'response.output_item.done',output_index:0,item})
+ send({type:'response.completed',response:{...response,output:[item],status:'completed',usage:{input_tokens:2381,input_tokens_details:{cached_tokens:2000},output_tokens:14,total_tokens:2395}}})
+ res.end()
+})
+const pause=n=>new Promise(ok=>setTimeout(ok,n))
+async function boot(active,disabled=false){
+ if(active)process.env.CODEX_STUDIO_DESKTOP='1'
+ else delete process.env.CODEX_STUDIO_DESKTOP
+ const extra=['-c','features.plugins=true']
+ if(disabled)extra.push('-c','plugins.codex-studio@studio-desktop.enabled=false')
+ bridge=new Bridge(path.join(root,'engine/bin/codex.exe'),home,cwd,extra,{home:lc,exe})
+ bridge.on('request',q=>{requests++;bridge.answer(q.id,null,'本机验收不授权外部操作。')})
+ const invoke=bridge.rpc.bind(bridge)
+ bridge.rpc=(m,p,n)=>{
+    if(m==='initialize')p.capabilities.extensions={'io.modelcontextprotocol/ui':{mimeTypes:['text/html;profile=mcp-app']}}
+    return invoke(m,p,n||40000)
+ }
+ await bridge.start()
 }
-check('查看今日用量','Codex Studio 用量','当前范围没有')
-check('接续任务','没有可续接的本机会话','没有可续接的本机会话',true)
-check('更新和备份','Codex Studio 更新和备份','固定引擎')
-assert.deepEqual(fs.readdirSync(home).filter(s=>s.startsWith('sessions')),[])
-console.log('三个实际命令入口已通过：用量、接续、更新和备份。')
+async function inventory(threadId){
+ const list=await bridge.rpc('mcpServerStatus/list',{detail:'full',limit:100,...(threadId?{threadId}:{})})
+ return list.data.find(x=>x.name===server)
+}
+async function run(){
+ await new Promise(ok=>host.listen(0,'127.0.0.1',ok))
+ const config=['model_provider="local"','model="gpt-6.3-astra"','check_for_update_on_startup=false','approval_policy="on-request"','sandbox_mode="read-only"',
+   '[model_providers.local]','name="本机验收"','base_url="http://127.0.0.1:'+host.address().port+'/v1"','wire_api="responses"','supports_websockets=false','[analytics]','enabled=false'].join('\n')
+ fs.writeFileSync(path.join(home,'config.toml'),config)
+ for(const legacy of ['查看今日用量.cmd','接续任务.cmd','更新和备份.cmd','StudioRollback.exe'])assert.ok(!fs.existsSync(path.join(root,legacy)),'不再发布旧的独立入口')
+ await boot(false)
+ assert.equal(await inventory(),undefined,'不应影响普通应用服务')
+ const stopped=bridge.proc;bridge.stop()
+ for(let i=0;i<65&&stopped.exitCode===null;i++)await pause(60)
+ await boot(true,true)
+ assert.equal(await inventory(),undefined,'应保留用户关闭插件的选项')
+ const disabled=bridge.proc;bridge.stop()
+ for(let i=0;i<65&&disabled.exitCode===null;i++)await pause(60)
+ fs.writeFileSync(path.join(home,'config.toml'),config+'\n[plugins."codex-studio@studio-desktop"]\nenabled=false\n')
+ await boot(true)
+ assert.equal(await inventory(),undefined,'应尊重配置文件里的禁用设置')
+ const inactive=bridge.proc;bridge.stop()
+ for(let i=0;i<65&&inactive.exitCode===null;i++)await pause(60)
+ fs.writeFileSync(path.join(home,'config.toml'),config)
+ await boot(true)
+ const plugins=await bridge.rpc('plugin/list',{marketplaceKinds:['local']})
+ const market=plugins.marketplaces.find(m=>m.name==='studio-desktop')
+ const summary=market?.plugins?.find(p=>p.id==='codex-studio@studio-desktop')
+ assert.ok(summary?.installed&&summary.enabled,'官方插件目录没有列出本机 Studio')
+ const {plugin}=await bridge.rpc('plugin/read',{marketplacePath:market.path,pluginName:'codex-studio'})
+ assert.ok(plugin.mcpServers.includes(server))
+ const entry=await inventory()
+ assert.equal(entry?.pluginId,summary.id,'原生设置未关联到本机插件详情')
+ assert.equal(fs.existsSync(path.join(home,'plugins/cache/studio-desktop')),false,'不应向用户的共享插件缓存安装额外副本')
+ assert.equal(entry?.serverInfo?.title,'Codex Studio','本机标准应用未进入全局目录')
+ const spec=(entry.serverCapabilities?.extensions||entry.serverCapabilities?.experimental)?.['openai/settings']
+ assert.ok(spec?.readTool&&spec?.updateTool)
+ const homeTool=entry.tools.studio_home
+ assert.deepEqual(homeTool._meta['openai/ui'].entrypoints,[{type:'global'}])
+ for(const tool of Object.values(entry.tools))assert.deepEqual(tool._meta.ui.visibility,['app'])
+ assert.ok(Object.keys(entry.tools).length>=12)
+ const {thread}=await bridge.rpc('thread/start',{cwd,historyMode:'paginated'})
+ const threadId=thread.id
+ const scoped=await inventory(threadId)
+ assert.equal(scoped.runtimeStatus,'connected')
+ const call=async(tool,args={})=>{
+   const r=await bridge.rpc('mcpServer/tool/call',{server,threadId,tool,arguments:args})
+   if(r.isError)throw Error(r.content[0]?.text||'应用工具失败')
+   return r.structuredContent
+ }
+ const {contents}=await bridge.rpc('mcpServer/resource/read',{server,threadId,uri:homeTool._meta.ui.resourceUri})
+ const html=contents[0].text
+ assert.equal(contents[0].mimeType,'text/html;profile=mcp-app')
+ assert.ok(html.includes('ui/initialize')&&html.includes('ui/notifications/tool-result')&&html.includes('缓存诊断')&&!html.includes('__STUDIO_'))
+ const js=html.match(/<script>([\s\S]*?)<\/script>/)[1]
+ new vm.Script(js)
+ assert.ok(html.includes('sha256-'+crypto.createHash('sha256').update(js).digest('base64')))
+ const native=await call(spec.readTool)
+ assert.equal(native.layout.length,4)
+ assert.equal(Object.keys(native.values).length,12)
+ for(const group of native.layout){
+  for(const item of group.items){
+    if(item.kind==='tool')assert.equal(entry.tools[item.tool]._meta.ui.resourceUri,homeTool._meta.ui.resourceUri)
+    else assert.ok(Object.hasOwn(native.values,item.property))
+  }
+ }
+ assert.equal((await call('studio_home')).route,'home')
+ assert.equal((await call('studio_usage')).route,'home')
+ assert.equal((await call('studio_cache')).route,'cache')
+ assert.equal((await call('studio_resume')).route,'resume')
+ assert.equal((await call('studio_updates')).route,'updates')
+ assert.equal((await call('studio_query',{view:'status'})).version,version)
+ assert.equal((await call('studio_query',{view:'usage',period:'week'})).总计.请求,0)
+ assert.equal(calls,0,'界面查询不应调用模型')
+ let last
+ bridge.on('event',m=>{if(m.method==='turn/completed')last=m.params.turn})
+ const rsp=await bridge.rpc('turn/start',{threadId,model:'gpt-6.3-astra',input:[{type:'text',text:'仅验证本机能力',text_elements:[]}]})
+ for(let i=0;i<250&&last?.id!==rsp.turn.id;i++)await pause(60)
+ assert.equal(last?.status,'completed')
+ assert.equal(calls,1)
+ assert.equal(requests,0)
+ assert.equal(modelTools,false,'应用专用工具不应进入模型请求')
+ const data=await call('studio_query',{view:'usage',period:'today',detail:'requests'})
+ assert.equal(data.总计.请求,1);assert.equal(data.总计.输入,2381);assert.equal(data.总计.缓存读取,2000)
+ assert.equal(data.records.items[0].版本,'Studio '+version)
+ assert.equal(fs.readFileSync(path.join(home,'config.toml'),'utf8'),config)
+ console.log('原版入口协议通过：真实双目录、4 组 12 项原生设置、应用资源和内置查询；界面调用模型 0 次，另一次本地回环中未暴露应用工具。')
+}
+run().catch(e=>{console.error('应用集成验收失败：',e.message.slice(0,210),e.stack.split('\n').find(l=>l.includes('menu-test.cjs'))?.slice(-85));process.exitCode=1})
+ .finally(()=>{bridge?.stop();host.closeAllConnections();host.close()})

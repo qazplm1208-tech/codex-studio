@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-__STUDIO_HASH__'; img-src data:; base-uri 'none'; form-action 'none'">
+<title>Codex Studio</title>
+<style>/* STUDIO_STYLE */</style>
+</head>
+<body>
+<div class="shell">
+  <header>
+    <nav id="nav" aria-label="Studio 功能"></nav>
+    <div class="actions" id="actions"></div>
+  </header>
+  <main id="main" aria-live="polite" aria-busy="true">
+    <div class="empty"><span class="spin"></span>正在连接本机服务…</div>
+  </main>
+  <footer>Codex Studio <span>__STUDIO_VERSION__</span> <i></i> 本机数据</footer>
+</div>
+<div id="toast" role="status" hidden></div>
+<dialog id="confirm" aria-labelledby="confirm-title">
+  <h2 id="confirm-title"></h2>
+  <p id="confirm-detail"></p>
+  <div class="end"><button id="deny" class="btn" autofocus>取消</button><button id="allow" class="btn primary">确认</button></div>
+</dialog>
+<script>/* STUDIO_SCRIPT */</script>
+</body></html>

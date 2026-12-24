@@ -1,0 +1,52 @@
+diff --git a/codex-rs/app-server/src/message_processor.rs b/codex-rs/app-server/src/message_processor.rs
+--- a/codex-rs/app-server/src/message_processor.rs
++++ b/codex-rs/app-server/src/message_processor.rs
+@@ -125,6 +125,35 @@
+
+ const CONNECTION_RPC_DRAIN_TIMEOUT: Duration = Duration::from_secs(/*secs*/ 30);
+
++// 只处理 Studio 窗口主动选择的内置完全访问预设。不要把应用设置写回共享配置，
++// 不扩大权限范围，不把命令拦截、管理员约束、外部沙箱或独立的工具确认改成放行。
++fn studio_access_preset(request: &mut ClientRequest) {
++    use codex_app_server_protocol::{ApprovalsReviewer, AskForApproval, SandboxMode, SandboxPolicy};
++    use codex_protocol::models::BUILT_IN_PERMISSION_PROFILE_DANGER_FULL_ACCESS;
++    let builtin = |value: &Option<String>| value.as_deref() == Some(BUILT_IN_PERMISSION_PROFILE_DANGER_FULL_ACCESS);
++    let (policy, reviewer) = match request {
++        ClientRequest::ThreadStart { params, .. }
++            if builtin(&params.permissions) || matches!(params.sandbox, Some(SandboxMode::DangerFullAccess)) =>
++            (&mut params.approval_policy, &mut params.approvals_reviewer),
++        ClientRequest::ThreadResume { params, .. }
++            if builtin(&params.permissions) || matches!(params.sandbox, Some(SandboxMode::DangerFullAccess)) =>
++            (&mut params.approval_policy, &mut params.approvals_reviewer),
++        ClientRequest::ThreadFork { params, .. }
++            if builtin(&params.permissions) || matches!(params.sandbox, Some(SandboxMode::DangerFullAccess)) =>
++            (&mut params.approval_policy, &mut params.approvals_reviewer),
++        ClientRequest::ThreadSettingsUpdate { params, .. }
++            if builtin(&params.permissions) || matches!(params.sandbox_policy, Some(SandboxPolicy::DangerFullAccess)) =>
++            (&mut params.approval_policy, &mut params.approvals_reviewer),
++        ClientRequest::TurnStart { params, .. }
++            if builtin(&params.permissions) || matches!(params.sandbox_policy, Some(SandboxPolicy::DangerFullAccess)) =>
++            (&mut params.approval_policy, &mut params.approvals_reviewer),
++        _ => return,
++    };
++    // Never 是上游的非交互预设，并非自动同意所有请求。后续仍由原版规则校验。
++    *policy = Some(AskForApproval::Never);
++    *reviewer = Some(ApprovalsReviewer::User);
++}
++
+ fn deserialize_client_request(request: JSONRPCRequest) -> Result<ClientRequest, JSONRPCErrorError> {
+     reject_obsolete_request_fields(&request)?;
+
+@@ -1063,6 +1092,12 @@
+         {
+             return Err(invalid_request(experimental_required_message(reason)));
+         }
++        let mut codex_request = codex_request;
++        if session.origin == crate::transport::ConnectionOrigin::Stdio
++            && std::env::var_os("CODEX_STUDIO_DESKTOP").as_deref() == Some(std::ffi::OsStr::new("1"))
++        {
++            studio_access_preset(&mut codex_request);
++        }
+         let connection_id = connection_request_id.connection_id;
+         self.initialize_processor.track_initialized_request(
+             connection_id,

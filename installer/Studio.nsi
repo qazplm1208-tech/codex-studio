@@ -46,7 +46,7 @@ VIAddVersionKey "CompanyName" "qazplm1208-tech"
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_INSTFILES
 !define MUI_FINISHPAGE_TITLE "Codex Studio 已安装"
-!define MUI_FINISHPAGE_TEXT "已用官方直链原包完成装配，并验证固定引擎连接。$\r$\n$\r$\n程序位置：$INSTDIR$\r$\n$\r$\n可在安装目录中打开备用窗口、查看今日用量或运行卸载程序。"
+!define MUI_FINISHPAGE_TEXT "已用官方直链原包完成装配，并验证固定引擎连接。$\r$\n$\r$\n程序位置：$INSTDIR$\r$\n$\r$\n打开原版窗口，在应用中选择 Codex Studio 即可查看用量、续接任务和管理更新。"
 !define MUI_FINISHPAGE_RUN "$INSTDIR\desktop\Codex Studio.exe"
 !define MUI_FINISHPAGE_RUN_PARAMETERS "--official"
 !define MUI_FINISHPAGE_RUN_TEXT "立即启动 Codex Studio"

@@ -28,7 +28,7 @@ def load(p):
     return json.loads(p.read_text('utf-8-sig'))
 
 def validate(name):
-    if not re.fullmatch(r'(desktop/|engine/|licenses/|docs/|live-compact\.json|README\.md|THIRD_PARTY\.md|查看今日用量\.cmd|接续任务\.cmd|更新和备份\.cmd).*',name):
+    if not re.fullmatch(r'(desktop/|engine/|licenses/|docs/|live-compact\.json|README\.md|THIRD_PARTY\.md).*',name):
         raise ValueError('非发布路径：'+name)
     if re.search(r'(^|/)(?:\.{1,2}|\.git|\.env|\.codex|auth\.json|credentials\.json|app\.asar\.unpacked|Skydive|ChatGPT\.exe|Skydive\w*\.(exe|dll)|archive\.key|runtime\.sqlite|sessions|debug\.log|usage-v1)(/|$)|\.(asar|log|sqlite.*|pem|pfx|key|jsonl|lnk|dmp|bak|pdb|tmp|zip|7z)$|[\\:]',name,re.I):
         raise ValueError('发现不允许发布的路径：'+name)
@@ -128,7 +128,6 @@ def main():
             ref=((ROOT/name).parent/value).resolve()
             if not ref.exists() or not ref.is_relative_to(ROOT):raise ValueError('文档链接无效：'+name)
             relative=ref.relative_to(ROOT).as_posix()
-            if relative=='scripts/usage.cmd':return '](../查看今日用量.cmd)'
             if relative.startswith('docs/') or relative in ('live-compact.json','README.md','THIRD_PARTY.md'):return match.group(0)
             kind='tree' if ref.is_dir() else 'blob'
             return '](https://github.com/qazplm1208-tech/codex-studio/'+kind+'/v'+VERSION+'/'+relative+')'
@@ -137,9 +136,6 @@ def main():
     for name in ['LICENSE','NOTICE']:
         put('licenses/codex/'+name,ROOT/'third_party/codex'/name)
     put('licenses/nsis/COPYING',args.nsis_license)
-    for script,title in [('usage','查看今日用量'),('resume','接续任务'),('updates','更新和备份')]:
-        cmd=(ROOT/'scripts'/(script+'.cmd')).read_text('utf-8-sig').replace(r'%~dp0..\dist\Codex-0.177.4\desktop',r'%~dp0desktop')
-        put(title+'.cmd',content=cmd.replace('\n','\r\n').encode())
     # 静态顶层目录白名单和固定程序清单防止误发布本机内容。
     allow={'engine/'+name for name in pinned['files'] if name.endswith('.exe')}
     allow.update({'engine/bin/codex-studio-app-server.exe','engine/bin/codex-studio-native.exe',

@@ -11,6 +11,7 @@ $env:CODEX_HOME=(New-Item -ItemType Directory -Path "$profileRoot\home" -Force).
 @('check_for_update_on_startup=false','[analytics]','enabled=false','[features]','plugins=false') | Set-Content -LiteralPath (Join-Path $env:CODEX_HOME 'config.toml') -Encoding ascii
 $env:CODEX_ELECTRON_USER_DATA_PATH=(New-Item -ItemType Directory -Path "$profileRoot\ui" -Force).FullName
 $env:CODEX_STUDIO_LIVE_COMPACT='1'
+$env:CODEX_STUDIO_DESKTOP='1'
 $env:CODEX_STUDIO_LC_HOME=(New-Item -ItemType Directory -Path (Join-Path $profileRoot 'live-compact') -Force).FullName
 $env:CODEX_APP_RUNTIME_CLI_PATH=$env:CODEX_CLI_PATH
 $env:CODEX_APP_SERVER_USE_LOCAL_DAEMON='0'

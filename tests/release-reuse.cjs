@@ -44,8 +44,8 @@ async function run(){
  assert.equal(downloads,1);assert.equal(launched,2);assert.equal(seen[0],seen[1])
  fs.writeFileSync(seen[0],Buffer.alloc(data.length,0))
  assert.ok(await change());assert.equal(downloads,2);assert.notEqual(seen[2],seen[0])
- const status=require(path.join(app,'update-status.cjs')).summary(env,env)
- assert.ok(status.includes('上次成功')&&status.includes(version))
+ const status=require(path.join(app,'studio/operations.cjs')).current({root:env,store:env,version:release.CURRENT})
+ assert.ok(status.lastSuccess&&status.latest===version&&status.newer)
  console.log('更新重试和复用通过：启动不等后台重连，保留上次成功时间，仅复用长度和 SHA-256 都一致的文件。')
 }
 run().catch(e=>{console.error('更新状态验证未通过：',e.message.slice(0,160),e.stack.split('\n').find(s=>s.includes('release-reuse')));process.exitCode=1})

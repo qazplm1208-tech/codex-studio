@@ -1,5 +1,6 @@
 #![recursion_limit = "256"]
 // Studio 官方界面入口。应用服务直接调用 0.177.4 的库，其余子命令交给相邻的固定版 CLI。
+mod studio_app;
 use clap::Parser;
 use codex_app_server::{
     AppServerCodeModeHostArgs, AppServerRuntimeOptions, AppServerTransport, PluginMcpLaunchArgs,
@@ -93,6 +94,9 @@ fn main() -> anyhow::Result<()> {
     let Some(index) = server_index(&argv) else {return stock(&argv)};
     argv.remove(index);
     let mut args = NativeServer::parse_from(argv);
+    if matches!(args.listen, AppServerTransport::Stdio) && !args.remote_control && !args.managed_daemon {
+        studio_app::register(&mut args.config.raw_overrides);
+    }
     for (features, enabled) in [(&args.enable, true), (&args.disable, false)] {
         for key in features {
             if !is_known_feature_key(key) {

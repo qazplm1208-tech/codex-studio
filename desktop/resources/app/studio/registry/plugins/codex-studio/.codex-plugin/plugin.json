@@ -1,0 +1,16 @@
+{
+  "name": "codex-studio",
+  "version": "0.177.4-c5",
+  "description": "在原版窗口中查看用量、排查缓存、续接任务、管理更新与备份。",
+  "mcpServers": "./.mcp.json",
+  "interface": {
+    "displayName": "Codex Studio",
+    "shortDescription": "用量、缓存诊断、接续任务与版本管理",
+    "longDescription": "在插件设置里调整 12 项本机偏好，或直接打开用量、缓存、任务续接及更新页面。操作由界面发起，不向模型发布管理工具。",
+    "developerName": "Codex Studio",
+    "category": "Productivity",
+    "brandColor": "#367BE3",
+    "composerIcon": "./assets/studio.svg",
+    "logo": "./assets/studio.svg"
+  }
+}

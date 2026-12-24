@@ -2,24 +2,30 @@
 
 Windows x64 上的非官方 Codex 桌面适配项目。它把本地引擎固定在 **0.177.4**，在本机装配桌面窗口，并提供工具结果归档、按需回读和逐响应的 Token 用量统计。
 
-**当前版本：`0.177.4-c4`。** [下载 Windows x64 安装包](https://github.com/qazplm1208-tech/codex-studio/releases/download/v0.177.4-c4/Codex-Studio-Setup-0.177.4-c4-x64.exe) · [发布说明与 SHA-256](https://github.com/qazplm1208-tech/codex-studio/releases/tag/v0.177.4-c4)
+**当前版本：`0.177.4-c5`。** [下载 Windows x64 安装包](https://github.com/qazplm1208-tech/codex-studio/releases/download/v0.177.4-c5/Codex-Studio-Setup-0.177.4-c5-x64.exe) · [发布说明与 SHA-256](https://github.com/qazplm1208-tech/codex-studio/releases/tag/v0.177.4-c5)
 
 **无需预装 Microsoft Store 版 Codex。** 首次安装时会从 OpenAI 下载[最新 x64 原包](https://persistent.oaistatic.com/codex-app-prod/ChatGPT-x64.msix)（约 820 MiB），核验签名和文件内容后提取官方窗口、Skydive 等组件，不向系统注册 MSIX。安装器本身未签名，请先核对发布页摘要。默认复用已有 Codex 聊天和配置，详见[安装及卸载说明](docs/install.md)。
 
 [构建与验证](docs/build.md) · [使用与统计](docs/usage.md) · [第三方组件及许可](THIRD_PARTY.md)
 
-### c4 的四个入口
+### 在原版窗口里使用
 
-开始菜单的 **Codex Studio** 文件夹新增或增强以下工具。默认仍是官方窗口，不添加常驻面板。
+在原版窗口打开 **插件 → 管理 → Codex Studio**。Windows 开始菜单不再单独列出四个管理工具。无需输入命令、发消息或另外打开工具窗口。
 
-| 入口 | 用途 |
+| 原版插件详情页 | 可执行的操作 |
 | --- | --- |
-| 查看今日用量 | 查询任意日期区间、Zstandard 历史、缓存首差、普通和加速档位、根任务与子代理、额度快照 |
-| 接续任务 | 优先打开完整原会话；可预览并确认将本机摘录放进新会话，不自动发起模型推理 |
-| 更新和备份 | 查看更新状态、重试检查，验证或独立导出加密的增量备份 |
-| 回退上一版 Studio | 关闭窗口后核验保留的旧安装，确认后回退程序。不会把聊天库覆盖为旧快照 |
+| 用量统计 → 查看用量 | 对照历史与后台计数，按日期、会话、强度、子代理、档位与版本查询 |
+| 缓存与工具结果 → 查看缓存诊断 | 展开异常请求，核对首个变化点、共同前缀、实际读取与估算 |
+| 任务续接 → 接续任务 | 打开完整原会话，或预览并确认将本机笔记放到新会话 |
+| 更新和备份 → 更新和备份 | 检查发布版、下载并核验、验证和导出备份、退出后回退程序 |
 
-详见[用量与任务续接](docs/usage.md)和[备份与回退](docs/install.md)。
+12 项设置由原版桌面通过 [OpenAI 插件扩展](https://developers.openai.com/plugins/build/extensions) 显示。详细报告和操作页使用宿主提供的 MCP Apps 视图，跟随宿主明暗主题。不注入脚本，不更改官方可执行文件或两个界面归档，不增加常驻上下文面板。
+
+Studio 内置一个只在原版 Studio 窗口注册的本地插件。目录和服务随程序安装；不要求向共享的 `config.toml` 填写 MCP 配置。工具只对应用可见，不加入模型的工具清单。入口显示依赖桌面客户端支持、登录状态和插件策略。已关闭本地插件的环境不会被强行启用。
+
+**完全访问权限** 仅在主动选择该预设时生效。普通操作不再请求审批或调用自动审核模型；引擎明确拒绝的操作、管理员约束及单独的维护确认依然有效。不会自动扩大其他模式的权限。
+
+详见[界面操作与统计说明](docs/usage.md)和[安装与版本管理](docs/install.md)。
 
 ### 更新从哪里来
 

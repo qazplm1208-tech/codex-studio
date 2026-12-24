@@ -1,0 +1,85 @@
+'use strict'
+// 以临时设置和假下载器验证应用动作，绝不启动用户程序、真实安装器或网络请求。
+const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto')
+const base=process.env.LC_RUN_ROOT||path.resolve(__dirname,'..'),app=path.join(base,'desktop/resources/app')
+const sdk=require(path.join(app,'studio/server.cjs')),jobs=require(path.join(app,'studio/jobs.cjs'))
+const release=require(path.join(app,'studio-release.cjs'))
+const folder=path.join(__dirname,'.tmp')
+fs.mkdirSync(folder,{recursive:true})
+const tmp=fs.mkdtempSync(path.join(folder,'ui-actions-')),root=path.join(tmp,'Codex Studio')
+const local=path.join(tmp,'local'),store=path.join(local,'CodexPinned-0.177.4'),home=path.join(tmp,'empty')
+const backup=path.join(root,'desktop/resources/app/StudioRollback.exe')
+for(const d of [root,home,store,path.dirname(backup)])fs.mkdirSync(d,{recursive:true})
+for(const f of [backup,path.join(root,'desktop/Codex Studio.exe')])fs.writeFileSync(f,'不会执行')
+const cfg=path.join(root,'live-compact.json')
+fs.writeFileSync(cfg,JSON.stringify({mode:'hybrid',usageRetentionDays:18,keepRounds:9,unknown:{keep:true}}))
+const version=sdk.version,next=version.replace(/-c(\d+)$/,(_,v)=>'-c'+(+v+1)),previous='0.177.4-c3'
+const meta={product:'CodexStudio.Windows.x64.01774',root,version,portable:true,rollbackVersion:previous}
+fs.writeFileSync(path.join(root,'.codex-studio-install.json'),JSON.stringify(meta))
+const start=[],launched=[]
+const ctx={root,store,home,sqlite:home,local,version,run:async(...args)=>{start.push(args)},launch:async(...args)=>{launched.push(args)}}
+const perform=(name,args={})=>sdk.call(ctx,name,args)
+const query=(view,extra={})=>perform('studio_query',{view,...extra})
+const body=Buffer.from('只用于更新测试的文字')
+const filename='Codex-Studio-Setup-'+next+'-x64.exe',url=release.HOME+'/download/v'+next+'/'+filename
+const record={tag_name:'v'+next,draft:false,prerelease:false,html_url:release.HOME+'/tag/v'+next,assets:[
+ {name:filename,state:'uploaded',size:body.length,digest:'sha256:'+crypto.createHash('sha256').update(body).digest('hex'),browser_download_url:url}]}
+async function fake(addr){
+ if(addr===release.API)return new Response(JSON.stringify(record))
+ assert.equal(addr,url)
+ return new Response(body)
+}
+async function run(){
+ const receive=sdk.create(ctx)
+ const get=async(method,params={})=>(await receive({method,id:1,params})).result
+ const a=await get('initialize',{protocolVersion:'2025-11-25'})
+ const d=await get('server/discover')
+ assert.equal(d.cacheScope,'private')
+ assert.deepEqual(a.capabilities.experimental['openai/settings'],d.capabilities.extensions['openai/settings'])
+ assert.equal((await get('tools/list')).tools.length,sdk.tools.length)
+ assert.equal((await get('resources/list')).resources[0].uri,sdk.uri)
+ assert.equal((await receive({method:'resources/read',params:{uri:'file:///dummy'},id:3})).error.code,-32002)
+ assert.equal((await receive({method:'not/implemented',id:2})).error.code,-32601)
+ const before=await perform('studio_settings_read')
+ assert.equal(before.values.incrementalDiff,true)
+ assert.equal(before.values.usageRetentionDays,18)
+ const result=await perform('studio_settings_update',{set:{autoBackup:false,backupRetention:5,resumeIdleMinutes:55}})
+ assert.equal(result.values.autoBackup,false)
+ assert.equal(result.values.backupRetention,5)
+ assert.equal(result.values.resumeIdleMinutes,55)
+ for(const set of [{},{usageStats:'false'},{backupRetention:13},{command:'test'},{resumeMinTokens:99},JSON.parse('{"__proto__":true}')]){
+   await assert.rejects(perform('studio_settings_update',{set}))
+ }
+ const after=JSON.parse(fs.readFileSync(cfg,'utf8'))
+ assert.deepEqual(after.unknown,{keep:true});assert.equal(after.keepRounds,9)
+ assert.ok((await query('tasks')).size===0)
+ await assert.rejects(query('usage',{period:'custom',from:'2026-11-01',to:'2026-01-01'}))
+ await assert.rejects(query('usage',{thread:'../../文件'}))
+ await assert.rejects(query('status',{file:'../../'}))
+ await assert.rejects(perform('studio_export',{backup:'../',accept:true}))
+ await assert.rejects(perform('studio_rollback',{version:previous,accept:false}))
+ assert.equal(start.length,0)
+ const wait=await perform('studio_rollback',{version:previous,accept:true})
+ assert.equal((await query('status')).job.phase,'waiting')
+ assert.equal(start.length,1);assert.equal(start[0][0],backup);assert.equal(start[0][1][0],'--after-exit')
+ await assert.rejects(perform('studio_check'))
+ await assert.rejects(perform('studio_cancel',{id:'错误编号'}))
+ await perform('studio_cancel',{id:wait.id})
+ assert.equal(fs.existsSync(path.join(root,'.studio-rollback-wait')),false)
+ assert.equal((await query('status')).job.phase,'cancelled')
+ const check=await perform('studio_check')
+ await jobs.worker(ctx,check.id,fake)
+ assert.equal((await query('status')).latest,next);assert.equal(launched.length,0)
+ await assert.rejects(perform('studio_upgrade',{version:previous,accept:true}))
+ await assert.rejects(perform('studio_upgrade',{version:next,accept:false}))
+ const pkg=await perform('studio_upgrade',{version:next,accept:true})
+ await jobs.worker(ctx,pkg.id,fake)
+ assert.equal(launched.length,1);assert.deepEqual(fs.readFileSync(launched[0][0]),body)
+ assert.equal((await query('status')).job.phase,'wizard')
+ const again=await perform('studio_upgrade',{version:next,accept:true})
+ await perform('studio_cancel',{id:again.id})
+ await jobs.worker(ctx,again.id,fake)
+ assert.equal(launched.length,1)
+ console.log('应用动作通过：新旧发现协议、设置字段校验、保留原偏好、备份边界、回退确认与取消、更新摘要和取消。')
+}
+run().catch(e=>{console.error('本机原生操作验证失败：',e.message.slice(0,129),e.stack.split('\n').find(l=>l.includes('studio-test'))?.slice(-90));process.exitCode=1})

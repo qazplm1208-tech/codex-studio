@@ -88,10 +88,7 @@ function run(){
  for(const client of binaries.slice(2))copy(path.join(compiled,client+'.exe'),path.join(dest,client+'.exe'))
  for(const name of ['Dictation','Recorder','VaultKey','OfficialDesktop'])copy(path.join(helpers,name+'.exe'),path.join(dest,name==='VaultKey'?'compact':'',name+'.exe'))
  copy(path.join(root,'live-compact.json'),path.join(out,'live-compact.json'))
- for(const [script,name] of [['usage','查看今日用量'],['resume','接续任务'],['updates','更新和备份']]){
-    const cmd=fs.readFileSync(path.join(root,'scripts',script+'.cmd'),'utf8').replaceAll('%~dp0..\\dist\\Codex-0.177.4\\desktop','%~dp0desktop')
-    fs.writeFileSync(path.join(out,name+'.cmd'),cmd,{flag:'wx'})
- }
+ require(path.join(dest,'studio/registry.cjs')).install(out)
  update.verifyEngine(out)
  update.verifyApp(app)
  console.log('已在新目录装配并核验引擎、应用资源和服务摘要。')

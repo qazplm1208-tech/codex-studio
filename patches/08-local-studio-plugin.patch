@@ -1,0 +1,48 @@
+diff --git a/codex-rs/core-plugins/src/store.rs b/codex-rs/core-plugins/src/store.rs
+--- a/codex-rs/core-plugins/src/store.rs
++++ b/codex-rs/core-plugins/src/store.rs
+@@ -147,13 +147,44 @@
+         }
+     }
+
++    // 仅解析随本机 Studio 程序安装的具名插件。使用上游的清单、工具、授权和启用策略。
++    // 这是只读来源；普通插件的安装、卸载和版本缓存仍在原有位置。
++    fn studio_bundle(plugin_id: &PluginId) -> Option<AbsolutePathBuf> {
++        if plugin_id.plugin_name != "codex-studio" || plugin_id.marketplace_name != "studio-desktop"
++            || std::env::var_os("CODEX_STUDIO_DESKTOP").as_deref() != Some(std::ffi::OsStr::new("1"))
++        {
++            return None;
++        }
++        let exe = std::env::current_exe().ok()?;
++        let bin = exe.parent()?;
++        let engine = bin.parent()?;
++        if exe.file_name()? != "codex-studio-native.exe" || bin.file_name()? != "bin"
++            || engine.file_name()? != "engine"
++        {
++            return None;
++        }
++        let path = engine.parent()?.join("desktop/resources/app/studio/registry/plugins/codex-studio");
++        if !path.join(".codex-plugin/plugin.json").is_file() || !path.join(".mcp.json").is_file() {
++            return None;
++        }
++        AbsolutePathBuf::from_absolute_path_checked(path).ok()
++    }
++
+     pub fn active_plugin_version(&self, plugin_id: &PluginId) -> Option<String> {
++        if let Some(root) = Self::studio_bundle(plugin_id) {
++            let content = fs::read(root.join(".codex-plugin/plugin.json")).ok()?;
++            let manifest: JsonValue = serde_json::from_slice(&content).ok()?;
++            return Some(manifest.get("version")?.as_str()?.to_owned());
++        }
+         codex_core_plugin_common::installed::active_plugin_version(
+             &self.plugin_base_root(plugin_id),
+         )
+     }
+
+     pub fn active_plugin_root(&self, plugin_id: &PluginId) -> Option<AbsolutePathBuf> {
++        if let Some(root) = Self::studio_bundle(plugin_id) {
++            return Some(root);
++        }
+         self.active_plugin_version(plugin_id)
+             .map(|plugin_version| self.plugin_root(plugin_id, &plugin_version))
+     }

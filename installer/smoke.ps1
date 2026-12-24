@@ -102,8 +102,8 @@ if($Integration){
         if($LASTEXITCODE -ne 0){throw '安装后模拟请求测试失败'}
         & node.exe --no-warnings (Join-Path $root 'tests\usage-coverage.cjs')
         if($LASTEXITCODE -ne 0){throw '发行包的双来源用量检查失败'}
-        & node.exe --no-warnings (Join-Path $root 'tests\menu-test.cjs')
-        if($LASTEXITCODE -ne 0){throw '开始菜单工具没有指向本次安装'}
+        & node.exe --no-warnings (Join-Path $root 'tests\studio-test.cjs')
+        if($LASTEXITCODE -ne 0){throw '应用中的维护与设置校验未通过'}
         # 临时便携安装使用自有设置。逐项关闭开关后，必须恢复原始设置再检查升级。
         Assert-PortableInstall
         $priorOptions=[IO.File]::ReadAllBytes($settings)
@@ -136,7 +136,10 @@ if($Upgrade){
     $backup=Join-Path $test '.studio-user-backups'
     if(@(Get-ChildItem -LiteralPath $backup -File -Filter '*.snapshot').Count -ne 1){throw '升级前未生成一致性快照'}
     foreach($name in 'StudioRollback.exe','查看今日用量.cmd','接续任务.cmd','更新和备份.cmd'){
-       if(!(Test-Path -LiteralPath (Join-Path $destination $name) -PathType Leaf)){throw "缺少 $name"}
+       if(Test-Path -LiteralPath (Join-Path $destination $name)){throw "仍然有独立入口 $name"}
+    }
+    foreach($name in 'desktop\resources\app\StudioRollback.exe','desktop\resources\app\studio\server.cjs','desktop\resources\app\studio\registry\plugins\codex-studio\.mcp.json'){
+       if(!(Test-Path -LiteralPath (Join-Path $destination $name) -PathType Leaf)){throw "缺少程序组件 $name"}
     }
     Write-Output '升级前增量备份和本机入口核验通过。'
     Write-Output '重复安装保留配置通过。'

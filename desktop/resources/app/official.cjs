@@ -34,6 +34,8 @@ async function prepare(root,store,home,which,thread=null){
      archive=target.home
    }
    const env=environment(cli,home)
+   delete env.CODEX_STUDIO_DESKTOP
+   if(!stock)env.CODEX_STUDIO_DESKTOP='1'
    delete env.CODEX_STUDIO_LIVE_COMPACT
    delete env.CODEX_STUDIO_LC_HOME
    if(archive){

@@ -14,6 +14,7 @@ using System.Windows.Forms;
 // 安装向导与回退工具使用同一组目录、清单及在用检查。用户配置和在线历史不参加目录交换。
 internal static partial class SetupHost {
     const string RollbackExe="StudioRollback.exe";
+    const string RollbackPath=@"desktop\resources\app\StudioRollback.exe";
     static string displayVersion=BuildInfo.Version;
     static readonly Dictionary<string,string> Utilities=new Dictionary<string,string>{
         {"查看今日用量","查看今日用量.cmd"},{"接续任务","接续任务.cmd"},
@@ -169,11 +170,34 @@ internal static partial class SetupHost {
         // 只移除本机安装清单拥有的文件。额外文件继续留在原来的临时目录。
         try{Forget(retired,active);}catch{}
     }
+    // 只响应原版应用中手动确认的短期回退请求，不注册计划任务或启动项。
+    static bool WaitForStudioExit(string id){
+        Require(Regex.IsMatch(id??"", @"^[0-9a-f]{32}$"),12,"等待编号无效。");
+        string marker=Under(target,".studio-rollback-wait");
+        DateTime end=DateTime.UtcNow.AddMinutes(15);
+        while(DateTime.UtcNow<end){
+            if(!File.Exists(marker)||Link(marker)||new FileInfo(marker).Length!=32||File.ReadAllText(marker,Utf8)!=id)return false;
+            try{CheckRunning();}
+            catch(Problem ex){if(ex.Code!=13)throw;Thread.Sleep(850);continue;}
+            if(!File.Exists(marker)||Link(marker)||File.ReadAllText(marker,Utf8)!=id)return false;
+            File.Delete(marker);
+            return true;
+        }
+        if(File.Exists(marker)&&!Link(marker)&&new FileInfo(marker).Length==32&&File.ReadAllText(marker,Utf8)==id)File.Delete(marker);
+        return false;
+    }
     static int Rollback(string[] args){
         const string caption="回退上一版 Codex Studio";
         try{
-            if(args.Length==0){
-                var root=Path.GetDirectoryName(Self());
+            if(args.Length==0||(args.Length==2&&args[0]=="--after-exit")){
+                var root=Path.GetFullPath(Path.Combine(Path.GetDirectoryName(Self()),@"..\..\.."));
+                target=root;
+                portable=!Cmp.Equals(target,DefaultTarget);
+                ValidateTarget();
+                Require(Cmp.Equals(Under(target,RollbackPath),Self()),12,"不是本机已安装的维护组件。");
+                var active=ReadMarker(true);
+                Require(active.version==BuildInfo.Version&&ValidVersion(active.rollbackVersion),26,"没有上一个安装版本。");
+                if(args.Length==2&&!WaitForStudioExit(args[1]))return 0;
                 var dir=Path.Combine(Path.GetTempPath(),"StudioRestore-"+Guid.NewGuid().ToString("N"));
                 PrivateDirectory(dir);
                 var tool=Path.Combine(dir,RollbackExe);
@@ -194,7 +218,7 @@ internal static partial class SetupHost {
                 Require(locked,21,"正在执行其他安装或回退操作。");
                 try{
                     var active=ReadMarker(true);
-                    Require(active.version==BuildInfo.Version&&Cmp.Equals(Digest(Under(target,RollbackExe)),Digest(Self())),26,"该回退工具与现有安装不一致。");
+                    Require(active.version==BuildInfo.Version&&Cmp.Equals(Digest(Under(target,RollbackPath)),Digest(Self())),26,"该回退工具与现有安装不一致。");
                     CheckRunning();
                     Require(ValidVersion(active.rollbackVersion),26,"尚未覆盖升级过，当前没有保留的上一版。");
                     CheckReplacement(active,active.rollbackVersion);

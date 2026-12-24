@@ -219,7 +219,7 @@ async function go(){
  const diag=rep.缓存异常.find(x=>x.类型==='前台压缩')
  assert.ok(diag&&diag.连续一致项数===diag.之前项数&&diag.预估复用===7500,'采样与压缩请求前缀诊断不符')
  assert.equal(rep.压缩后首条.请求,1)
- assert.ok(rep.按版本.some(v=>v.版本.includes('0.177.4-c4')))
+ assert.ok(rep.按版本.some(v=>v.版本.includes(require(path.join(base,'../package.json')).version)))
  console.log('实际诊断通过',variant,diag.连续一致项数,diag.之前项数,'工具类别',rep.工具输入估算.length)
  assert.ok(rep.按模型与强度.some(x=>x.窗口及构建_指令_模型_强度_服务档位.includes('ultra')))
  const loc=path.join(dirname,'live-compact/usage-v1')

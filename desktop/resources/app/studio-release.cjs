@@ -271,4 +271,4 @@ async function run(opts){
    return false
  }finally{ui?.finish()}
 }
-module.exports={STATUS,lastStatus,lookupDetailed,refresh,retryLater,CURRENT,API,HOME,components,newer,candidate,enabled,lookup,trusted,verified,download,portable,run}
+module.exports={STATUS,lastStatus,lookupDetailed,refresh,retryLater,CURRENT,API,HOME,components,newer,candidate,enabled,lookup,trusted,verified,download,portable,launch,run}
