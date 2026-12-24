@@ -17,6 +17,7 @@ function main(){
  for(const f of files)check(process.execPath,['--check',f])
  const minimal={...process.env,LC_RUN_ROOT:root}
  check(process.execPath,['--no-warnings','tests/usage-test.cjs'],minimal)
+ check(process.execPath,['--no-warnings','tests/release-test.cjs'],{...minimal,STUDIO_TEST_PACKAGE:full?path.resolve(process.env.LC_RUN_ROOT||path.join(root,'dist/Codex-0.177.4')):root})
  console.log('基础检查通过，已验证 '+files.length+' 份脚本语法和统计逻辑。')
  if(!full)return
  const config=path.resolve(process.env.LC_RUN_ROOT||path.join(root,'dist/Codex-0.177.4'))

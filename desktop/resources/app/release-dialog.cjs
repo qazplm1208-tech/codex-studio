@@ -1,0 +1,48 @@
+'use strict'
+const {dialog,BrowserWindow,shell}=require('electron')
+const path=require('node:path')
+const release=require('./studio-release.cjs')
+
+async function progress(info){
+ const cancel=new AbortController()
+ let completed=false
+ const box=new BrowserWindow({width:440,height:200,useContentSize:true,show:false,resizable:false,
+  autoHideMenuBar:true,minimizable:true,maximizable:false,title:'Codex Studio 更新',
+  webPreferences:{preload:path.join(__dirname,'release-preload.cjs'),nodeIntegration:false,contextIsolation:true,sandbox:true,webSecurity:true}})
+ box.setMenu(null)
+ box.webContents.setWindowOpenHandler(()=>({action:'deny'}))
+ box.webContents.on('will-navigate',e=>e.preventDefault())
+ box.on('close',()=>{if(!completed)cancel.abort()})
+ box.webContents.on('render-process-gone',()=>cancel.abort())
+ try{await box.loadFile(path.join(__dirname,'release.html'))}
+ catch(error){if(!box.isDestroyed())box.destroy();throw error}
+ function update(bytes,total){
+   if(!box.isDestroyed()&&!cancel.signal.aborted){
+      box.setProgressBar(bytes/total)
+      box.webContents.send('studio-release-progress',info.version,bytes,total)
+   }
+ }
+ update(0,info.size);box.show()
+ return {signal:cancel.signal,update,finish:()=>{
+    completed=true
+    if(!box.isDestroyed())box.destroy()
+ }}
+}
+async function startup(root,store){
+ return release.run({
+   root,store,fetcher:(url,init)=>globalThis.fetch(url,init),
+   ask:async info=>{
+     const answer=await dialog.showMessageBox({type:'info',title:'Codex Studio 更新',
+       message:'发现新版 Codex Studio '+info.version,
+       detail:'当前版本 '+release.CURRENT+'。安装包约 '+Math.ceil(info.size/1048576)+' MiB，来自 GitHub 的 qazplm1208-tech/codex-studio。\n\n确认后将下载并核对 SHA-256，再打开安装向导。请先保存任务并退出旧的 Studio 副本。商店版界面仍从本机提取。',
+       buttons:['下载并安装','稍后','查看发布说明'],defaultId:1,cancelId:1,noLink:true})
+     return ['install','later','page'][answer.response]||'later'
+   },
+   progress,openPage:page=>shell.openExternal(page),
+   failed:async info=>(await dialog.showMessageBox({type:'warning',title:'未能完成更新',
+     message:'无法下载、验证或启动 '+info.version+' 的安装程序。',
+     detail:'未替换现有程序。可以继续使用当前版本，或前往 GitHub Release 查看安装说明。',
+     buttons:['继续使用当前版本','查看发布页'],defaultId:0,cancelId:0,noLink:true})).response===1
+ })
+}
+module.exports={startup}

@@ -393,17 +393,27 @@ function create(){
  w.loadFile(path.join(__dirname,'index.html'))
 }
 function foreground(){if(!win||win.isDestroyed())return;if(win.isMinimized())win.restore();win.show();win.focus()}
+// 只在 Studio 完整启动时提示。不会在运行中的会话里自动替换文件。
+let startPending=true
 if(!app.requestSingleInstanceLock())app.quit()
 else{
- app.on('second-instance',(_,args)=>{const m=mode(args);if(m)launchNative(m).catch(e=>dialog.showErrorBox('启动失败',clean(e.message)));else foreground()})
+ app.on('second-instance',(_,args)=>{if(startPending)return;const m=mode(args);if(m)launchNative(m).catch(e=>dialog.showErrorBox('启动失败',clean(e.message)));else foreground()})
  app.whenReady().then(async()=>{
   Menu.setApplicationMenu(null)
   session.defaultSession.setPermissionRequestHandler((_w,_p,cb)=>cb(false))
   session.defaultSession.setPermissionCheckHandler(()=>false)
   session.defaultSession.on('will-download',e=>e.preventDefault())
   const m=mode(process.argv)
+  const regular=m==='official'||!m
+  if(regular){
+    const sync=update('auto')
+    const setup=await require('./release-dialog.cjs').startup(root,store).catch(()=>false)
+    await sync
+    if(setup){app.quit();return}
+  }
+  startPending=false
   if(m){
-    try{await update('auto');await launchNative(m)}catch(e){dialog.showErrorBox('启动失败',clean(e.message))}
+    try{if(!regular)await update('auto');await launchNative(m)}catch(e){dialog.showErrorBox('启动失败',clean(e.message))}
     app.quit();return
   }
   compact=startCompact()
@@ -420,9 +430,8 @@ else{
   engineCheck=worker('engine')
   engineCheck.catch(()=>{})
   create()
-  update('auto')
   compact.backgroundCheck()
  }).catch(e=>{dialog.showErrorBox('无法启动',clean(e.message));app.quit()})
- app.on('window-all-closed',()=>app.quit())
+ app.on('window-all-closed',()=>{if(!startPending)app.quit()})
  app.on('before-quit',()=>{closing=true;dictation.close();bridge?.stop();compact?.close()})
 }

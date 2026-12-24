@@ -18,5 +18,6 @@
   "protectPrefix": true,
   "minCutBenefit": 2000,
   "lazyInputs": true,
-  "diagnosticPreview": true
+  "diagnosticPreview": true,
+  "checkStudioUpdates": true
 }

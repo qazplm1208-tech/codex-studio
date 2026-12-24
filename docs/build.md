@@ -79,4 +79,4 @@ New-Item -ItemType Directory -Force -Path $env:CODEX_HOME | Out-Null
 .\installer\build.ps1 -Engine 'D:\sdk\codex-0.177.4' -Electron 'D:\sdk\electron-45.4.1' -MakeNSIS 'C:\Program Files (x86)\NSIS\makensis.exe'
 ```
 
-输出位于 `dist/release/`。只发布安装器和 `SHA256SUMS.txt`。脚本会验证固定文件、编译安装辅助程序、生成安装包，并通过 7-Zip 独立解压校验每个载荷文件。不要公开中间目录。用[独立目录模式](install.md)试装时，可将 `LC_RUN_ROOT` 设置为试装目录后执行集成测试。
+输出位于 `dist/release/`。只发布安装器和 `SHA256SUMS.txt`。脚本会验证固定文件、编译安装辅助程序、生成安装包，并通过 7-Zip 独立解压校验每个载荷文件。不要公开中间目录。发布新构建时，请同步更新 installer/payload.py、installer/Studio.nsi、desktop/resources/app/studio-release.cjs 和相关测试中的版本号。新标签使用 v0.177.4-c2 这样的格式，安装器文件名使用 Codex-Studio-Setup-0.177.4-c2-x64.exe 这样的格式。发布页须为正式版且 GitHub 已生成 SHA-256。用[独立目录模式](install.md)试装时，可将 `LC_RUN_ROOT` 设置为试装目录后执行集成测试。
