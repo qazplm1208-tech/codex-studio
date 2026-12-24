@@ -2,16 +2,16 @@
 
 Windows x64 上的非官方 Codex 桌面适配项目。它把本地引擎固定在 **0.177.4**，在本机装配桌面窗口，并提供工具结果归档、按需回读和逐响应的 Token 用量统计。
 
-**当前版本：`0.177.4-c1`。** [下载 Windows x64 安装包](https://github.com/qazplm1208-tech/codex-studio/releases/download/v0.177.4-c1/Codex-Studio-Setup-0.177.4-c1-x64.exe) · [发布说明与 SHA-256](https://github.com/qazplm1208-tech/codex-studio/releases/tag/v0.177.4-c1)
+**当前版本：`0.177.4-c2`。** [下载 Windows x64 安装包](https://github.com/qazplm1208-tech/codex-studio/releases/download/v0.177.4-c2/Codex-Studio-Setup-0.177.4-c2-x64.exe) · [发布说明与 SHA-256](https://github.com/qazplm1208-tech/codex-studio/releases/tag/v0.177.4-c2)
 
-**安装前请先安装 Microsoft Store 版 OpenAI Codex。** 安装器核验本机原版签名，再将桌面窗口、Skydive 和配套资源复制到独立的 Studio 目录。不会替换原版程序，不分发商店桌面资源或账号数据。本版安装器未签名，请先核对发布页摘要。默认复用当前用户的 Codex 配置与聊天，首次使用前请阅读[安装及卸载说明](docs/install.md)。
+**无需预装 Microsoft Store 版 Codex。** 首次安装时会从 OpenAI 下载[最新 x64 原包](https://persistent.oaistatic.com/codex-app-prod/ChatGPT-x64.msix)（约 820 MiB），核验签名和文件内容后提取官方窗口、Skydive 等组件，不向系统注册 MSIX。安装器本身未签名，请先核对发布页摘要。默认复用已有 Codex 聊天和配置，详见[安装及卸载说明](docs/install.md)。
 
 [构建与验证](docs/build.md) · [使用与统计](docs/usage.md) · [第三方组件及许可](THIRD_PARTY.md)
 
 ### 更新从哪里来
 
 - **Studio 自有代码和补丁**：启动原版或备用窗口时会查询本仓库的 [GitHub 最新正式版](https://github.com/qazplm1208-tech/codex-studio/releases/latest)，发现新版本时提示。选择“下载并安装”后才下载、校验并打开向导。可以选“稍后”继续启动。源码改动见 [main 提交记录](https://github.com/qazplm1208-tech/codex-studio/commits/main/)。
-- **OpenAI 原版界面和 Skydive**：继续从本机已安装的商店版读取。只有通过签名与连接检查的界面更新才会启用，GitHub 不分发这些文件。
+- **OpenAI 原版界面和 Skydive**：使用 [OpenAI 官方 Windows 部署文档](https://learn.chatgpt.com/docs/enterprise/windows-deployment)提供的直链。启动后在后台检查，只有原包变化时才下载；下次启动验证候选界面和固定引擎能连接后再切换。不读取本机商店安装目录，GitHub 不分发官方桌面文件。
 - **Live Compact 算法**：沿用单独的策略更新流程。[配置说明](docs/usage.md)列出检查方式和关闭选项。
 
 ## 功能
@@ -24,7 +24,7 @@ Windows x64 上的非官方 Codex 桌面适配项目。它把本地引擎固定�
 | 重复结果 | 命令仍然执行。对符合条件的读取，只缩短与近期结果逐字相同的长段，保留变化和原文引用 |
 | 用量统计 | 区分普通响应、前台和后台压缩、主会话与子代理。单独展示缓存读取、写入和未命中输入 |
 | 听写 | 自制窗口包含流式与整段转写模块；原版窗口沿用其自带能力 |
-| 更新 | Studio 新版通过 GitHub 提示安装，原版界面从本机商店版同步，引擎固定，压缩策略单独更新 |
+| 更新 | Studio 新版通过 GitHub 提示安装，官方界面从 OpenAI 直链同步，固定引擎不随界面升级，压缩策略单独更新 |
 
 ## 从源码验证
 

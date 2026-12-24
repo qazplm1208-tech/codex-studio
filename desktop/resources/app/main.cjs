@@ -68,10 +68,6 @@ async function launchNative(which){
  if(checking)await checking
  if(Date.now()-nativeStarted<1400)return
  nativeStarted=Date.now()
- if(which==='installed-skydive'){
-   cp.spawn(path.join(process.env.SystemRoot,'explorer.exe'),['shell:AppsFolder\\OpenAI.Codex_2p2nqsd0c76g0!Skydive'],{detached:true,stdio:'ignore',windowsHide:true}).unref()
-   return
- }
  await worker('verify')
  const plan=await prepareOfficial(root,store,home,which)
  try{
@@ -255,7 +251,7 @@ async function dispatch(op,d={}){
      return update(d)
    case 'info':return {home,update:updateInfo||updater.info(root),version:app.getVersion(),theme:nativeTheme.themeSource}
    case 'native':
-     if(!['skydive','official','installed-skydive'].includes(d))throw Error('未知界面')
+     if(!['skydive','official'].includes(d))throw Error('未知界面')
      return launchNative(d)
    case 'theme':
      if(['system','light','dark'].includes(d))nativeTheme.themeSource=d
@@ -410,6 +406,7 @@ else{
     const setup=await require('./release-dialog.cjs').startup(root,store).catch(()=>false)
     await sync
     if(setup){app.quit();return}
+    updater.prefetch(root)
   }
   startPending=false
   if(m){

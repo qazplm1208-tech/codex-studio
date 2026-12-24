@@ -1,5 +1,5 @@
 'use strict'
-// 在本机新目录装配程序。不修改商店安装、用户配置或现有程序，绝不把商店资源写入源码目录。
+// 在本机新目录装配程序。从公开直链提取通过验证的原包，不修改用户配置、系统应用或现有程序。
 const fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto')
 const root=path.resolve(__dirname,'..')
 const source=path.join(root,'desktop/resources/app')
@@ -47,14 +47,13 @@ function run(){
  if(process.platform!=='win32'||process.arch!=='x64')throw Error('本地装配需要 Windows x64')
  const engine=directory(opts.engine),electron=directory(opts.electron)
  const out=path.resolve(opts.out||path.join(root,'dist/Codex-0.177.4'))
- const gui=update.storeSource()
  const desktop=path.join(out,'desktop'),app=path.join(out,'app'),dest=path.join(desktop,'resources/app')
  const compiled=directory(opts.binaries||path.join(root,'build/target/release'))
  const helpers=directory(path.join(root,'build/helpers'))
  const ef=path.join(electron,'electron.exe')
  if(!fs.statSync(ef,{throwIfNoEntry:false})?.isFile())throw Error('请提供已解压的官方 Electron 运行时目录')
  if(fs.readFileSync(path.join(electron,'version'),'utf8').trim()!==release.electron)throw Error('Electron 版本与固定版本不一致')
- for(const d of [engine,electron,source,compiled,helpers,gui.dir]){
+ for(const d of [engine,electron,source,compiled,helpers]){
    if((out+path.sep).toLowerCase().startsWith((d+path.sep).toLowerCase()))throw Error('输出位置不能在任何输入目录内')
  }
  const rel=path.relative(root,out)
@@ -73,10 +72,11 @@ function run(){
  fs.mkdirSync(path.dirname(out),{recursive:true})
  fs.mkdirSync(out)
  for(const [name,f] of inputFiles)copy(f,path.join(out,'engine',name),pin.files[name])
- // 摘要固定的文件直接从引擎目录落到副本对应位置。保留官方安装目录不变。
- tree(gui.dir,app,rel=>rel!=='studio-version.json'&&!(rel.startsWith('resources/')&&Object.hasOwn(pin.pins,rel.slice('resources/'.length))))
+ // 原包助手直接输出独立候选目录，固定引擎文件不从官方界面包取用。
+ const gui=update.officialSource(out,'install',null,helpers)
+ try{fs.renameSync(gui.dir,app)}finally{if(fs.existsSync(gui.dir))update.clearStage(out,gui.dir)}
  for(const [name,info] of Object.entries(pin.pins))copy(path.join(out,'engine',info.p),path.join(app,'resources',name),info.sha)
- fs.writeFileSync(path.join(app,'studio-version.json'),JSON.stringify({version:gui.version,initial:true,at:new Date().toISOString()},null,2),{flag:'wx'})
+ fs.writeFileSync(path.join(app,'studio-version.json'),JSON.stringify({version:gui.version,source:gui.source,sha256:gui.sha256,initial:true,at:new Date().toISOString()},null,2),{flag:'wx'})
  tree(electron,desktop,rel=>rel!=='electron.exe'&&rel!=='resources/app'&&rel!=='resources/app.asar'&&!rel.endsWith('.log'))
  copy(ef,path.join(desktop,'Codex Studio.exe'))
  tree(source,dest,rel=>!rel.endsWith('.log')&&!rel.endsWith('.sha256')&&!rel.startsWith('compact/node_modules/.bin'))
@@ -86,7 +86,7 @@ function run(){
     fs.writeFileSync(path.join(dest,'compact',client===clients[0]?'native.sha256':'server.sha256'),sha(exe)+'\n',{flag:'wx'})
  }
  for(const client of binaries.slice(2))copy(path.join(compiled,client+'.exe'),path.join(dest,client+'.exe'))
- for(const name of ['Dictation','Recorder','VaultKey'])copy(path.join(helpers,name+'.exe'),path.join(dest,name==='VaultKey'?'compact':'',name+'.exe'))
+ for(const name of ['Dictation','Recorder','VaultKey','OfficialDesktop'])copy(path.join(helpers,name+'.exe'),path.join(dest,name==='VaultKey'?'compact':'',name+'.exe'))
  copy(path.join(root,'live-compact.json'),path.join(out,'live-compact.json'))
  update.verifyEngine(out)
  update.verifyApp(app)

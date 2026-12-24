@@ -29,14 +29,40 @@ function verifyApp(dir){
 function shell(command){
  return cp.execFileSync(ps,['-NoProfile','-NonInteractive','-Command',"$ErrorActionPreference='Stop';[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false);"+command],{env:psEnv,windowsHide:true,timeout:25000,encoding:'utf8',stdio:['ignore','pipe','ignore']}).trim()
 }
-function storeSource(){
- let pkg
+// 安装和界面更新调用同一套官方原包校验逻辑。自动启动只读取已经就绪的包，不等待大文件下载。
+function helperFile(root,helpers){
+ const exe=join(helpers||join(root,'desktop/resources/app'),'OfficialDesktop.exe')
+ const st=fs.lstatSync(exe)
+ if(!st.isFile()||st.isSymbolicLink())throw Error('官方原包助手无效')
+ return exe
+}
+function prefetch(root=base){
  try{
- const raw=shell("$p=Get-AppxPackage -Name 'OpenAI.Codex' | Where-Object { $_.PackageFamilyName -eq 'OpenAI.Codex_2p2nqsd0c76g0' -and $_.SignatureKind -eq 'Store' -and $_.Status -eq 'Ok' -and $_.Architecture -eq 'X64' } | Sort-Object Version -Descending | Select-Object -First 1; if($p){$d=Join-Path $p.InstallLocation 'app'; $s=Get-AuthenticodeSignature -LiteralPath (Join-Path $d 'ChatGPT.exe'); if($s.Status -ne 'Valid' -or $s.SignerCertificate.Subject -notmatch 'OpenAI'){throw '签名不符'};[pscustomobject]@{dir=$d;version=$p.Version.ToString()} | ConvertTo-Json -Compress}")
- pkg=JSON.parse(raw)
- }catch{throw Error('未取得通过签名验证的商店正式版，继续使用本地版本')}
- if(!/^\d+\.\d+\.\d+\.\d+$/.test(pkg.version)||path.basename(path.dirname(pkg.dir))!=='OpenAI.Codex_'+pkg.version+'_x64__2p2nqsd0c76g0'||path.basename(pkg.dir)!=='app')throw Error('商店包标识不符，已跳过')
- return pkg
+  const job=cp.spawn(helperFile(root),['prefetch'],{cwd:root,detached:true,stdio:'ignore',windowsHide:true})
+  job.on('error',()=>{})
+  job.unref()
+ }catch{}
+}
+function officialSource(root,mode,version,helpers){
+ const action=mode==='auto'?'ready':mode==='install'?'install':'manual'
+ const exe=helperFile(root,helpers)
+ const dir=join(root,'.studio-source-'+crypto.randomBytes(8).toString('hex'))
+ fs.mkdirSync(dir)
+ try{
+   const result=cp.spawnSync(exe,[action,dir,version||'-'],{cwd:root,windowsHide:true,timeout:action==='ready'?310000:2100000,
+     encoding:'utf8',maxBuffer:65536,stdio:['ignore','pipe','pipe']})
+   let body
+   try{body=JSON.parse((result.stdout||'').replace(/^\uFEFF/,''))}catch{}
+   if(result.status!==0||!body?.ok)throw Error(body?.error||'无法校验 OpenAI 官方原包。')
+   if(!body.changed){
+     if(action==='install')throw Error('没有可用的已验证官方原包。')
+     return {dir,version,status:body.status}
+   }
+   const item=body.package
+   if(item?.source!=='official-msix-x64'||!/^[a-f0-9]{64}$/.test(item.sha256)||!/^\d+\.\d+\.\d+\.\d+$/.test(item.version))
+     throw Error('官方原包校验记录无效。')
+   return {dir,version:item.version,source:item.source,sha256:item.sha256}
+ }catch(error){clearStage(root,dir);throw error}
 }
 function newer(a,b){
  const a1=a.split('.').map(Number),b1=b.split('.').map(Number)
@@ -78,7 +104,7 @@ function copyFiles(src,dst,filter,relative=''){
 }
 // 只清理启动器在当前安装目录自行创建的暂存目录，不跟随链接。
 function clearStage(root,dir){
- if(path.dirname(path.resolve(dir))!==path.resolve(root)||!/^\.studio-(stage|retired)-[a-f0-9]{16}$/.test(path.basename(dir)))throw Error('暂存路径不正确')
+ if(path.dirname(path.resolve(dir))!==path.resolve(root)||!/^\.studio-(source|stage|retired)-[a-f0-9]{16}$/.test(path.basename(dir)))throw Error('暂存路径不正确')
  if(!fs.existsSync(dir))return
  if(fs.lstatSync(dir).isSymbolicLink())throw Error('暂存路径不能是链接')
  fs.rmSync(dir,{recursive:true,force:false,maxRetries:2})
@@ -108,7 +134,7 @@ function info(root){
  const app=join(root,'app'),prev=join(root,'previous')
  return {version:meta(app).version,previous:fs.existsSync(join(prev,'studio-version.json'))?meta(prev).version:null,engine:pin.version}
 }
-function update(root,mode,source=storeSource,running=isRunning,probe){
+function update(root,mode,source,running=isRunning,probe){
  const app=join(root,'app'),prev=join(root,'previous'),block=join(root,'update-hold.json')
  if(!fs.existsSync(app)&&fs.existsSync(prev)){verifyApp(prev);fs.renameSync(prev,app)}
  const current=info(root)
@@ -121,8 +147,20 @@ function update(root,mode,source=storeSource,running=isRunning,probe){
    swap(root,prev)
    return {...info(root),status:'已切换到上一次保留的界面，已暂停自动安装刚回退的版本'}
  }
- const pkg=source()
- if(!newer(pkg.version,current.version))return {...current,status:'已与本机商店版同步'}
+ if(!['auto','manual'].includes(mode))throw Error('未知的界面更新操作')
+ // 遇到回退或不兼容版本时，连候选目录的解压也跳过。更高版本仍可正常进入验证。
+ let floor=current.version
+ if(mode==='auto'&&!source&&fs.existsSync(block)){
+   const held=JSON.parse(fs.readFileSync(block,'utf8')).version
+   if(newer(held,floor))floor=held
+ }
+ const pkg=source?source():officialSource(root,mode,floor)
+ if(!source&&!pkg.source)pkg.version=current.version
+ try{return adopt(root,mode,pkg,running,probe,current,app,block)}
+ finally{if(!source)clearStage(root,pkg.dir)}
+}
+function adopt(root,mode,pkg,running,probe,current,app,block){
+ if(!newer(pkg.version,current.version))return {...current,status:pkg.status||'已与 OpenAI 官方直链版本同步。'}
  if(mode==='auto'&&fs.existsSync(block)&&JSON.parse(fs.readFileSync(block,'utf8')).version===pkg.version)return {...current,status:'该版本已暂停，可手动重试'}
  if(running(app))return {...current,status:'检测到新界面，副本的原生窗口关闭后下次启动时更新'}
  verifyEngine(root)
@@ -132,7 +170,7 @@ function update(root,mode,source=storeSource,running=isRunning,probe){
    copyFiles(app,stage,p=>!guiPath(p))
    copyFiles(pkg.dir,stage,guiPath)
    verifyApp(stage)
-   save(join(stage,'studio-version.json'),{version:pkg.version,at:new Date().toISOString()})
+   save(join(stage,'studio-version.json'),{version:pkg.version,source:pkg.source,sha256:pkg.sha256,at:new Date().toISOString()})
    if(probe&&!probe(stage)){
      save(block,{version:pkg.version})
      throw Error('新版界面未能连接固定引擎，已保留现有版本')
@@ -151,8 +189,8 @@ if(parentPort&&workerData?.studioUpdate){
        return result.status===0&&result.stdout.includes('STUDIO_OK')
      }catch{return false}
    }
-   const result=workerData.mode==='engine'?verifyEngine(base):update(base,workerData.mode,storeSource,isRunning,probe)
+   const result=workerData.mode==='engine'?verifyEngine(base):update(base,workerData.mode,undefined,isRunning,probe)
    parentPort.postMessage({ok:true,result})
  }catch(e){parentPort.postMessage({ok:false,error:e.code?'校验或更新失败（'+e.code+'），请检查文件占用和磁盘空间':e.message})}
 }
-module.exports={verifyEngine,verifyApp,update,info,newer,guiPath,storeSource}
+module.exports={verifyEngine,verifyApp,update,info,newer,guiPath,officialSource,prefetch,clearStage}

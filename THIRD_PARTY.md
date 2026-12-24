@@ -29,4 +29,4 @@
 
 GitHub 源码不包含运行时二进制。Windows 安装包包含 Electron 45.4.1 及其运行依赖，附带 Electron 的 LICENSE 和 LICENSES.chromium.html。安装器使用 NSIS，许可说明随安装包放在 `licenses/nsis/COPYING`。固定的 Codex 0.177.4 官方命令行组件与独立语音依赖保留原有版本和许可文件，见安装目录的 `licenses/codex` 与 `engine/codex-resources/voice`。后者含 GStreamer、GLib、Microsoft Visual C++ 运行库及其他依赖的说明。
 
-OpenAI 商店版桌面程序、窗口资源、Skydive 和其他商店组件由安装器从当前用户的已安装应用获取。项目的安装包不分发这些组件，也不包含任何个人登录凭据或真实使用记录。名称仅用于描述兼容对象。
+OpenAI 官方窗口、Skydive 和桌面资源由安装器从 [OpenAI 提供的最新版 x64 MSIX](https://learn.chatgpt.com/docs/enterprise/windows-deployment)提取，不依赖本机商店版。原包及其中的资源未包含在本仓库和发布的安装器中。客户端的使用仍受对应许可与服务条款约束。项目名称仅用于说明兼容的产品。

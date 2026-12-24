@@ -33,6 +33,10 @@ $stem="Codex-Studio-Setup-$version-x64.exe"
 $setup=Join-Path $dest $stem
 $tool=Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 $env:PYTHONUTF8='1'
+if(!$Helpers){
+    & (Join-Path $repo 'scripts\build.ps1') -HelpersOnly
+    if($LASTEXITCODE){throw '本机辅助程序重新编译失败。'}
+}
 $parts=@((Join-Path $PSScriptRoot 'payload.py'),'--engine',(Resolve-Path -LiteralPath $Engine).Path,'--electron',(Resolve-Path -LiteralPath $Electron).Path,'--output',$stage,'--nsis-license',$license)
 foreach($pair in @(@('service',$Service),@('binaries',$Binaries),@('modules',$Modules),@('helpers',$Helpers))){
     if($pair[1]){$parts+=@(('--'+$pair[0]),(Resolve-Path -LiteralPath $pair[1]).Path)}

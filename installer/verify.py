@@ -46,7 +46,7 @@ def check(stage, setup, seven):
         require(sha(extracted/'payload.json')==sha(index),'内嵌清单不匹配')
         for name,digest in files.items():
             require(sha(extracted/'payload'/name)==digest,'解压内容校验失败：'+name)
-    print('安装包核验通过：共 %d 个载荷文件，固定引擎 %d 项；未携带商店 app、窗口包或 Skydive。'%(len(files),len(pinned['files'])))
+    print('安装包核验通过：共 %d 个载荷文件，固定引擎 %d 项；未携带 MSIX、官方窗口包或 Skydive。'%(len(files),len(pinned['files'])))
     print('SHA-256：'+sha(setup))
 
 def main():

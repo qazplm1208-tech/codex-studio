@@ -43,12 +43,23 @@ function Invoke-PortableInstall {
 
 function Test-StudioFiles {
     $meta=Get-Content -LiteralPath $state -Raw -Encoding utf8 | ConvertFrom-Json
-    $package=Get-AppxPackage -Name OpenAI.Codex | Where-Object {$_.PackageFamilyName -eq 'OpenAI.Codex_2p2nqsd0c76g0' -and $_.Version.ToString() -eq $meta.sourceVersion -and $_.Status -eq 'Ok'} | Select-Object -First 1
-    if(!$package){throw '用于核对的商店源已不可用'}
-    $src=Join-Path $package.InstallLocation 'app'
-    foreach($f in 'ChatGPT.exe','resources\app.asar','resources\webview.asar','resources\skydive\Skydive.exe','resources\owl-app.ini'){
-        if((Get-FileHash -LiteralPath (Join-Path $src $f)).Hash -ne (Get-FileHash -LiteralPath (Join-Path $destination "app\$f")).Hash){throw "安装的本机副本与商店组件不同：$f"}
-    }
+    $receipt=Get-Content -LiteralPath (Join-Path $destination 'app\studio-version.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+    $msix=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'CodexPinned-0.177.4\official-source\ChatGPT-x64.msix'
+    if($receipt.source -ne 'official-msix-x64' -or $meta.source -ne $receipt.source -or $meta.sourceVersion -ne $receipt.version -or $meta.sourceSha256 -ne $receipt.sha256){throw '未确认官方直链原包来源'}
+    $signature=Get-AuthenticodeSignature -LiteralPath $msix
+    if($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -ne 'CN=50BDFD77-8903-4850-9FFE-6E8522F64D5B'){throw '官方 MSIX 签名无效'}
+    if((Get-FileHash -LiteralPath $msix -Algorithm SHA256).Hash -ne $receipt.sha256){throw '缓存与已安装的 MSIX 摘要不同'}
+    $zip=[IO.Compression.ZipFile]::OpenRead($msix)
+    try{
+        foreach($f in 'ChatGPT.exe','resources/app.asar','resources/webview.asar','resources/skydive/Skydive.exe','resources/owl-app.ini'){
+            $entry=$zip.GetEntry("app/$f")
+            if(!$entry){throw "官方原包缺少 $f"}
+            $stream=$entry.Open()
+            try{$sha=(Get-FileHash -InputStream $stream -Algorithm SHA256).Hash}finally{$stream.Dispose()}
+            if($sha -ne (Get-FileHash -LiteralPath (Join-Path $destination "app\$f")).Hash){throw "界面文件与官方直链原包不同：$f"}
+        }
+    }finally{$zip.Dispose()}
+    Write-Output "OpenAI 官方直链原包签名、SHA-256 和窗口组件独立核对通过：$($receipt.version)。"
     $ui=Join-Path $destination 'desktop\resources\app'
     $pins=Get-Content -LiteralPath (Join-Path $ui 'pin.json') -Raw | ConvertFrom-Json -AsHashtable
     foreach($kv in $pins.files.GetEnumerator()){
@@ -84,6 +95,10 @@ if($Integration){
         $env:LC_RUN_ROOT=$destination
         & node.exe --no-warnings (Join-Path $root 'tests\run.cjs') --integration
         if($LASTEXITCODE -ne 0){throw '安装后模拟请求测试失败'}
+        if($Upgrade){
+            & node.exe --no-warnings (Join-Path $root 'tests\official-update-test.cjs')
+            if($LASTEXITCODE -ne 0){throw '原包更新和回退验收失败'}
+        }
     }finally{$env:LC_RUN_ROOT=$saved}
 }
 if($Upgrade){

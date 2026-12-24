@@ -42,18 +42,18 @@ VIAddVersionKey "CompanyName" "qazplm1208-tech"
 !define MUI_ICON "${NSISDIR}\Contrib\Graphics\Icons\modern-install.ico"
 !define MUI_UNICON "${NSISDIR}\Contrib\Graphics\Icons\modern-uninstall.ico"
 !define MUI_WELCOMEPAGE_TITLE "安装 Codex Studio"
-!define MUI_WELCOMEPAGE_TEXT "这是独立的非官方副本，使用固定的 0.177.4 引擎。$\r$\n$\r$\n请先安装 Microsoft Store 版 OpenAI Codex。安装时将从本机验证并复制原版桌面界面和 Skydive，不会改动原版。$\r$\n$\r$\n安装后默认共享本机的聊天与配置，使用精简的指令模板，部分确认提示可能不同。用量统计默认保存在本机 60 天，可关闭。$\r$\n$\r$\n请预留至少 6 GB 空间。若要升级，请先退出旧的 Studio 副本。"
+!define MUI_WELCOMEPAGE_TEXT "这是独立的非官方副本，使用固定的 0.177.4 引擎。$\r$\n$\r$\n安装器将联网向 OpenAI 下载最新的 x64 原包（约 820 MiB），验证签名后提取窗口和 Skydive。不需要预装 Codex，不会注册原包。$\r$\n$\r$\n安装后默认共享本机的聊天与配置，使用精简的指令模板，部分确认提示可能不同。用量统计默认保存在本机 60 天，可关闭。$\r$\n$\r$\n请预留至少 8 GB 空间。若要升级，请先退出旧的 Studio 副本。"
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_INSTFILES
 !define MUI_FINISHPAGE_TITLE "Codex Studio 已安装"
-!define MUI_FINISHPAGE_TEXT "已核验本机原版界面与固定引擎的连接。$\r$\n$\r$\n程序位置：$INSTDIR$\r$\n$\r$\n可在安装目录中打开备用窗口、查看今日用量或运行卸载程序。"
+!define MUI_FINISHPAGE_TEXT "已用官方直链原包完成装配，并验证固定引擎连接。$\r$\n$\r$\n程序位置：$INSTDIR$\r$\n$\r$\n可在安装目录中打开备用窗口、查看今日用量或运行卸载程序。"
 !define MUI_FINISHPAGE_RUN "$INSTDIR\desktop\Codex Studio.exe"
 !define MUI_FINISHPAGE_RUN_PARAMETERS "--official"
 !define MUI_FINISHPAGE_RUN_TEXT "立即启动 Codex Studio"
 !define MUI_FINISHPAGE_RUN_NOTCHECKED
 !insertmacro MUI_PAGE_FINISH
 !define MUI_WELCOMEPAGE_TITLE "卸载 Codex Studio"
-!define MUI_WELCOMEPAGE_TEXT "请先退出 Studio 和它的托盘程序。$\r$\n$\r$\n只移除此副本。微软商店版、聊天、账号、个人配置和本地归档都会保留。"
+!define MUI_WELCOMEPAGE_TEXT "请先退出 Studio 和它的托盘程序。$\r$\n$\r$\n只移除此副本。聊天、账号、个人配置、原包缓存和本地归档都会保留。"
 !insertmacro MUI_UNPAGE_WELCOME
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_UNPAGE_FINISH
@@ -127,7 +127,7 @@ Section "Codex Studio"
     SetOutPath "$PLUGINSDIR"
     File "${STAGE}\SetupHost.exe"
     File "${STAGE}\payload.json"
-    DetailPrint "正在验证商店版 Codex、安装目录和可用空间…"
+    DetailPrint "正在验证安装目录和可用空间…"
     !insertmacro RunHelper check
     WriteUninstaller "$PLUGINSDIR\Uninstall.exe"
     DetailPrint "正在解压 Studio 与固定的 0.177.4 运行时…"
@@ -136,7 +136,7 @@ Section "Codex Studio"
     File /r "${STAGE}\payload\*"
     SetOutPath "$PLUGINSDIR"
     SetDetailsPrint both
-    DetailPrint "正在复制本机界面、校验文件并测试引擎连接，请稍候…"
+    DetailPrint "正在获取 OpenAI 最新 x64 原包、验证签名并连接引擎。首次下载约 820 MiB，请稍候…"
     !insertmacro RunHelper install
     SetErrorLevel 0
 SectionEnd

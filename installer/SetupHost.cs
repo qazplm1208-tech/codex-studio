@@ -34,12 +34,23 @@ internal static class SetupHost {
         public Dictionary<string,string> files {get;set;}
         public Dictionary<string,Pin> pins {get;set;}
     }
-    public class StoreInfo { public string dir {get;set;} public string version {get;set;} }
+    public class OfficialInfo {
+        public string version {get;set;}
+        public string source {get;set;}
+        public string sha256 {get;set;}
+    }
+    public class Result {
+        public bool ok {get;set;}
+        public OfficialInfo package {get;set;}
+        public string error {get;set;}
+    }
     public class Installed {
         public string product {get;set;}
         public string version {get;set;}
         public string root {get;set;}
         public string sourceVersion {get;set;}
+        public string source {get;set;}
+        public string sourceSha256 {get;set;}
         public bool portable {get;set;}
         public string[] files {get;set;}
     }
@@ -100,38 +111,22 @@ internal static class SetupHost {
                 try{p.Kill();}catch{}
                 throw new Problem(status,"检查超时，请确认原版应用能正常打开，并在退出 Studio 后重试。");
             }
-            Require(p.ExitCode==0,status,status==10?"没有找到可用的 Microsoft Store x64 版 OpenAI Codex，或发行者签名无效。请先安装或修复原版。":"本地组件或界面连接检查失败，未替换当前版本。");
             Require(output.Wait(3000)&&errors.Wait(3000),status,"无法获取本地校验结果。");
+            if(p.ExitCode!=0&&status==10){
+                string msg="无法获取或验证 OpenAI 官方 x64 原包，请检查网络、系统代理和证书。";
+                try{
+                    var reply=Json.Deserialize<Result>(output.Result);
+                    if(reply!=null&&!String.IsNullOrEmpty(reply.error)&&reply.error.Length<180)msg=reply.error;
+                }catch{}
+                throw new Problem(10,msg+" 未切换当前安装。");
+            }
+            Require(p.ExitCode==0,status,"本地组件或界面连接检查失败，未替换当前版本。");
             return output.Result.Trim();
         }
     }
     static string PowerShell(string script,string probe,int timeout,int code) {
         string exe=Path.Combine(Environment.SystemDirectory,@"WindowsPowerShell\v1.0\powershell.exe");
         return Run(exe,"-NoLogo -NoProfile -NonInteractive -Command "+Quote(script),Temp,timeout,probe,code);
-    }
-    static StoreInfo ResolveStore() {
-        const string query=@"$ErrorActionPreference='Stop'
-[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)
-$p=Get-AppxPackage -Name 'OpenAI.Codex' | Where-Object {
- $_.PackageFamilyName -eq 'OpenAI.Codex_2p2nqsd0c76g0' -and $_.Architecture -eq 'X64' -and $_.SignatureKind -eq 'Store' -and $_.Status -eq 'Ok'
-} | Sort-Object Version -Descending | Select-Object -First 1
-if(!$p){exit 10}
-$src=Join-Path $p.InstallLocation 'app'
-foreach($name in 'ChatGPT.exe','resources\skydive\Skydive.exe'){
- $sig=Get-AuthenticodeSignature -LiteralPath (Join-Path $src $name)
- if($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'OpenAI'){exit 10}
-}
-[pscustomobject]@{dir=$src;version=$p.Version.ToString()} | ConvertTo-Json -Compress";
-        var info=Json.Deserialize<StoreInfo>(PowerShell(query,null,45000,10));
-        Require(info!=null && Regex.IsMatch(info.version,@"^\d+\.\d+\.\d+\.\d+$") &&
-            Directory.Exists(info.dir) && !Link(info.dir) && Path.GetFileName(info.dir)=="app" &&
-            Cmp.Equals(Directory.GetParent(info.dir).Name,"OpenAI.Codex_"+info.version+"_x64__2p2nqsd0c76g0"),
-            10,"无法验证原版安装包的版本或位置。");
-        foreach(var f in new[]{@"resources\app.asar",@"resources\webview.asar",@"resources\owl-app.ini",@"resources\skydive\Skydive.exe","ChatGPT.exe"}) {
-            string path=Under(info.dir,f);
-            Require(File.Exists(path) && !Link(path) && new FileInfo(path).Length>0,10,"原版桌面组件不完整，请先修复商店版。");
-        }
-        return info;
     }
     static void ValidateTarget() {
         Require(Environment.Is64BitOperatingSystem && Environment.Is64BitProcess,11,"只支持 Windows x64。");
@@ -160,7 +155,7 @@ foreach($name in 'ChatGPT.exe','resources\skydive\Skydive.exe'){
     }
     static void CheckRunning() {
         if(!Directory.Exists(target))return;
-        foreach(var name in new[]{"Codex Studio","ChatGPT","codex-studio-native","codex-studio-app-server","codex","Skydive","studio-transcribe","studio-dictation-stream"}){
+        foreach(var name in new[]{"Codex Studio","ChatGPT","OfficialDesktop","codex-studio-native","codex-studio-app-server","codex","Skydive","studio-transcribe","studio-dictation-stream"}){
             foreach(var p in Process.GetProcessesByName(name)){
                 using(p){
                     string exe=null;
@@ -195,7 +190,7 @@ foreach($name in 'ChatGPT.exe','resources\skydive\Skydive.exe'){
     }
     static void CheckSpace() {
         var disk=new DriveInfo(Path.GetPathRoot(target));
-        Require(disk.AvailableFreeSpace>4100L*1024*1024,15,"安装目标可用空间不足。请预留至少 6 GB 后再安装。");
+        Require(disk.AvailableFreeSpace>5200L*1024*1024,15,"安装目标可用空间不足。请预留至少 8 GB 后再安装。");
     }
     static Payload Index() {
         var index=Path.Combine(Temp,"payload.json");
@@ -207,7 +202,7 @@ foreach($name in 'ChatGPT.exe','resources\skydive\Skydive.exe'){
     static void InstallPayload(string stage,Payload payload) {
         var input=Path.Combine(Temp,"payload");
         foreach(var row in payload.files) {
-            Require(!row.Key.StartsWith("app/",StringComparison.OrdinalIgnoreCase),14,"安装材料不允许携带商店版窗口。");
+            Require(!row.Key.StartsWith("app/",StringComparison.OrdinalIgnoreCase),14,"安装材料不允许携带官方桌面程序。");
             CopyChecked(Under(input,row.Key),Under(stage,row.Key),row.Value);
         }
         foreach(var name in new[]{"native","server"}){
@@ -217,26 +212,37 @@ foreach($name in 'ChatGPT.exe','resources\skydive\Skydive.exe'){
         }
         CopyChecked(Path.Combine(Temp,"Uninstall.exe"),Under(stage,"Uninstall.exe"),null);
     }
-    static void Assemble(string stage,StoreInfo source,Payload data) {
+    static OfficialInfo Assemble(string stage,Payload data,Installed original) {
         var candidate=Under(stage,".studio-stage-"+Guid.NewGuid().ToString("N").Substring(0,16));
         Directory.CreateDirectory(candidate);
-        var selected=new HashSet<string>(data.pins.Keys.Select(v=>"resources\\"+v),Cmp);
-        foreach(string f in Walk(source.dir)){
-            var rel=Relative(source.dir,f);
-            if(selected.Contains(rel)||Cmp.Equals(rel,"studio-version.json"))continue;
-            CopyChecked(f,Under(candidate,rel),null);
+        // 只运行刚刚从可信载荷清单核对过的下载助手，原包不注册到 Windows。
+        string helper=Under(stage,@"desktop\resources\app\OfficialDesktop.exe");
+        string floor=original==null?"-":original.sourceVersion;
+        if(original!=null){
+            var record=Under(target,@"app\studio-version.json");
+            if(File.Exists(record)&&!Link(record)&&new FileInfo(record).Length<32768){
+                var prior=Json.Deserialize<OfficialInfo>(File.ReadAllText(record,Utf8));
+                if(prior!=null)floor=prior.version;
+            }
         }
+        Require(floor=="-"||Regex.IsMatch(floor??"", @"^\d+\.\d+\.\d+\.\d+$"),12,"已安装的桌面版本记录异常。");
+        var response=Json.Deserialize<Result>(Run(helper,"install "+Quote(candidate)+" "+floor,stage,2100000,null,10));
+        var source=response==null?null:response.package;
+        Require(source!=null&&response.ok&&source.source=="official-msix-x64"&&
+            Regex.IsMatch(source.version??"", @"^\d+\.\d+\.\d+\.\d+$")&&Regex.IsMatch(source.sha256??"", @"^[a-f0-9]{64}$"),
+            10,"官方界面的校验记录无效。");
         foreach(var pin in data.pins)CopyChecked(Under(stage,"engine/"+pin.Value.p),Under(candidate,"resources/"+pin.Key),pin.Value.sha);
-        var meta=new {version=source.version,initial=true,at=DateTime.UtcNow.ToString("o")};
+        var meta=new {version=source.version,source=source.source,sha256=source.sha256,initial=true,at=DateTime.UtcNow.ToString("o")};
         File.WriteAllText(Under(candidate,"studio-version.json"),Json.Serialize(meta),Utf8);
         var cli=Run(Under(stage,@"engine\bin\codex.exe"),"--version",stage,20000,null,16);
         var service=Run(Under(stage,@"engine\bin\codex-studio-native.exe"),"app-server --version",stage,20000,null,16);
         Require(cli=="codex-cli 0.177.4"&&service.EndsWith(" 0.177.4"),16,"本地引擎版本不正确，已停止。");
         // 与日常更新使用同一份隔离握手脚本。只关闭随机测试目录内的临时进程。
         var ok=PowerShell(File.ReadAllText(Under(stage,ProbeSource),Utf8),candidate,70000,16);
-        Require(ok.Contains("STUDIO_OK"),16,"当前商店界面与固定版服务未能连接，已保留原版。");
+        Require(ok.Contains("STUDIO_OK"),16,"最新官方界面未能与固定引擎连接，已保留现有版本。");
         // 运行时可能短暂持有目录句柄。
         Rename(candidate,Under(stage,"app"));
+        return source;
     }
     static void Rename(string src,string dst) {
         for(int n=0;;n++){
@@ -369,7 +375,8 @@ foreach($name in 'ChatGPT.exe','resources\skydive\Skydive.exe'){
         using(var sub=Registry.CurrentUser.OpenSubKey(RegistryPath))
             Require(sub==null||Cmp.Equals(sub.GetValue("InstallLocation") as string,target),12,"另有不同位置的安装记录，已停止。");
     }
-    static string Install(StoreInfo source,Installed original) {
+    static string Install(Installed original) {
+        OfficialInfo source;
         var index=Index();
         Directory.CreateDirectory(parent);
         CheckAncestors(parent);
@@ -381,13 +388,13 @@ foreach($name in 'ChatGPT.exe','resources\skydive\Skydive.exe'){
         bool moved=false,active=false,installed=false;
         try {
             InstallPayload(stage,index);
-            Assemble(stage,source,index);
+            source=Assemble(stage,index,original);
             if(original!=null){
                 string settings=Under(target,"live-compact.json");
                 if(File.Exists(settings)){
-                    Require(!Link(settings)&&new FileInfo(settings).Length<32768,12,"现有压缩设置异常，请检查后重试。");
+                    Require(!Link(settings)&&new FileInfo(settings).Length<32768,12,"现有 Studio 设置异常，请检查后重试。");
                     var current=File.ReadAllText(settings,Utf8);
-                    Require(Json.Deserialize<Dictionary<string,object>>(current)!=null,12,"现有压缩设置无效，保留旧版本。");
+                    Require(Json.Deserialize<Dictionary<string,object>>(current)!=null,12,"现有 Studio 设置无效，保留旧版本。");
                     File.WriteAllText(Under(stage,"live-compact.json"),current,Utf8);
                 }
             }
@@ -400,7 +407,7 @@ foreach($name in 'ChatGPT.exe','resources\skydive\Skydive.exe'){
             Rename(stage,target);active=true;
             Links(target,false);
             var listing=new Installed {
-                product=Product,version=BuildInfo.Version,root=target,sourceVersion=source.version,portable=portable,
+                product=Product,version=BuildInfo.Version,root=target,sourceVersion=source.version,source=source.source,sourceSha256=source.sha256,portable=portable,
                 files=Walk(target).Select(f=>Relative(target,f)).OrderBy(s=>s).ToArray()
             };
             File.WriteAllText(Under(target,Marker),Json.Serialize(listing),Utf8);
@@ -416,7 +423,7 @@ foreach($name in 'ChatGPT.exe','resources\skydive\Skydive.exe'){
         } finally {
             if(Directory.Exists(stage))try{DiscardStage(stage);}catch{}
         }
-        string result="已安装 Codex Studio "+BuildInfo.Version+"，界面取自本机商店版 "+source.version+"。";
+        string result="已安装 Codex Studio "+BuildInfo.Version+"，界面取自 OpenAI 官方 x64 直链原包 "+source.version+"。";
         if(moved){
             try{
                 if(original!=null)Forget(previous,original);
@@ -452,14 +459,13 @@ foreach($name in 'ChatGPT.exe','resources\skydive\Skydive.exe'){
             Require(action=="check"||action=="install",12,"无法识别的安装操作。");
             CheckLinks();
             CheckSpace();
-            var source=ResolveStore();
-            if(action=="check"){Report("已核验本机 OpenAI.Codex "+source.version+" 的来源和签名。");return 0;}
-            Report(Install(source,existing));
+            if(action=="check"){Report("安装位置和剩余空间检查通过。");return 0;}
+            Report(Install(existing));
             return 0;
         }catch(Problem e){Report(e.Message);return e.Code;}
-        catch(UnauthorizedAccessException){Report("目录不可访问，请检查本机原版 Codex 和目标目录是否可读写。");return 18;}
+        catch(UnauthorizedAccessException){Report("目录不可访问，请检查官方包缓存和目标目录的读写权限。");return 18;}
         catch(PathTooLongException){Report("安装路径太长，请使用较短的本地目录。");return 22;}
         catch(IOException e){Report("安装目录可能正在使用或空间不足。请退出 Studio 后重试。系统代码 "+e.HResult.ToString("X8"));return 19;}
-        catch(Exception e){Report("本地装配未完成。请检查原版安装、.NET Framework 及系统组件。系统代码 "+e.HResult.ToString("X8"));return 20;}
+        catch(Exception e){Report("本地装配未完成。请检查网络连接、.NET Framework 及系统组件。系统代码 "+e.HResult.ToString("X8"));return 20;}
     }
 }

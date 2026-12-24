@@ -7,7 +7,7 @@
 - PowerShell 7、Git、Python 3.11+、Node.js 24 和 npm。
 - Rust MSVC x64 工具链、Visual Studio 2022 C++ 构建工具、Windows SDK、CMake、.NET Framework 4.x 的 C# 编译器和 System.Speech。当前版本使用 Rust 1.99.1 构建过。建议从 x64 Developer PowerShell 启动 PowerShell 7。
 - [OpenAI Codex 上游源码](https://github.com/openai/codex)，固定提交 `50c90d2e9294930c2a5ee77eb106498f1e2a096e`。
-- 完整装配时另需下方列出的固定引擎、Electron 及本机商店窗口。仓库没有附带这些程序。
+- 完整装配时需要下方列出的固定引擎、Electron 和联网获取的 OpenAI 官方原包。仓库不附带这些程序。
 
 ## 2. 准备源码
 
@@ -42,7 +42,7 @@ C# 辅助程序写入 `build/helpers`。Rust 程序写入 `build/target/release`
 
 1. 使用 [Codex 0.177.4 的 Windows x64 发行包](https://github.com/openai/codex/releases/tag/rust-v0.177.4)。候选文件名、来源和原始摘要见 [runtime-sources.json](../scripts/runtime-sources.json)。解压后找到直接包含 `codex-package.json`、`bin`、`codex-path` 和 `codex-resources` 的目录，作为 `--engine`。如果缺少 `codex-windows-sandbox-service.exe`，可将同一版本的独立服务程序解压后用 `--service` 指定。
 2. 准备 [Electron 45.4.1](https://github.com/electron/electron/releases/tag/v45.4.1) 的 Windows x64 分发目录。`--electron` 指向包含 `electron.exe`、`version`、`locales` 等文件的解压目录。
-3. 安装可用的 OpenAI Windows 商店版。装配工具会通过本机应用包信息和发布者签名寻找界面资源。已验证的快照为 `26.1215.5372.0`。没有找到匹配的包时会停止，不修改商店目录的权限。
+3. 装配时由 `OfficialDesktop.exe` 从 [OpenAI 官方直链](https://persistent.oaistatic.com/codex-app-prod/ChatGPT-x64.msix)下载最新 x64 原包并验签。无需预装商店应用。已验证 `26.1218.6710.0`。如果新版与固定引擎不兼容，会保留当前安装，不转用其他本机程序。
 
 下列路径是示例，请替换为本机实际位置：
 
@@ -73,7 +73,7 @@ New-Item -ItemType Directory -Force -Path $env:CODEX_HOME | Out-Null
 
 ## 6. 生成独立的用户安装器
 
-在完成第 3 步编译和第 4 步运行时准备之后，使用 NSIS 3 Unicode、7-Zip、Python 3.11+ 和 PowerShell 7。安装器从独立的引擎、Electron 与源码清单取文件，**不要把装配后的 app 目录提交或作为发布内容**。生成安装器无需复制本机商店版。只有试装时才需要真实的原版应用。
+完成第 3 步编译及第 4 步运行时准备后，使用 NSIS 3 Unicode、7-Zip、Python 3.11+ 和 PowerShell 7。打包只读取固定引擎、Electron、已编译模块与源码清单。**不要将 MSIX、装配后的 app 目录或原包缓存提交或打进安装器**。生成安装器不需要官方窗口，联网试装时会从官方渠道获取它。
 
 ```powershell
 .\installer\build.ps1 -Engine 'D:\sdk\codex-0.177.4' -Electron 'D:\sdk\electron-45.4.1' -MakeNSIS 'C:\Program Files (x86)\NSIS\makensis.exe'
@@ -88,6 +88,6 @@ $version=(Get-Content -LiteralPath '.\desktop\resources\app\package.json' -Raw -
 
 ## 7. 让已安装的客户端收到更新提示
 
-1. 将 [应用清单](../desktop/resources/app/package.json) 中的 `version` 递增，例如从 `0.177.4-c1` 改为 `0.177.4-c2`。启动器、安装向导、安装记录和文件名均读取该版本；不要改固定引擎清单。同步 README 和安装文档中的下载链接。
-2. 完成打包、独立解压校验和试装后，推送源码。以该提交创建正式 Release，例如 `v0.177.4-c2`。先在草稿中上传 `Codex-Studio-Setup-0.177.4-c2-x64.exe` 与 `SHA256SUMS.txt`，核对 GitHub 返回的文件大小和 SHA-256，再发布为最新正式版。
+1. 将 [应用清单](../desktop/resources/app/package.json) 中的 `version` 递增，例如从 `0.177.4-c2` 改为 `0.177.4-c3`。启动器、安装向导、安装记录和文件名均读取该版本；不要改固定引擎清单。同步 README 和安装文档中的下载链接。
+2. 完成打包、独立解压校验和试装后，推送源码。以该提交创建正式 Release，例如 `v0.177.4-c3`。先在草稿中上传 `Codex-Studio-Setup-0.177.4-c3-x64.exe` 与 `SHA256SUMS.txt`，核对 GitHub 返回的文件大小和 SHA-256，再发布为最新正式版。
 3. 仅推送代码、标签、草稿或预发布版不会触发安装提示。旧版启动器只接收此仓库更新的正式版，且必须同时满足预期文件名、下载来源、大小和摘要要求。

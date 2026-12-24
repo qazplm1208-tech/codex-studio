@@ -32,7 +32,7 @@ def validate(name):
         raise ValueError('非发布路径：'+name)
     if re.search(r'(^|/)(?:\.{1,2}|\.git|\.env|\.codex|auth\.json|credentials\.json|app\.asar\.unpacked|Skydive|ChatGPT\.exe|Skydive\w*\.(exe|dll)|archive\.key|runtime\.sqlite|sessions|debug\.log|usage-v1)(/|$)|\.(asar|log|sqlite.*|pem|pfx|key|jsonl|lnk|dmp|bak|pdb|tmp|zip|7z)$|[\\:]',name,re.I):
         raise ValueError('发现不允许发布的路径：'+name)
-    if name.lower().startswith('app/'):
+    if name.lower().startswith('app/') or name.lower().endswith(('.msix','.msixbundle','.appx','.appxbundle','.p7x')):
         raise ValueError('禁止装入原版界面目录')
 
 def main():
@@ -116,7 +116,7 @@ def main():
         put('desktop/resources/app/compact/'+short+'.sha256',content=(records[exe]+'\n').encode('ascii'))
     for name in ['studio-transcribe.exe','studio-dictation-stream.exe']:
         put('desktop/resources/app/'+name,args.binaries/name)
-    for name in ['Recorder.exe','Dictation.exe','VaultKey.exe']:
+    for name in ['Recorder.exe','Dictation.exe','VaultKey.exe','OfficialDesktop.exe']:
         folder='desktop/resources/app/compact/' if name=='VaultKey.exe' else 'desktop/resources/app/'
         put(folder+name,args.helpers/name)
     put('live-compact.json',ROOT/'live-compact.json')
@@ -144,14 +144,14 @@ def main():
     allow.update({'engine/bin/codex-studio-app-server.exe','engine/bin/codex-studio-native.exe',
         'desktop/Codex Studio.exe','desktop/resources/app/Recorder.exe','desktop/resources/app/Dictation.exe',
         'desktop/resources/app/studio-dictation-stream.exe','desktop/resources/app/studio-transcribe.exe',
-        'desktop/resources/app/compact/VaultKey.exe'})
+        'desktop/resources/app/compact/VaultKey.exe','desktop/resources/app/OfficialDesktop.exe'})
     if {n for n in records if n.lower().endswith('.exe')}!=allow:
         raise ValueError('可执行文件不在清单内')
     index={'version':VERSION,'files':dict(sorted(records.items())),'pins':pinned['pins']}
     manifest=out/'payload.json'
     manifest.write_bytes((json.dumps(index,ensure_ascii=False,indent=2)+'\n').encode())
     (out/'BuildInfo.cs').write_text('internal static class BuildInfo { public const string Version = "'+VERSION+'"; public const string Digest = "'+sha(manifest)+'"; }\n',encoding='ascii')
-    print('已生成',len(records),'个文件，共',sum((dest/n).stat().st_size for n in records),'字节。无商店版应用目录。')
+    print('已生成',len(records),'个文件，共',sum((dest/n).stat().st_size for n in records),'字节。不包含官方原包或窗口目录。')
 
 if __name__=='__main__':
     try:main()

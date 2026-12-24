@@ -367,16 +367,16 @@ async function settings(){
  dictationSetting()+
  setting('共享配置与历史',info.home,el('configuration','FolderOpen','打开目录'))+
  setting('固定引擎 0.177.4',connected?'App Server 已连接 · '+(config.provider||'已加载配置'):'本地引擎尚未就绪',el('verify','ShieldCheck','校验文件'))+
- setting('官方界面 '+(u.version||''),'启动时跟随本机商店版检查界面更新。'+(u.status||''),el('manual','RefreshCw','检查更新'))+
+ setting('官方界面 '+(u.version||''),'启动时在后台检查 OpenAI 直链原包，验证通过后下次启动启用。'+(u.status||''),el('manual','RefreshCw','检查更新'))+
  (u.previous?setting('上一个界面版本',u.previous,el('rollback','RotateCcw','切换版本')):'')+
  setting('官方界面副本','使用同一套聊天、配置和固定引擎，保留原生功能。',el('official','AppWindow','打开'))+
- setting('Skydive','通过官方界面打开。需要商店身份时可使用系统入口。',el('skydive','AudioLines','打开')+el('installed','ArrowUpRight','系统入口'))+
+ setting('Skydive','通过安装版的官方窗口打开。',el('skydive','AudioLines','打开'))+
  '<p>请避免在两个窗口中同时给同一条对话发送任务。自制界面只会停止由它发起的任务。</p>','settings')
  run(updateVoiceInfo)
 }
 async function manageUpdate(action){
  if(action==='rollback'&&!confirm('切换至备份的官方界面版本？当前版本会作为备份保留，聊天与引擎不变。'))return
- notice(action==='verify'?'正在校验固定组件…':'正在核对本机商店版…',12000)
+ notice(action==='verify'?'正在校验固定组件…':'正在检查 OpenAI 官方原包，首次下载可能需要几分钟…',12000)
  const u=await call('update',action)
  if(dialogType==='settings')await settings()
  notice(u.status,5000)
@@ -527,7 +527,7 @@ const ops={
  load:()=>refresh(true),older:earlier,bottom:down,folder:chooseFolder,
  search:()=>search(),archiveList:()=>search(true),closeDialog,settings,
  skills:()=>extensions('skills'),plugins:()=>extensions('plugins'),
- dictate:toggleVoice,discardVoice:()=>stopVoice(true),skydive:()=>openNative('skydive'),official:()=>openNative('official'),installed:()=>openNative('installed-skydive'),
+ dictate:toggleVoice,discardVoice:()=>stopVoice(true),skydive:()=>openNative('skydive'),official:()=>openNative('official'),
  configuration:()=>call('configuration'),verify:()=>manageUpdate('verify'),manual:()=>manageUpdate('manual'),rollback:()=>manageUpdate('rollback'),
  open:()=>call('open',cwd),dot:()=>openDot(),quota:quotaPopup,reloadQuota:()=>refreshQuota(true),model:modelMenu,access:accessMenu,
  plus:node=>menu(node,[['Paperclip','添加文件和图片',async()=>addFiles(await call('files'))],['Puzzle','使用技能',()=>extensions('skills')],['Blocks','查看插件',()=>extensions('plugins')],['FolderPlus','在其他文件夹新建对话',chooseFolder]]),
