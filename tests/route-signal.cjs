@@ -30,7 +30,9 @@ function reply(payload,emit){
    emit({type:'response.output_text.delta',output_index:0,item_id:item.id,content_index:0,delta:'测试通过'})
    emit({type:'response.output_item.done',output_index:0,item})
  }
- emit({type:'response.completed',response:{...r,status:'completed',usage,output:warm?[]:[item]}})
+ if(n===5){
+   emit({type:'response.incomplete',response:{...r,status:'incomplete',incomplete_details:{reason:'interrupted'},usage,output:[item]}})
+ }else emit({type:'response.completed',response:{...r,status:'completed',usage,output:warm?[]:[item]}})
 }
 const server=http.createServer(async(req,res)=>{
  if(!req.url.endsWith('/responses')){res.writeHead(404);res.end();return}
@@ -115,6 +117,17 @@ async function run(){
  assert.equal(r.all.mismatch,1);assert.equal(r.all.lower,1);assert.equal(r.all.conflict,1)
  assert.equal(r.all.pct,33.3);assert.equal(r.all.missing,1)
  if(socketMode){assert.ok(samples.some(v=>v.connection===hint));assert.ok(samples.some(v=>v.reused))}
+ // 上游可把 interrupted 映射为要求继续的已计量响应，不能当成真正失败，也不能算正常完成。
+ const interrupted=await bridge.rpc('turn/start',{threadId,input:[{type:'text',text:marker+' 继续',text_elements:[]}]})
+ for(let j=0;j<240&&!done.some(v=>v.id===interrupted.turn.id);j++)await wait(55)
+ assert.equal(done.find(v=>v.id===interrupted.turn.id)?.status,'completed')
+ const resumed=await analysis.inspect({store},{probeModel:target,lowerModel:alt},{range:'1h',role:'all'})
+ assert.equal(resumed.all.interrupted,1)
+ assert.equal(resumed.all.unknownEnd,0);assert.equal(resumed.all.unavailable,0)
+ assert.equal(resumed.flows.length,1);assert.equal(resumed.flows[0].finish,'interrupted')
+ assert.equal(resumed.all.total,total);assert.ok(total>=5&&total<=6)
+ assert.equal(errors.length,0)
+ console.log('真实流中断分类通过：',socketMode?'WebSocket':'HTTP','中断 1 条，未失败，本机累计',total)
  const dir=path.join(lc,'usage-v1')
  for(const f of fs.readdirSync(dir)){
   const data=fs.readFileSync(path.join(dir,f),'utf8')

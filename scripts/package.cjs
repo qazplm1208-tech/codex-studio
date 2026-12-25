@@ -86,7 +86,7 @@ function run(){
     fs.writeFileSync(path.join(dest,'compact',client===clients[0]?'native.sha256':'server.sha256'),sha(exe)+'\n',{flag:'wx'})
  }
  for(const client of binaries.slice(2))copy(path.join(compiled,client+'.exe'),path.join(dest,client+'.exe'))
- for(const name of ['Dictation','Recorder','VaultKey','OfficialDesktop'])copy(path.join(helpers,name+'.exe'),path.join(dest,name==='VaultKey'?'compact':'',name+'.exe'))
+ for(const name of ['Dictation','Recorder','VaultKey','OfficialDesktop','StudioMemory'])copy(path.join(helpers,name+'.exe'),path.join(dest,name==='VaultKey'?'compact':'',name+'.exe'))
  copy(path.join(root,'live-compact.json'),path.join(out,'live-compact.json'))
  require(path.join(dest,'studio/registry.cjs')).install(out)
  update.verifyEngine(out)

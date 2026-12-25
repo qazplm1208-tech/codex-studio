@@ -7,21 +7,23 @@ async function loadTasks(){
    const options=p.previous?segments({now:'最新进度',previous:'上次已确认'},p.confirmed?'previous':'now','history'):''
    return '<div class="between" style="margin-bottom:16px">'+btn('back','全部任务','','','back')+options+'</div>'+
     heading(title,'上次记录 '+hours+' 前 · 最近输入 '+num(p.input)+' Token')+
+    guardHint(p.allowance)+
     (p.cached?note('当前为上次保留的本机快照，可能不含最新进度。','warning'):'')+
     (p.interrupted?note('末轮未确认完成，可能仍在运行或已中断。请先核对原窗口。','warning'):'')+
-    note(p.suggestLight?'这个任务中断较久、输入较多，可以考虑精简续接。':'建议完整打开原会话，优先复用已有上下文。')+
-    group('精简续接预览','<pre class="note-body">'+esc(p.note)+'</pre>'+
+    note(p.suggestLight?'间隔较长且上次输入量大。建议先核对下面的笔记；需要原有细节、附件或完整上下文时仍打开原会话。':p.large&&p.allowance?.low?'上次输入量大且当前额度较少。原会话可能仍有缓存，打开本身不会重发请求。':'建议完整打开原会话，优先复用已有上下文。')+
+    group('精简续接预览','<div class="caption">本机笔记 '+bytes(p.noteBytes)+' · 不含新会话公用指令与工具定义</div><pre class="note-body">'+esc(p.note)+'</pre>'+
       '<p class="help">只创建一条本机笔记，不发起模型请求。下次在新会话发消息时，以上笔记才会随上下文提交。原会话和附件保留在原处。</p>')+
     '<div class="taskbar">'+btn('open','打开原会话',p.suggestLight?'':'primary','data-val="'+p.thread+'"')+
     btn('continue','精简续接…',p.suggestLight?'primary':'')+'</div>'
  }
  const result=await query('tasks',{search:state.search,page:state.taskPage})
- const items=result.items.map(x=>'<div class="row"><div><h3>'+esc(x.title)+'</h3><p class="muted">'+esc(stamp(x.time))+' · <code>'+esc(x.thread)+'</code></p></div>'+
-   '<div class="end">'+(result.enabled?btn('preview','预览笔记','','data-val="'+esc(x.thread)+'"'):'')+btn('open','打开原会话','','data-val="'+esc(x.thread)+'"')+'</div></div>').join('')
+ const items=result.items.map(x=>'<div class="row"><div><h3>'+esc(x.title)+'</h3><p class="muted">'+esc(stamp(x.time))+' · <code>'+esc(x.thread)+'</code></p>'+
+    (x.hint?'<div class="line">'+(x.hint.suggestLight?chip('建议精简续接','blue'):x.hint.expensive?chip('注意额度','warn'):'')+'<span class="caption">上次输入 '+num(x.hint.input)+'</span></div>':'')+'</div>'+
+   '<div class="end">'+(result.enabled?btn('preview','预览笔记',x.hint?.suggestLight?'primary':'','data-val="'+esc(x.thread)+'"'):'')+btn('open','打开原会话','','data-val="'+esc(x.thread)+'"')+'</div></div>').join('')
  state.tasks=result.items
  return heading('接续任务','完整打开原会话，或预览进度后在新会话继续。')+
    '<div class="searchline"><input class="search" type="search" id="task-search" placeholder="搜索本机会话标题或匿名编号" maxlength="112" value="'+esc(state.search)+'" aria-label="搜索会话">'+glyph('search','搜索','search')+'</div>'+
-   (!result.enabled?note('精简续接已关闭。仍可以打开原会话。'):'')+
+   guardHint(result.allowance)+(!result.enabled?note('精简续接已关闭。仍可以打开原会话。'):'')+
    (items?'<div class="tasks">'+items+'</div>'+pager(result):empty('没有找到会话',state.search?'请换个关键词重试。':'启动过的本机会话会显示在这里。','clock'))
 }
 async function showPreview(thread,confirmed){
@@ -83,7 +85,9 @@ async function loadSettings(){
    }).join('')
    return group(g.title,'<div class="settings">'+rows+'</div>')
  }).join('')
- return heading('Studio 设置','修改后自动保存，仅作用于本机 Studio。')+blocks+
+ const freed=data.memory?Math.max(0,data.memory.before-data.memory.after):0
+ const memory=data.memory?'<p class="help">上次后台整理 '+esc(stamp(data.memory.at))+' · '+num(data.memory.trimmed)+' 个空闲渲染进程，工作集当时减少 '+bytes(freed)+'。返回窗口时可能重新加载这些页面。</p>':''
+ return heading('Studio 设置','修改后自动保存，仅作用于本机 Studio。')+blocks+memory+
   group('本机查询加速',row('用量索引','仅清理可重新生成的匿名计数，不删除原始记录。',btn('clear-index','清理索引…'),'mob'))
 }
 async function taskAction(action,val){

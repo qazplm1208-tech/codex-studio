@@ -1,0 +1,66 @@
+diff --git a/codex-rs/core/src/studio_compact.rs b/codex-rs/core/src/studio_compact.rs
+--- a/codex-rs/core/src/studio_compact.rs
++++ b/codex-rs/core/src/studio_compact.rs
+@@ -113,6 +113,7 @@
+ struct Reply {
+     #[serde(default)]
+     edits:Vec<Edit>,
++    receipt:Option<crate::studio_budget::Receipt>,
+     need:Option<Vec<usize>>,
+     notice:Option<String>
+ }
+@@ -347,11 +348,14 @@
+ }
+
+ pub(crate) async fn project(
+-    t: &TurnContext, thread: &str, model: &str, window: Option<i64>, prefix: usize,
++    t: &TurnContext, thread: &str, model: &str, window: Option<i64>, base: &str,
+     items: &mut [ResponseItem],
++    book: &crate::studio_budget::Book,
+     projection: &mut Projection,
+ ) {
+     if !active(t) { return; }
++    book.reset_pending();
++    let prefix = base.len().div_ceil(4);
+     // 没有可投影的工具输出时，不再为整个历史重复估算长度。
+     if !items.iter().any(|item|result(item).is_some()) {return;}
+     let mut calls: HashMap<&str, (&str, bool, bool, u32, &str)> = HashMap::new();
+@@ -407,6 +411,8 @@
+     let host=t.config.model_provider.base_url.as_deref().and_then(|s|url::Url::parse(s).ok())
+         .and_then(|u|u.host_str().map(|h|h.trim_matches(&['[',']'][..]).to_owned()));
+     // 只在第一次发送或本地缓存淘汰后补交历史原文。宿主缺项时不允许部分替换。
++    let plan = book.plan(base, model, &t.config.model_provider_id, window, items, total, rows.len());
++    let budget = plan.as_ref().map(|(_, anchor)| json!({"v":1,"anchor":anchor}));
+     let payload = |need: Option<&HashSet<usize>>| {
+         let list:Vec<Value> = rows.iter().map(|row| {
+             let mut v = json!(row);
+@@ -415,7 +421,7 @@
+             }
+             v
+         }).collect();
+-        json!({"type":"project","wire":2,"host":host,"thread":thread,"turn":t.sub_id,"model":model,
++        json!({"type":"project","wire":2,"budget":budget,"host":host,"thread":thread,"turn":t.sub_id,"model":model,
+             "provider":t.config.model_provider_id,"window":window,"total":total,"group":group,"round":round,"rows":list})
+     };
+     let Some(mut reply)=request(payload(None)).await else { return };
+@@ -433,6 +439,9 @@
+         if row.id!=edit.id || edit.text.is_empty() || edit.text.len()>=row.bytes || !seen.insert(edit.index) { return; }
+         edits.push((row.item,row.slot,edit.text));
+     }
++    if let (Some((snapshot, _)), Some(receipt)) = (plan, reply.receipt) {
++        book.stage(&t.sub_id, snapshot, receipt);
++    }
+     let tail=rows.last().map(|r|(r.item,r.slot));
+     drop(rows);
+     for (i,slot,text) in edits {
+diff --git a/codex-rs/core/src/lib.rs b/codex-rs/core/src/lib.rs
+--- a/codex-rs/core/src/lib.rs
++++ b/codex-rs/core/src/lib.rs
+@@ -8,6 +8,7 @@
+ mod studio_compact;
+ mod studio_usage;
+ mod studio_diagnostics;
++mod studio_budget;
+ mod apply_patch;
+ mod apps;
+ mod client;

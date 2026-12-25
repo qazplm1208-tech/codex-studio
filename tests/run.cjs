@@ -16,7 +16,7 @@ function main(){
  }
  for(const f of files)check(process.execPath,['--check',f])
  const minimal={...process.env,LC_RUN_ROOT:root}
- for(const test of ['launch-test','history-index-test','route-state','usage-coverage']){
+ for(const test of ['launch-test','history-index-test','route-state','cache-health','quota-guard','memory-governor','usage-coverage']){
    check(process.execPath,['--no-warnings','tests/'+test+'.cjs'],minimal)
  }
  check(process.execPath,['--no-warnings','tests/studio-test.cjs'],minimal)
@@ -31,7 +31,7 @@ function main(){
  const env={...process.env,LC_RUN_ROOT:config}
  for(const name of ['OPENAI_API_KEY','CODEX_API_KEY','CODEX_ACCESS_TOKEN','GH_TOKEN','GITHUB_TOKEN'])delete env[name]
  for(const [name,...flags] of [
-   ['menu-test'],['access-test'],['route-problems'],['route-signal'],['route-signal','--ws'],['preview-integrity'],['tool-compact'],
+   ['menu-test'],['access-test'],['route-problems'],['route-signal'],['route-signal','--ws'],['preview-integrity'],['tool-compact'],['budget-test'],
    ['edges'],['verify-context'],['delta-test'],['backup-test'],['checkpoint-test'],['wire'],['demand'],['demand','--custom'],['flow'],['flow','--custom'],['flow','--code'],['flow','--delta'],['flow','--custom','--delta'],
    ['flow','--single-line'],['flow','--custom','--single-line'],['flow','--background']
  ]){

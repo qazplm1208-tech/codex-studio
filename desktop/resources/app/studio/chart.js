@@ -86,7 +86,7 @@ function paintPlot(){
    if(!geo||index<0||index>=points.length){tip.hidden=true;selected=-1;return}
    const p=points[index],pos=geo.x(index)
    selected=index
-   tip.innerHTML='<b>'+esc(stamp(p.at).split(' ')[0])+' · '+esc(atBrief(p.at))+'</b>'+p.tip.map(([l,v])=>'<div class="between"><span>'+esc(l)+'</span><strong>'+esc(v)+'</strong></div>').join('')
+   tip.innerHTML='<b>'+(p.label?esc(p.label):esc(stamp(p.at).split(' ')[0])+' · '+esc(atBrief(p.at)))+'</b>'+p.tip.map(([l,v])=>'<div class="between"><span>'+esc(l)+'</span><strong>'+esc(v)+'</strong></div>').join('')
    tip.hidden=false
    const margin=14,pad=wrap.offsetLeft
    tip.style.left=Math.max(margin,Math.min(pad+pos+10,wrap.parentElement.clientWidth-tip.offsetWidth-margin))+'px'
@@ -102,7 +102,8 @@ function paintPlot(){
    const x=i=>points.length===1?(left+right)/2:left+(right-left)*i/(points.length-1)
    const y=v=>levels?(levels.length===1?(top+bottom)/2:top+v/max*(bottom-top)):bottom-(bottom-top)*v/max
    geo={x,width,left,right}
-   let svg='<svg width="100%" height="'+(bottom+33)+'" viewBox="0 0 '+width+' '+(bottom+33)+'" aria-hidden="true">'
+   const height=bottom+(key==='gap'?49:33)
+   let svg='<svg width="100%" height="'+height+'" viewBox="0 0 '+width+' '+height+'" aria-hidden="true">'
    const ticks=levels||[0,max/4,max/2,max*3/4,max]
    for(const [i,label] of ticks.entries()){
      const py=y(levels?i:label)
@@ -112,11 +113,13 @@ function paintPlot(){
      svg+='<line x1="'+left+'" y1="'+py+'" x2="'+right+'" y2="'+py+'" stroke="var(--line)" stroke-dasharray="3 3"/>'+
        '<text x="'+(left-8)+'" y="'+(py+4)+'" text-anchor="end">'+esc(text)+'</text>'
    }
-   const count=Math.min(small?2:4,points.length)
+   const count=Math.min(key==='gap'?(width<360?2:width<615?4:7):small?2:4,points.length)
    for(let i=0;i<count;i++){
      const n=count===1?0:Math.round(i/(count-1)*(points.length-1))
-     const txt=when(points[n].at)
-     svg+='<text x="'+x(n)+'" y="'+(bottom+23)+'" text-anchor="'+(count===1?'middle':i===0?'start':i===count-1?'end':'middle')+'">'+esc(txt)+'</text>'
+     const txt=points[n].label||when(points[n].at)
+     const align=count===1?'middle':i===0?'start':i===count-1?'end':'middle'
+     svg+='<text x="'+x(n)+'" y="'+(bottom+22)+'" text-anchor="'+align+'">'+esc(txt)+'</text>'
+     if(key==='gap')svg+='<text x="'+x(n)+'" y="'+(bottom+38)+'" text-anchor="'+align+'">'+num(points[n].n)+' 次</text>'
    }
    for(let k=0;k<2;k++){
      let line='',markers='',move=true
@@ -126,10 +129,10 @@ function paintPlot(){
        const px=x(i),py=y(value)+(levels?(k===0?-3:3):0)
        line+=(move?'M':'L')+px+' '+py+' ';move=false
        const emphasize=k===1&&p.warn
-       markers+='<circle cx="'+px+'" cy="'+py+'" r="'+(emphasize?4:points.length>28?2.1:3)+'" fill="'+(emphasize?'var(--route-alert)':color[k])+'" stroke="var(--card)" stroke-width=".8"/>'
+       markers+='<circle cx="'+px+'" cy="'+py+'" r="'+(emphasize?4:p.small||points.length>28?2.1:key==='gap'?3.8:3)+'" fill="'+(emphasize?'var(--route-alert)':color[k])+'" stroke="var(--card)" stroke-width=".8"/>'
      }
      svg+='<path d="'+line+'" fill="none" stroke="'+color[k]+'" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round"'+
-       (k===0&&levels||k===1&&key==='grade'?' stroke-dasharray="5 4"':'')+'/>'+markers
+       (k===0&&levels||k===1&&(key==='grade'||key==='gap')?' stroke-dasharray="5 4"':'')+'/>'+markers
    }
    wrap.innerHTML=svg+'<line id="chart-cursor" y1="'+(top-6)+'" y2="'+(bottom+8)+'" stroke="var(--muted)" stroke-dasharray="4 3" style="opacity:0"/></svg>'
    tip.hidden=true

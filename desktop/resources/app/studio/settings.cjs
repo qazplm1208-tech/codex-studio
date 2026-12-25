@@ -6,6 +6,10 @@ const num=(title,minimum,maximum,description)=>({type:'integer',title,minimum,ma
 const models=['gpt-6.3-astra','gpt-6.2-astra','gpt-6.2-sol','gpt-6.1-terra','gpt-6.1-sol','gpt-6-astra','gpt-6-sol','gpt-6-luna','gpt-5.6-luna']
 const pick=(title,entries,description)=>({type:'string',enum:entries,title,description})
 const fields={
+  dynamicBudget:bool('校准上下文用量','仅在完整前缀和工具预览都一致时，用上次的实际输入量替换旧段估算。不会更改模型上限。'),
+  idleTrim:bool('长间隔后精简旧工具输出','默认关闭。只在新用户轮、旧工具未变且预计节省足够时缩短发送副本，保留本机原文。可能影响旧缓存。'),
+  quotaFloor:num('剩余额度保护线（%）',0,100,'任一额度窗口低于或等于保护线，或未取得新鲜读数时，暂停自动订阅抽测。0 关闭保护。'),
+  reduceIdleMemory:bool('后台空闲内存回收','仅在内存紧张、全部窗口在后台且空闲时，整理渲染进程工作集。需要用量统计来判断空闲；回到窗口时可能短暂停顿。'),
   historyIndex:bool('复用本机用量索引','仅缓存匿名计数和额度快照。文件有变化即重读，关闭后从原记录统计。'),
   routeMonitor:bool('路由与响应时间','随正常请求在本机记录模型标识、处理档位和时延。不启用自动换模。需要开启用量统计。'),
   routeIntervalMinutes:num('被动检查间隔（分钟）',1,1440,'应用运行期间定时核对过去 24 小时的本机记录，不发送测试请求。'),
@@ -23,12 +27,12 @@ const fields={
   lazyInputs:bool('按需读取工具正文','复用已经归档的内容，减少本机进程间的重复传输。'),
   checkpointResume:bool('允许精简续接','默认仍打开原会话。预览并确认后才在新会话写入本机笔记。'),
   resumeIdleMinutes:num('间隔分钟数',1,43200,'与输入量门槛同时满足时推荐精简续接。'),
-  resumeMinTokens:num('输入量门槛（Token）',1000,10000000,'仅影响推荐，不会提前压缩或清空历史。'),
+  resumeMinTokens:num('输入量门槛（Token）',1000,10000000,'用于精简续接建议和可选的旧工具精简，不会清空历史。'),
   checkStudioUpdates:bool('启动时检查 Studio 更新','从 GitHub 检查最新正式版，只有确认后才下载。'),
   autoBackup:bool('覆盖升级前自动备份','加密保存变动的配置和必要数据库，不包括完整聊天原件、附件或登录文件。'),
   backupRetention:num('保留备份份数',1,12,'仅在成功创建新快照后清理过期备份。')
 }
-const defaults={historyIndex:true,routeMonitor:true,routeIntervalMinutes:15,probeModel:models[0],lowerModel:'gpt-6-luna',probeEffort:'low',
+const defaults={dynamicBudget:true,idleTrim:false,quotaFloor:10,reduceIdleMemory:true,historyIndex:true,routeMonitor:true,routeIntervalMinutes:15,probeModel:models[0],lowerModel:'gpt-6-luna',probeEffort:'low',
   autoProbe:false,probeEveryMinutes:360,probeDailyLimit:3,usageStats:true,cacheDiagnostics:true,usageRetentionDays:60,deduplicate:true,incrementalDiff:true,
   lazyInputs:true,checkpointResume:true,resumeIdleMinutes:180,resumeMinTokens:160000,
   checkStudioUpdates:true,autoBackup:true,backupRetention:3}
@@ -36,11 +40,11 @@ const group=(title,properties,tool,description)=>({kind:'group',title,items:[
   ...properties.map(property=>({kind:'property',property})),...(tool?[{kind:'tool',tool,description}]:[])
 ]})
 const layout=[
- group('用量统计',['usageStats','usageRetentionDays','historyIndex'],'studio_usage','按日期、模型、服务档位与会话核对用量。'),
- group('路由与速度',['routeMonitor','routeIntervalMinutes','probeModel','lowerModel','probeEffort','autoProbe','probeEveryMinutes','probeDailyLimit'],
+ group('用量统计',['usageStats','usageRetentionDays','historyIndex','reduceIdleMemory'],'studio_usage','按日期、模型、服务档位与会话核对用量。'),
+ group('路由与速度',['routeMonitor','routeIntervalMinutes','probeModel','lowerModel','probeEffort','autoProbe','probeEveryMinutes','probeDailyLimit','quotaFloor'],
    'studio_routes','检查模型标识、响应时间和能力趋势。被动检查不消耗额度。'),
- group('缓存与工具结果',['cacheDiagnostics','deduplicate','incrementalDiff','lazyInputs'],'studio_cache','定位零命中与低命中，检查每次压缩的共同前缀。'),
- group('任务续接',['checkpointResume','resumeIdleMinutes','resumeMinTokens'],'studio_resume','完整打开原会话，或预览一份精简笔记。'),
+ group('缓存与工具结果',['cacheDiagnostics','dynamicBudget','deduplicate','incrementalDiff','lazyInputs'],'studio_cache','分开查看净增长、旧前缀差额、校准误差和各间隔的实际命中率。'),
+ group('任务续接',['checkpointResume','resumeIdleMinutes','resumeMinTokens','idleTrim'],'studio_resume','完整打开原会话，或预览一份精简笔记。'),
  group('更新和备份',['checkStudioUpdates','autoBackup','backupRetention'],'studio_updates','检查更新、核验快照、导出或回退上一版程序。')
 ]
 const schema={type:'object',properties:fields,required:Object.keys(fields)}

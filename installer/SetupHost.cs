@@ -43,6 +43,7 @@ internal static partial class SetupHost {
         public bool ok {get;set;}
         public OfficialInfo package {get;set;}
         public string error {get;set;}
+        public bool cacheDeferred {get;set;}
     }
     public class Installed {
         public string product {get;set;}
@@ -158,7 +159,7 @@ internal static partial class SetupHost {
     }
     static void CheckRunning() {
         if(!Directory.Exists(target))return;
-        foreach(var name in new[]{"Codex Studio","ChatGPT","OfficialDesktop","codex-studio-native","codex-studio-app-server","codex","Skydive","studio-transcribe","studio-dictation-stream"}){
+        foreach(var name in new[]{"Codex Studio","ChatGPT","OfficialDesktop","StudioMemory","codex-studio-native","codex-studio-app-server","codex","Skydive","studio-transcribe","studio-dictation-stream"}){
             foreach(var p in Process.GetProcessesByName(name)){
                 using(p){
                     string exe=null;
@@ -229,8 +230,10 @@ internal static partial class SetupHost {
         Require(!File.Exists(plugin),14,"插件启动记录已存在。");
         File.WriteAllText(plugin,Json.Serialize(new { mcpServers=new { codex_studio_ui=server } }),Utf8);
     }
+    static bool sourceCacheDeferred;
     static OfficialInfo Assemble(string stage,Payload data,Installed original) {
-        var candidate=Under(stage,".studio-stage-"+Guid.NewGuid().ToString("N").Substring(0,16));
+        // 安装临时目录比运行时多一层，缩短候选名以免旧系统的路径限制截断深层依赖。
+        var candidate=Under(stage,".cs-ui-"+Guid.NewGuid().ToString("N").Substring(0,12));
         Directory.CreateDirectory(candidate);
         // 只运行刚刚从可信载荷清单核对过的下载助手，原包不注册到 Windows。
         string helper=Under(stage,@"desktop\resources\app\OfficialDesktop.exe");
@@ -245,6 +248,7 @@ internal static partial class SetupHost {
         Require(floor=="-"||Regex.IsMatch(floor??"", @"^\d+\.\d+\.\d+\.\d+$"),12,"已安装的桌面版本记录异常。");
         var response=Json.Deserialize<Result>(Run(helper,"install "+Quote(candidate)+" "+floor,stage,2100000,null,10));
         var source=response==null?null:response.package;
+        sourceCacheDeferred=response!=null&&response.cacheDeferred;
         Require(source!=null&&response.ok&&source.source=="official-msix-x64"&&
             Regex.IsMatch(source.version??"", @"^\d+\.\d+\.\d+\.\d+$")&&Regex.IsMatch(source.sha256??"", @"^[a-f0-9]{64}$"),
             10,"官方界面的校验记录无效。");
@@ -466,6 +470,7 @@ internal static partial class SetupHost {
             if(Directory.Exists(stage))try{DiscardStage(stage);}catch{}
         }
         string result="已安装 Codex Studio "+BuildInfo.Version+"，界面取自 OpenAI 官方 x64 直链原包 "+source.version+"。";
+        if(sourceCacheDeferred)result+=" 已核验的桌面组件安装成功；本次未更新原包缓存，下一次可能重新下载。";
         if(moved&&original!=null&&original.version!=BuildInfo.Version){
             ForgetSaved(original);
             result+=" 已保留可回退版本 "+original.version+"。";

@@ -227,3 +227,17 @@ dialog p{color:var(--muted);margin:10px 0 21px;line-height:1.7;white-space:pre-l
  .route-chart{padding:13px 11px}
  .route-chart .segment button{padding:4px;font-size:11px}
 }
+/* 本机增量的估计和服务端报告的总量分列。 */
+.cache-stack{display:flex;height:9px;border-radius:6px;background:var(--track);overflow:hidden;margin:13px 0 15px}
+.cache-parts{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}
+.cache-parts strong{display:block;font-weight:550;font-size:17px;font-variant-numeric:tabular-nums}
+.cache-parts .dot{margin-right:6px}
+.gap-table{margin:13px 0 0}
+.gap-table summary{color:var(--blue);font-size:13px;cursor:pointer}
+.gap-table .tablebox{margin-top:10px}
+.metrics+.card{margin-top:14px}
+@media(max-width:500px){
+ .cache-parts{grid-template-columns:1fr;gap:7px}
+ .cache-parts>div{display:flex;align-items:center;justify-content:space-between;gap:8px}
+ .cache-parts strong{font-size:15px}
+}

@@ -13,6 +13,7 @@ const option=process.argv.includes('--code')?'code':'normal'
 const noStats=process.argv.includes('--no-stats')
 const noDiag=process.argv.includes('--no-diagnostics')
 const noRoute=process.argv.includes('--no-route')
+const noBudget=process.argv.includes('--no-budget')
 const single=process.argv.includes('--single-line')
 const increment=single||process.argv.includes('--delta')
 const idleCheck=process.argv.includes('--idle')
@@ -275,6 +276,19 @@ async function go(){
  for(const name of fs.readdirSync(loc)){
    const log=fs.readFileSync(path.join(loc,name),'utf8')
    for(const secret of [marker,threadId,'保留尾段','local_usage_',dirname,'CHANGED_VALUE_47'])assert.ok(!log.includes(secret),'用量数据中不应出现测试正文或原始标识')
+ }
+ if(noBudget){
+   const available=rep.逐响应.filter(r=>r.上下文校准)
+   assert.ok(available.length>0&&available.every(r=>!r.上下文校准.校准&&r.上下文校准.原估算===r.上下文校准.当前估算))
+   console.log('关闭动态校准后恢复本地估算，原文和压缩前缀保持一致。')
+ }else if(increment){
+   const anchored=rep.逐响应.filter(r=>r.上下文校准?.校准)
+   assert.ok(anchored.length>=3,'没有对工具请求完成增量校准')
+   assert.ok(anchored.every(r=>r.上下文校准.当前估算>0))
+   assert.ok(rep.缓存健康.已校准===anchored.length)
+   assert.ok(!rep.逐响应.some(r=>r.压缩后首条&&r.上下文校准?.校准),'切换压缩基线后仍复用了旧段估算')
+   for(const q of rep.逐响应)if(q.未命中拆分)assert.equal(q.未命中拆分.原前缀差额+q.未命中拆分.增长内未命中,q.未命中输入)
+   console.log('服务端口径校准回环通过',variant,'实测锚点复用',anchored.length,'条，切换窗口即失效。')
  }
  assert.ok(!sample.errors.length,'不应有工具异常 '+sample.errors.slice(-1))
  console.log('验证完成',variant,option,sample.n,'次模型响应，1 次压缩，线程恢复、脱敏与回读正常。',path.basename(dirname))

@@ -2,7 +2,7 @@
 const periods={today:'今天',yesterday:'昨天',week:'近 7 天',month:'近 30 天',custom:'自定义'}
 const dimensions={models:'模型与强度',model:'模型总量',speed:'加速与普通',threads:'会话排名',turns:'逐轮明细',
  tasks:'主任务（含子代理）',agents:'子代理',requests:'逐次响应',type:'请求类型',builds:'版本对比',tool:'工具结果',quota:'额度历史'}
-const versions={'':'全部版本',c6:'Studio c6',c5:'Studio c5',c4:'Studio c4',c3:'Studio c3',c1:'c1 计数模块',history:'共享历史补充',upstream:'上游模板'}
+const versions={'':'全部版本',c7:'Studio c7',c6:'Studio c6',c5:'Studio c5',c4:'Studio c4',c3:'Studio c3',c1:'c1 计数模块',history:'共享历史补充',upstream:'上游模板'}
 function stat(label,value,hint,number=true){
  return '<div class="stat"><div class="label">'+esc(label)+'</div><strong title="'+esc(number?num(value):value)+'">'+esc(number?concise(value):value)+'</strong><small>'+esc(hint)+'</small></div>'
 }
@@ -60,23 +60,23 @@ function dashboard(r){
  const h=r.routeHint
  const signal=h&&(h.mismatch||h.conflict)?'<div class="between note warning"><span>近 24 小时自动检查：'+
    num(h.mismatch)+' 条标识不同，'+num(h.conflict)+' 条冲突。</span>'+link('route','查看路由','data-val="routes"')+'</div>':''
- return top+signal+coverage(r.统计覆盖)+(r.历史加速?'<p class="caption">复用本机索引 '+num(r.历史加速.命中)+' 份 · 新读 '+num(r.历史加速.重读)+' 份</p>':'')+quota(r)+breakdown(r)
+ return guardHint(r.allowance)+top+signal+coverage(r.统计覆盖)+(r.历史加速?'<p class="caption">复用本机索引 '+num(r.历史加速.命中)+' 份 · 新读 '+num(r.历史加速.重读)+' 份</p>':'')+quota(r)+breakdown(r)
 }
-function reqRow(x){
+function reqRow(x,offer=false){
  const signs=(x.迹象||[]).map(s=>chip(s)).join(' ')
  const gap=x.请求间隔毫秒==null?'未知':num(x.请求间隔毫秒/1000)+' 秒'
  return '<details class="detail"><summary><div><div class="line">'+chip(x.类型,x.异常?'warn':'')+'<span>'+esc(x.判断)+'</span></div>'+
    '<div class="muted" style="margin-top:5px">'+esc(x.时间)+' · '+esc(x.模型)+' · '+esc(x.强度)+'</div></div>'+
    '<div><b>'+pct(x.命中率百分比)+'</b><div class="caption">未命中 '+concise(x.未命中输入)+'</div></div>'+icon('right')+'</summary>'+
    '<div class="details">'+(signs?'<p>'+signs+'</p>':'')+pairs([
-     ['输入',num(x.输入)],['输出',num(x.输出)],['预计复用',num(x.预估复用)],['实际读取',num(x.缓存读取)],['档位',x.档位],
+     ['输入',num(x.输入)],['输出',num(x.输出)],...requestFacts(x),['预计复用',num(x.预估复用)],['实际读取',num(x.缓存读取)],['档位',x.档位],
      ['连续一致项',x.之前项数==null?'未知':num(x.连续一致项数)+' / '+num(x.之前项数)],
      [x.间隔来源==='未知'?'请求间隔':x.间隔来源,gap],['压缩后首条',x.压缩后首条?'是':'否'],
      ['基础段指纹',x.基础段指纹],['工具指纹',x.工具指纹],['匿名会话',x.会话],['响应编号',x.响应],['轮次',x.轮次],['统计版本',x.版本]
-   ])+'<div class="end" style="margin-top:12px">'+link('thread','查看此会话','data-val="'+esc(x.会话)+'"')+link('route-thread','查看此会话路由','data-val="'+esc(x.会话)+'"')+'</div></div></details>'
+   ])+'<div class="end" style="margin-top:12px">'+(offer?link('resume-check','评估精简续接','data-val="'+esc(x.会话)+'"'):'')+link('thread','查看此会话','data-val="'+esc(x.会话)+'"')+link('route-thread','查看此会话路由','data-val="'+esc(x.会话)+'"')+'</div></div></details>'
 }
 function requests(r){
- return r.records.items.length?'<div class="card">'+r.records.items.map(reqRow).join('')+'</div>'+pager(r.records):
+ return r.records.items.length?'<div class="card">'+r.records.items.map(x=>reqRow(x,r.resumeEnabled&&x.输入>=r.largeInput)).join('')+'</div>'+pager(r.records):
    empty(state.route==='cache'&&state.cache==='issues'?'未发现零命中或异常偏低的记录':'没有匹配的响应','可以切换到其他日期范围。','check')
 }
 function breakdown(r){
@@ -110,12 +110,12 @@ function breakdown(r){
 }
 function cacheReport(r){
  const t=r.压缩合计,a=r.压缩后首条,count=r.统计覆盖.有前缀诊断的请求
- const columns=stat('前缀诊断',count,'共 '+num(r.总计.请求)+' 次响应')+stat('低命中或零命中',r.异常数,'按未命中输入排序')+
+ const columns=stat('前缀诊断',count,'共 '+num(r.总计.请求)+' 次响应')+stat('低命中或零命中',r.异常数,'含首次与压缩后首条')+
    stat('压缩命中率',pct(t.缓存命中率百分比),num(t.请求)+' 次压缩',false)+stat('压缩后平均输入',a.平均每次输入,a.压缩前总输入?'缩短 '+pct(a.输入缩短比例百分比):'暂无配对样本')
  const overview='<div class="metrics card inset">'+columns+'</div>'+(!count?note('当前范围没有可用的前缀指纹。旧版记录仍可核对读取量，不能反推准确首差。'):'')
  const hint='<p class="help">预计复用来自客户端的共同前缀，不代表服务端一定读到缓存。点击一行查看首差、间隔与指纹。</p>'
  const tableHtml=table(['请求类型','次数','输入','缓存读取','未命中','命中率'],r.按请求类型.map(v=>[esc(v.类型),num(v.请求),num(v.输入),num(v.缓存读取),num(v.未命中输入),pct(v.缓存命中率百分比)]))
- return overview+group('请求类型',tableHtml)+group('请求记录',requests(r)+hint,segments({issues:'仅异常',requests:'全部'},state.cache,'which'))+coverage(r.统计覆盖)
+ return guardHint(r.allowance)+overview+healthView(r)+group('请求类型',tableHtml)+group('请求记录',requests(r)+hint,segments({issues:'仅异常',requests:'全部'},state.cache,'which'))+coverage(r.统计覆盖)
 }
 function reportRequest(){
  const cache=state.route==='cache'

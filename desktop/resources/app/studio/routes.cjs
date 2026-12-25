@@ -5,9 +5,10 @@ const fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypt
 const {DatabaseSync}=require('node:sqlite')
 const analysis=require('./route-analysis.cjs')
 const {settings}=require('./settings.cjs')
+const quota=require('./quota.cjs')
 const revision='studio-tasks-v2'
 const minute=60000,age=3*minute
-const labels={config:'无法读取本机配置。',input:'抽测参数无效。',model:'未配置此抽测模型或推理强度。',subscription_only:'当前不是受支持的 ChatGPT 订阅通道，未使用 API。',
+const labels={quota:'额度保护状态变化，请刷新后重新确认。',config:'无法读取本机配置。',input:'抽测参数无效。',model:'未配置此抽测模型或推理强度。',subscription_only:'当前不是受支持的 ChatGPT 订阅通道，未使用 API。',
  login:'请先在原版窗口确认订阅登录状态。',policy:'当前策略不允许此请求。',limit:'订阅额度或服务频率受限。',timeout:'请求超时，不计为低分。',
  transport:'网络连接未完成，不计为低分。',unsupported:'所选模型或请求参数不可用。',routing:'无法确认订阅的工作区路由。',server:'服务暂时不可用。',
  runtime:'内置抽测组件无法启动。',interrupted:'抽测未完整返回，不计分。',format:'回答格式不完整，不计分。',incomplete:'没有完整响应，不计分。',
@@ -78,6 +79,7 @@ function compactRoute(v){
  for(const k of ['reportedTier','requestedTier'])r[k]=analysis.tier(v[k])
  for(const k of ['firstEventMs','firstOutputMs','firstTextMs','elapsedMs','durationMs','attempts','streams'])r[k]=number(v[k])
  r.conflict=v.conflict===true;r.completed=v.completed===true;r.reused=v.reused===true
+ r.endStatus=['completed','failed','incomplete','interrupted','unobserved'].includes(v.endStatus)?v.endStatus:null
  r.transport=v.transport==='ws'?'ws':v.transport==='http'?'http':null
  return r
 }
@@ -106,6 +108,7 @@ function trim(db,now,s){
  db.prepare('DELETE FROM samples WHERE id IN (SELECT id FROM samples ORDER BY at DESC LIMIT -1 OFFSET 4096)').run()
 }
 function summary(ctx,s=cfg(ctx),now=Date.now()){
+ const allowance=quota.current(ctx,s,now)
  return use(ctx,db=>{
    const rows=db.prepare('SELECT at,scheduled,model,effort,seed,reply FROM samples WHERE at>=? AND version=? ORDER BY at DESC LIMIT 4096')
      .all(now-s.usageRetentionDays*analysis.DAY,revision)
@@ -133,7 +136,7 @@ function summary(ctx,s=cfg(ctx),now=Date.now()){
    const current=read(db,'active')
    const running=rows.some(r=>!r.reply&&r.at>now-age)
    const next=s.autoProbe&&canWatch(s)&&current?.key===tickKey(s)?current.next:null
-   return {last,enabled:canWatch(s),nextScan:canWatch(s)&&passive?.at?passive.at+s.routeIntervalMinutes*minute:null,
+   return {last,allowance,enabled:canWatch(s),nextScan:canWatch(s)&&passive?.at?passive.at+s.routeIntervalMinutes*minute:null,
      interval:s.routeIntervalMinutes,model:s.probeModel,effort:s.probeEffort,lowerModel:s.lowerModel,scheduled:s.autoProbe&&canWatch(s),
      every:s.probeEveryMinutes,dailyLimit:s.probeDailyLimit,next,running,today:total,trend:analysis.trend(recent.filter(r=>!r.changed&&r.reason!=='正在抽测…')),
      changed:recent.filter(r=>r.changed).length,
@@ -156,6 +159,10 @@ function engine(ctx,run){
        const current=cfg(ctx)
        if(!canWatch(current)||(run.scheduled&&!current.autoProbe)||current.probeModel!==run.model||current.probeEffort!==run.effort){
          resolve({ok:false,reason:'changed'});return
+       }
+       // 校验大文件期间用户可能切换账号、关闭自动抽测或进入低额度状态。
+       if(!quota.allows(quota.current(ctx,current),run.scheduled,run.quotaAck)){
+         resolve({ok:false,reason:'quota'});return
        }
        const env={CODEX_HOME:ctx.home}
        for(const k of ['USERPROFILE','SystemRoot','WINDIR','SystemDrive','LOCALAPPDATA','APPDATA','PROGRAMFILES','PROGRAMDATA','USERNAME','TEMP','TMP','HOMEDRIVE','HOMEPATH']){
@@ -195,6 +202,8 @@ function reserve(ctx,s,scheduled,now){
      set(db,'active',{key,next})
      const count=db.prepare('SELECT COUNT(*) AS n FROM samples WHERE scheduled=1 AND at>=?').get(start).n
      if(count>=s.probeDailyLimit)return null
+     // 未发送的跳过不占用当日次数。下一周期重新核对，不追补。
+     if(quota.current(ctx,s,now).blocked)return null
    }
    const busy=db.prepare('SELECT 1 FROM samples WHERE reply IS NULL OR at>? LIMIT 1').get(now-15000)
    if(busy){if(scheduled)return null;throw Error('已有抽测在进行或刚结束，请稍后再试。')}
@@ -210,13 +219,17 @@ async function probe(ctx,params={},scheduled=false,now=Date.now()){
  if(!scheduled){
    if(params.accept!==true)throw Error('主动抽测需要先确认订阅用量。')
    if(params.model!==s.probeModel||params.effort!==s.probeEffort)throw Error(labels.changed)
+   const guard=quota.current(ctx,s,now)
+   if(!quota.allows(guard,false,params.quotaAck))throw Error(quota.warning(guard)+' 手动抽测前请确认本次用量。')
  }
  const run=reserve(ctx,s,scheduled,now)
  if(!run)return
+ run.quotaAck=params.quotaAck
  let reply
  try{
    const fresh=cfg(ctx)
    if(!canWatch(fresh)||(scheduled&&!fresh.autoProbe)||tickKey(s)!==tickKey(fresh))reply={ok:false,reason:'changed'}
+   else if(!quota.allows(quota.current(ctx,fresh,now),scheduled,run.quotaAck))reply={ok:false,reason:'quota'}
    else reply=safeResult(await (ctx.probe||engine)(ctx,run),run)
  }catch{reply={ok:false,reason:'runtime'}}
  const latest=cfg(ctx)
@@ -274,13 +287,42 @@ function rearm(ctx,changed){
  }
  transaction(ctx,db=>set(db,'active',{key:tickKey(s),next:Date.now()+s.probeEveryMinutes*minute}))
 }
+function memoryStatus(ctx){
+ try{
+   if(!fs.existsSync(path.join(ctx.store,'live-compact','routing-v1')))return null
+   return use(ctx,db=>{
+     const value=read(db,'memoryLast')
+     return value?.state==='trimmed'&&number(value.at)?require('./memory.cjs').sanitize(value,value.at):null
+   })
+ }catch{return null}
+}
+function memoryManager(ctx){
+ const memory=require('./memory.cjs')
+ const claim=now=>transaction(ctx,db=>{
+   const last=read(db,'memoryState')
+   if(last?.until>now&&last.until<=now+30000)return null
+   const next=memory.plan(last,now,true)
+   if(!next)return null
+   const owner=crypto.randomBytes(10).toString('hex')
+   set(db,'memoryState',{...last,owner,until:now+30000})
+   return {owner,...next}
+ })
+ const save=(slot,value)=>transaction(ctx,db=>{
+   if(read(db,'memoryState')?.owner!==slot.owner)return
+   set(db,'memoryState',value)
+   if(value.state==='trimmed')set(db,'memoryLast',value)
+ })
+ return memory.manager(ctx,claim,save)
+}
 function start(ctx){
+ const memory=memoryManager(ctx)
  let stopped=false,timer=null
  const schedule=ms=>{if(!stopped){timer=setTimeout(tick,ms);timer.unref?.()}}
  const tick=async()=>{
+   try{if(!stopped)void memory(cfg(ctx)).catch(()=>{})}catch{}
    try{await periodic(ctx)}catch{}finally{schedule(60000)}
  }
  schedule(9500)
  return ()=>{stopped=true;clearTimeout(timer)}
 }
-module.exports={revision,rearm,probe,scan,brief,summary,periodic,start,labels,engine,safeResult}
+module.exports={revision,rearm,memoryStatus,probe,scan,brief,summary,periodic,start,labels,engine,safeResult}

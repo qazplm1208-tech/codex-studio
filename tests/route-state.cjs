@@ -99,6 +99,10 @@ async function test(){
  await assert.rejects(routes.probe(ctx,{accept:false},false,t0))
  await assert.rejects(routes.probe(ctx,{accept:true,model:alternate,effort:'low'},false,t0))
  assert.equal(probeCount,0)
+ await assert.rejects(routes.probe(ctx,{accept:true,model:expected,effort:'low'},false,t0+17*min),/额度/)
+ // 其余断言测试计时与互斥，额度保护的独立用例另行运行。
+ assert.equal(defaults.quotaFloor,10)
+ change(root,{quotaFloor:0})
  const m=await routes.probe(ctx,{accept:true,model:expected,effort:'low'},false,t0+17*min)
  assert.equal(m.grade.score,87.5);assert.equal(probeCount,1)
  await assert.rejects(routes.probe(ctx,{accept:true,model:expected,effort:'low'},false,t0+17*min+1000))

@@ -2,6 +2,7 @@
 // 仅读本机用量；合并模式优先采用专用后台记录，补充历史中缺失的响应。
 const fs=require('node:fs'),path=require('node:path'),os=require('node:os')
 const {DatabaseSync}=require('node:sqlite')
+const metrics=require('./cache-metrics.cjs')
 const schema=['input','cached','write','output','reasoning','total']
 const day=d=>[d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-')
 const localTime=n=>day(new Date(n))+' '+new Date(n).toTimeString().slice(0,8)
@@ -91,6 +92,10 @@ function describe(x,prev){
  const gap=small(c?.gapMs)??(prev&&x.at>=prev.at?x.at-prev.at:null)
  const after=c?.afterCompact===true||(!c&&prev?.kind==='compact')||(!c&&prev?.kind==='historical')
  const signs=[]
+ const finish=metrics.ending(x)
+ if(finish==='interrupted')signs.push('可继续的流中断')
+ if(finish==='unknown')signs.push('结束标记未确认')
+ if(finish==='failed')signs.push('响应未完成')
  if(after)signs.push('压缩后的首条')
  if(c?.modelChanged)signs.push('模型变化')
  if(c?.tierChanged)signs.push('服务档位变化')
@@ -109,7 +114,8 @@ function describe(x,prev){
  if(equal&&severity(x,c))reason+='；仅凭客户端不能确定未命中的原因'
  return {时间:localTime(x.at),会话:x.thread.slice(0,12),轮次:x.turn.slice(0,12),响应:x.response.slice(0,12),版本:versionLabel(x),类型:kinds[x.kind],
    模型:modelName(x.model),强度:safe(x.effort),档位:safe(x.tier),输入:x.input,缓存读取:x.cached,未命中输入:x.input-x.cached,输出:x.output,合计:x.total,
-   命中率百分比:x.input?round(x.cached*100/x.input):null,已实测前缀:!!c,请求间隔毫秒:gap,间隔来源:small(c?.gapMs)!=null?'上次响应至请求':gap!=null?'两次响应间隔':'未知',
+   命中率百分比:x.input?round(x.cached*100/x.input):null,未命中拆分:metrics.split(x,c),上下文校准:metrics.budget(x),流状态:finish,
+   已实测前缀:!!c,请求间隔毫秒:gap,间隔来源:small(c?.gapMs)!=null?'上次响应至请求':gap!=null?'两次响应间隔':'未知',
    基础段指纹:digest(c?.baseSig),工具指纹:digest(c?.toolsSig),之前项数:small(c?.previousItems),连续一致项数:small(c?.matchedItems),首差项:where,
    首差类别:category,压缩后首条:!!after,预估复用:small(c?.expectedRead),判断:reason,迹象:signs,异常:severity(x,c)}
 }
@@ -117,6 +123,7 @@ function stats(options,catalog){
  const choices={native:'Studio 后台用量',history:'共享目录历史记录（不含未写入历史的后台用量）',merged:'后台与共享历史交叉核对（相同响应只计一次）'}
  const summary={读取来源:choices[options.mode],开始日期:options.since,结束日期:options.until,忽略重复:0,忽略异常:0,无法读取的文件:0}
  const coverage={候选会话:0,可读会话:0,压缩文件:0,不可读会话:0,部分可读会话:0,有用量会话:0,可读率百分比:null,后台独有:0,历史独有:0,两边均有:0,计数冲突:0}
+ const health=metrics.meter()
  const seen=new Map(),snapshots=new Map(),parents=new Map(catalog?.parents||[])
  const identify=(id)=>{
    const chain=new Set()
@@ -204,6 +211,7 @@ function stats(options,catalog){
     const task=group(taskMap,parent+'/'+(isId(x.root)?x.root:x.turn));add(task,x)
     task.子代理请求=(task.子代理请求||0)+(x.role==='agent'?1:0)
     const c=x.cache?.schema===1?x.cache:null
+    health.record(x,c,prior)
     if(c){
       diag++
       for(const [name,val] of Object.entries(c.tools||{})){
@@ -252,7 +260,7 @@ function stats(options,catalog){
     const t=windows.get(key)
     windows.set(key,{额度组:q.limit,窗口分钟:q.minutes,窗口:q.mode,最早已用百分比:t?.重置毫秒===q.reset?t.最早已用百分比:q.used,已用百分比:q.used,剩余百分比:q.remaining,重置毫秒:q.reset,重置时间:q.reset?localTime(q.reset):null,记录时间:localTime(q.at)})
   }
-  const ret={...summary,统计覆盖:{...coverage,...ct,有前缀诊断的请求:diag},会话数:threads.size,用户轮次及子任务轮次:turns.size,任务轮数:taskMap.size,总计:finish(all),压缩合计:finish(comp),
+  const ret={...summary,缓存健康:health.report(),统计覆盖:{...coverage,...ct,有前缀诊断的请求:diag},会话数:threads.size,用户轮次及子任务轮次:turns.size,任务轮数:taskMap.size,总计:finish(all),压缩合计:finish(comp),
     按请求类型:table(groups,'类型'),按执行者:table(byRole,'执行者'),按模型与强度:table(models,'窗口及构建_指令_模型_强度_服务档位'),按日期:table(dates,'日期').sort((a,b)=>a.日期.localeCompare(b.日期)),
     按版本:table(buildsMap,'版本'),按模型:table(modelTotals,'模型'),按服务档位:table(speed,'档位'),按推理强度:table(efforts,'模型与强度'),按会话:sessions,
     按子代理:sessions.filter(x=>x.身份===roleNames.agent),按主会话归集:table(families,'编号').map(v=>({...v,编号:v.编号.slice(0,12)})),按任务:turnsOf(taskMap),
@@ -398,6 +406,14 @@ function present(r){
    lines.push('','## 零命中的压缩请求','')
    for(const x of r.零命中压缩样本)lines.push('- '+x.时间+' · '+x.会话+' · '+x.类别+' · 输入 '+N(x.输入))
  }
+ const review=r.缓存健康
+ if(review?.完整前缀){
+   lines.push('','## 前缀对照',N(review.完整前缀)+' 条可拆分。估计增长内未命中 '+N(review.增长内未命中)+'，原前缀差额 '+N(review.原前缀差额)+'，其他无法拆分 '+N(review.无法拆分)+'。差额不等于缓存过期。')
+   if(review.已校准)lines.push('实测校准 '+N(review.已校准)+' 条，输入加权绝对误差 '+P(review.原加权误差)+' → '+P(review.校准加权误差)+'。')
+   for(const [label,series] of [['同前缀',review.沿用],['重开',review.重开]]){
+     for(const point of series)if(point.样本)lines.push('- '+label+' · '+point.时段+'：'+N(point.样本)+' 次，零命中 '+N(point.零命中)+' 次，输入命中率 '+P(point.输入命中率)+'。')
+   }
+ }
  const a=r.本地上下文估算
  if(a)lines.push('','## Studio 本地处理','',a.异常||('本地归档 '+N(a.本地归档条数)+' 条，其中完全重复 '+N(a.完全重复)+' 条，连续重叠 '+N(a.连续重叠)+' 条，增量 '+N(a.增量)+' 条。阶段折叠 '+N(a.阶段折叠)+' 次。按归档估算缩短 '+N(a.按当前预览估算缩短Token)+' Token。'),...(a.本地处理次数?['','本地进程间少传 '+N(a.本地管道少传字节)+' 字节，前缀保护跳过 '+N(a.因前缀保护跳过次数)+' 次，生成 '+N(a.诊断预览)+' 份诊断预览。']:[]))
  if(r.指令增量研究){
@@ -411,7 +427,7 @@ lines.push('','命中率按缓存读取量除以输入总量计算。缓存写�
 }
 
 module.exports={parse,stats,collect,present,archiveStats,describe,localUsage}
-const help='用量：--today / --yesterday / --days 7 / --days 30 / --date YYYY-MM-DD / --from YYYY-MM-DD --to YYYY-MM-DD；--merged / --history / --native；--thread 匿名编号 [--family]、--build c6、--turns、--requests、--issues、--study、--top 10、--no-index、--json。'
+const help='用量：--today / --yesterday / --days 7 / --days 30 / --date YYYY-MM-DD / --from YYYY-MM-DD --to YYYY-MM-DD；--merged / --history / --native；--thread 匿名编号 [--family]、--build c7、--turns、--requests、--issues、--study、--top 10、--no-index、--json。'
 if(require.main===module)(async()=>{
  const args=process.argv.slice(2)
  if(args.includes('--help')){console.log(help);return}

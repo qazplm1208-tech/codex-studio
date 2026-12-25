@@ -73,7 +73,7 @@ async function test(){
    assert.equal(p.size,38)
    assert.deepEqual(p.items,details.逐响应.slice().reverse().slice(16*p.index,16*p.index+16))
  }
- const ctx={home:source,sqlite:source,root:base,store,local:dir,version:'0.177.4-c6'}
+ const ctx={home:source,sqlite:source,root:base,store,local:dir,version:'0.177.4-c7'}
  const a=service.usage(ctx,{period:'today',detail:'requests'}),b=service.usage(ctx,{period:'today',detail:'requests'})
  assert.equal(a,b)
  const reply=await a

@@ -44,7 +44,7 @@ const tools=[
  tool('studio_routes','路由与速度',empty,{view:'routes'}),
  tool('studio_route_read','读取本机路由观测',routeParams),
  tool('studio_route_scan','核对已有模型标识',routeParams,{write:true}),
- tool('studio_probe_once','确认后发送一份订阅合成题',req({accept:opt,model:str(72),effort:str(16)},['accept','model','effort']),{write:true,network:true}),
+ tool('studio_probe_once','确认后发送一份订阅合成题',req({accept:opt,model:str(72),effort:str(16),quotaAck:str(12)},['accept','model','effort']),{write:true,network:true}),
  tool('studio_clear_index','只移除本机可再生成的用量索引',req({accept:opt},['accept']),{write:true}),
  tool('studio_cache','查看缓存诊断',empty,{view:'cache'}),
  tool('studio_resume','接续任务',empty,{view:'resume'}),
@@ -64,7 +64,7 @@ const tools=[
 function page(){
  const read=name=>fs.readFileSync(path.join(__dirname,name),'utf8')
  const code=read('ui.js').replace('/* STUDIO_REPORT */',()=>read('report.js')).replace('/* STUDIO_ACTIONS */',()=>read('actions.js'))
-   .replace('/* STUDIO_ROUTES */',()=>read('chart.js')+'\n'+read('route-page.js'))
+   .replace('/* STUDIO_ROUTES */',()=>read('chart.js')+'\n'+read('cache-view.js')+'\n'+read('route-page.js'))
    .replaceAll('__STUDIO_VERSION__',version).replace(/\r\n?/g,'\n')
  const hash=require('node:crypto').createHash('sha256').update(code).digest('base64')
  return read('index.html').replaceAll('__STUDIO_VERSION__',version)
@@ -101,6 +101,16 @@ async function call(ctx,name,args){
      const summary='自动检查 '+stamp+' · 过去 24 小时：'+last.known+' / '+last.total+' 条有返回标识，'+last.mismatch+' 条不同，'+last.lower+' 条疑似降档。'
      data.layout=data.layout.map(group=>({...group,items:group.items.map(item=>
        item.tool==='studio_routes'?{...item,description:summary}:item)}))
+   }
+   const grade=require('./quota.cjs').current(ctx,data.values)
+   const memory=require('./routes.cjs').memoryStatus(ctx)
+   if(memory){
+     data.memory=memory
+   }
+   if(grade.low||data.values.autoProbe&&grade.blocked){
+     const msg=require('./quota.cjs').warning(grade)
+     data.layout=data.layout.map(group=>({...group,items:group.items.map(item=>
+       item.tool==='studio_usage'?{...item,description:msg}:item)}))
    }
    return data
  }

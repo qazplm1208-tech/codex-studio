@@ -1,7 +1,8 @@
 $ErrorActionPreference='Stop'
 $src=$env:STUDIO_CANDIDATE
-if((Split-Path -Leaf $src) -notmatch '^\.studio-stage-[0-9a-f]{16}$'){throw '验证对象必须是独立暂存目录'}
 $studioRoot=Split-Path -Parent $src
+$shortCandidate=(Split-Path -Leaf $src) -match '^\.cs-ui-[0-9a-f]{12}$' -and (Split-Path -Leaf $studioRoot) -match '^\.cs-new-[0-9a-f]{12}$'
+if(!$shortCandidate -and (Split-Path -Leaf $src) -notmatch '^\.studio-stage-[0-9a-f]{16}$'){throw '验证对象必须是独立暂存目录'}
 $env:CODEX_CLI_PATH=Join-Path $studioRoot 'engine\bin\codex-studio-native.exe'
 $expectedNative=(Get-Content -Raw -LiteralPath (Join-Path $studioRoot 'desktop\resources\app\compact\native.sha256')).Trim()
 if($expectedNative -notmatch '^[0-9a-f]{64}$' -or (Get-FileHash -LiteralPath $env:CODEX_CLI_PATH -Algorithm SHA256).Hash -ne $expectedNative){throw '原版界面专用程序校验失败'}

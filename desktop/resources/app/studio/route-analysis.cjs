@@ -1,6 +1,7 @@
 'use strict'
 // 标识偏离、能力变化、延迟波动是三类不同的观测。禁止用速度、成本或模型自述推断身份。
 const path=require('node:path')
+const {ending}=require('../compact/cache-metrics.cjs')
 const HOUR=3600000,DAY=24*HOUR
 const ranges={'1h':[HOUR,24],'6h':[6*HOUR,24],'24h':[DAY,24],'7d':[7*DAY,28],'30d':[30*DAY,30]}
 const model=s=>typeof s==='string'&&/^(?:gpt-|codex-|o[134](?:-|$))[a-z0-9_.-]{0,66}$/i.test(s)?s.toLowerCase():null
@@ -96,7 +97,7 @@ function trend(series){
 }
 function bucket(at){
  return {at,total:0,known:0,header:0,echo:0,missing:0,conflict:0,mismatch:0,lower:0,headerMismatch:0,
-  tierChanged:0,ordinary:0,unavailable:0,first:[],answer:[],duration:[],output:[],input:0,read:0,out:0}
+  tierChanged:0,ordinary:0,unavailable:0,interrupted:0,unknownEnd:0,first:[],answer:[],duration:[],output:[],input:0,read:0,out:0}
 }
 function count(b,p){
  b.total++
@@ -113,7 +114,9 @@ function count(b,p){
 function consume(b,p){
  count(b,p)
  if(p.kind==='sample')b.ordinary++
- if(p.incomplete)b.unavailable++
+ if(p.finish==='failed')b.unavailable++
+ if(p.finish==='interrupted')b.interrupted++
+ if(p.finish==='unknown')b.unknownEnd++
  if(p.firstEventMs!==null)b.first.push(p.firstEventMs)
  if(p.firstTextMs!==null)b.answer.push(p.firstTextMs)
  if(p.firstOutputMs!==null)b.output.push(p.firstOutputMs)
@@ -131,7 +134,7 @@ function collector(opts,range,now=Date.now(),filter={},countsOnly=false){
  let focus=null,ambiguous=false
  const [period,slots]=ranges[range],start=now-period,width=period/slots
  const bins=countsOnly?[]:Array.from({length:slots},(_,i)=>bucket(Math.round(start+i*width)))
- const all=bucket(start),models=new Map(),roles=new Map(),slices=[],issues=[],seen=new Set()
+ const all=bucket(start),models=new Map(),roles=new Map(),slices=[],issues=[],flows=[],seen=new Set()
  let old=0,bad=0,skipped=0,events=0,newest=0
  function keep(list,data){
    list.push(data)
@@ -157,10 +160,11 @@ function collector(opts,range,now=Date.now(),filter={},countsOnly=false){
    // 定时核对不建详情表、不复制折线图样本，也不对首字和总耗时反复排序。
    if(countsOnly){count(all,r);return}
    const p={...r,at:x.at,thread:x.thread.slice(0,12),response:x.response.slice(0,12),
-     role:x.role,kind:x.kind,input:x.input,cached:x.cached,tokens:x.output,incomplete:!!x.incomplete,
+     role:x.role,kind:x.kind,input:x.input,cached:x.cached,tokens:x.output,incomplete:!!x.incomplete,finish:ending(x),
      effort:['none','minimal','low','medium','high','xhigh','max','ultra','persistent'].includes(x.effort)?x.effort:null}
    newest=Math.max(x.at,newest)
    keep(slices,p)
+   if(['interrupted','failed','unknown'].includes(p.finish))keep(flows,p)
    if(p.mismatch||p.conflict||p.tierChanged){events++;keep(issues,p)}
    consume(all,p);consume(bins[Math.min(slots-1,Math.floor((p.at-start)/width))],p)
    const modelKey=r.expected||'未标明'
@@ -178,7 +182,7 @@ function collector(opts,range,now=Date.now(),filter={},countsOnly=false){
    const last=list=>list.sort((a,b)=>b.at-a.at).slice(0,80)
    const group=map=>Array.from(map,([label,row])=>({label,...describe(row)})).sort((a,b)=>b.total-a.total).slice(0,32)
    return {range,start,now,newest,all:describe(all),buckets:bins.map(describe),models:group(models),roles:group(roles),
-     recent:last(slices),issues:last(issues),events,old,bad,skipped}
+     recent:last(slices),issues:last(issues),flows:last(flows),events,old,bad,skipped}
  }
  return {read,finish,start,end:now+1}
 }

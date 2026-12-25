@@ -1,9 +1,17 @@
 
 // 路由记录按本条请求中选择的模型对照。轻量子代理和正常的压缩请求默认不计入主会话。
-function routeLineView(p){
+const endings={completed:'已正常结束',interrupted:'中断后可继续',failed:'未完成',unknown:'结束标记缺失',untracked:'未记录'}
+function routeLineView(p,index){
  const role=p.kind==='compact'?'前台压缩':p.kind==='background'?'后台压缩':p.role==='agent'?'子代理':p.role==='internal'?'内部任务':'主会话'
  const title=mlabel(p.expected)+(p.mismatch||p.conflict?' → '+mlabel(p.reported):'')
  const seen=routeLabels[observed(p)]||'证据不足'
+ return '<details class="detail" data-route-row="'+index+'"><summary><div><div class="line"><b>'+esc(title)+'</b>'+chip(seen,routeClass(p))+
+   (p.tierChanged?chip('档位变化','warn'):'')+(['failed','unknown','interrupted'].includes(p.finish)?chip(endings[p.finish],p.finish==='failed'?'warn':''):'')+
+   '</div><div class="caption">'+esc(stamp(p.at))+' · '+role+' · '+routeNames[p.source]+'</div></div><div><strong>'+duration(p.firstTextMs)+'</strong><div class="caption">首字</div></div>'+icon('right')+
+   '</summary><div class="details"></div></details>'
+}
+// 最多 80 条的详情不再全部创建。展开时只渲染当前行，收起即释放。
+function routeDetails(p){
  const signs=p.suggestion==='configured'?'回包符合你指定的较轻对照型号，不证明底层计算资源。':
    p.suggestion==='named'?'同一系列的型号标识变为 mini 或 nano，提示可能降档。':
    p.conflict?'响应头、响应体或不同阶段的模型标识不一致，需要复核。':
@@ -13,17 +21,23 @@ function routeLineView(p){
  const pairs1=pairs([
    ['请求模型',p.expected],['响应头模型',p.header],['响应体模型',p.body],['握手标识',p.connection],
    ['请求档位',p.requestedTier],['返回档位',p.reportedTier],['推理强度',p.effort],['通道',p.transport==='ws'?'WebSocket':p.transport==='http'?'HTTP':'未知'],
-   ['首事件',duration(p.firstEventMs)],['首个输出',duration(p.firstOutputMs)],['首字',duration(p.firstTextMs)],['请求耗时',duration(p.elapsedMs)],
+   ['流结束状态',endings[p.finish]],['首事件',duration(p.firstEventMs)],['首个输出',duration(p.firstOutputMs)],['首字',duration(p.firstTextMs)],['请求耗时',duration(p.elapsedMs)],
    ['请求尝试',num(p.attempts)],['连接复用',p.transport==='ws'?(p.reused?'是':'否'):'—'],
    ['未命中输入',num(p.input-p.cached)],['输出 Token',num(p.tokens)],['匿名会话',p.thread],['响应编号',p.response]
  ])
- return '<details class="detail"><summary><div><div class="line"><b>'+esc(title)+'</b>'+chip(seen,routeClass(p))+
-   (p.tierChanged?chip('档位变化','warn'):'')+(p.incomplete?chip('未完成'):'')+
-   '</div><div class="caption">'+esc(stamp(p.at))+' · '+role+' · '+routeNames[p.source]+'</div></div><div><strong>'+duration(p.firstTextMs)+'</strong><div class="caption">首字</div></div>'+icon('right')+
-   '</summary><div class="details"><p>'+esc(signs)+'</p>'+pairs1+
+ return '<p>'+esc(signs)+'</p>'+pairs1+
    '<div class="end" style="margin-top:12px">'+(state.routeThread?'':link('route-thread','只看这个会话','data-val="'+esc(p.thread)+'"'))+
-   link('route-usage','查看会话用量','data-val="'+esc(p.thread)+'"')+'</div></div></details>'
+   link('route-usage','查看会话用量','data-val="'+esc(p.thread)+'"')+'</div>'
 }
+function routeRows(r){
+ return state.routeList==='recent'?r.recent:state.routeList==='flows'?r.flows||[]:r.issues
+}
+document.addEventListener('toggle',event=>{
+ const row=event.target
+ if(!row?.isConnected||row.dataset?.routeRow==null||state.route!=='routes'||!state.routeData?.report)return
+ const div=row.querySelector('.details'),data=routeRows(state.routeData.report)[Number(row.dataset.routeRow)]
+ if(div)div.innerHTML=row.open&&data?routeDetails(data):''
+},true)
 function activePanel(s){
  const t=s.trend,today=s.today
  const stateLabel={drop:'能力样本偏低',ceiling:'基线接近满分',collecting:'积累基线中',stable:'未见持续下降'}[t.state]
@@ -34,7 +48,7 @@ function activePanel(s){
  const msg=t.state==='collecting'?'同模型同强度至少需要 8 次基线和 4 次近期有效抽测。重复题面不会增加独立样本数。':
    t.state==='drop'?'近 4 次中至少 3 次较低，且均分降幅达到 '+num(t.threshold)+' 个百分点。该组题表现异常，无法据此确认换模。':
    t.state==='ceiling'?'该组题基线接近满分，对相近型号的区分能力有限。':'未触发持续下降规则。一次答错、响应变慢、推理量变化都不足以认定降级。'
- const budget=s.scheduled?'每 '+num(s.every)+' 分钟 · 今日自动 '+num(today.scheduled)+' / '+num(s.dailyLimit)+' 次'+(today.scheduled>=s.dailyLimit?' · 今日已达上限':s.next?' · 下次 '+stamp(s.next):' · 等待计时'):'自动抽测未开启'
+ const budget=s.scheduled&&s.allowance?.blocked?'定时抽测已暂停':s.scheduled?'每 '+num(s.every)+' 分钟 · 今日自动 '+num(today.scheduled)+' / '+num(s.dailyLimit)+' 次'+(today.scheduled>=s.dailyLimit?' · 今日已达上限':s.next?' · 下次 '+stamp(s.next):' · 等待计时'):'自动抽测未开启'
  const head='<div class="between"><div class="line"><b>'+esc(mlabel(s.model))+'</b>'+chip(({low:'低',medium:'中',high:'高'})[s.effort])+
     chip(stateLabel,t.state==='drop'?'warn':'')+'</div>'+btn('probe-now',s.running?'正在抽测…':'订阅抽测…','',s.running||!s.enabled?'disabled':'','chart')+'</div>'
  const recent=s.samples.slice(0,10)
@@ -81,16 +95,17 @@ function routePage(data){
   a.total&&a.known===0?note('当前时段没有逐响应的模型标识，无法判断是否换模。'):
   a.total===0?note('此范围内还没有可用的路由记录。请检查筛选条件，或用 c6 开始新的请求。'):
   '<p class="help">'+esc(uncertain)+'</p>'
- const observed=state.routeList==='recent'?r.recent:r.issues
- const details=group('请求记录',observed.length?'<div class="card">'+observed.map(routeLineView).join('')+'</div><p class="help">按时间倒序，最多列出 80 条。档位变化不等同于换模。</p>':
-    empty('没有符合条件的观测',state.routeList==='recent'?'换一个时段或请求范围试试。':'同一请求可能有多项变化。','list'),
-    segments({recent:'最近',events:'有变化'},state.routeList,'route-list'))
+ const observed=routeRows(r)
+ const states='<div class="help">流中断后可继续 '+num(a.interrupted)+' · 未完成 '+num(a.unavailable)+' · 结束标记缺失 '+num(a.unknownEnd)+'。旧版缺失标记不算请求失败。</div>'
+ const details=group('请求记录',states+(observed.length?'<div class="card">'+observed.map(routeLineView).join('')+'</div><p class="help">按时间倒序，最多列出 80 条。档位变化不等同于换模。</p>':
+    empty('没有符合条件的观测',state.routeList==='recent'?'换一个时段或请求范围试试。':'同一请求可能有多项变化。','list')),
+    segments({recent:'最近',events:'有变化',flows:'流状态'},state.routeList,'route-list'))
  const help='<div class="help">'+(a.missing?num(a.missing)+' 条缺少本次标识。':'')+(r.old?num(r.old)+' 条旧记录未采集，未参与计算。':'')+(r.unread||r.bad?' 不可读文件 '+num(r.unread)+'，格式异常 '+num(r.bad)+'。':'')+
   (r.all.conflict||r.all.mismatch?' '+esc(uncertain):'')+'</div>'
  const timeRows=r.models.map(d=>[esc(mlabel(d.label)),num(d.total),num(d.known),pct(d.pct),duration(d.first.median),duration(d.answer.median),duration(d.duration.median)])
  const timing=r.models.length?group('按请求模型比较',table(['型号','响应','有标识','差异率','首事件','首字','完成时间'],timeRows)+'<p class="help">时延取中位数，包含网络和服务端处理时间。首字只统计收到文本增量的响应。</p>'):''
  const last=s.last?'<div class="caption">最近'+(s.last.automatic?'定时':'手动')+'检查 '+esc(stamp(s.last.at))+' · '+esc(routeRanges[s.last.range]||'')+' · '+num(s.last.known)+' 条可对照</div>':''
- return head+filter+overview+alert+chartShell(r,s)+help+(state.chart==='grade'?activePanel(s)+timing+details:timing+activePanel(s)+details)+last
+ return head+filter+overview+guardHint(s.allowance,s.scheduled)+alert+chartShell(r,s)+help+(state.chart==='grade'?activePanel(s)+timing+details:timing+activePanel(s)+details)+last
 }
 async function loadRoute(){
  const force=state.manual
@@ -131,11 +146,13 @@ async function routeAction(action,val){
  }
  if(action==='probe-now'){
    const s=state.routeData.status
-   if(!await ask('使用一次订阅抽测？',mlabel(s.model)+' · '+({low:'低',medium:'中',high:'高'})[s.effort]+'推理强度。\n只发送预置合成题，不包含聊天、文件或项目内容。会消耗订阅额度，测试失败也可能已经计量。','发送合成题'))return
+   const quotaAck=s.allowance?.blocked?(s.allowance.low?'low':'unknown'):'ok'
+   const warning=guardText(s.allowance,true)
+   if(!await ask(warning?'仍要消耗订阅额度抽测？':'使用一次订阅抽测？',(warning?warning+'\n':'')+mlabel(s.model)+' · '+({low:'低',medium:'中',high:'高'})[s.effort]+'推理强度。\n只发送预置合成题，不包含聊天、文件或项目内容。会消耗订阅额度，测试失败也可能已经计量。','发送合成题'))return
    const button=document.querySelector('[data-act="probe-now"]')
    if(button){button.textContent='正在抽测…';button.disabled=true}
    let reply
-   try{reply=await call('studio_probe_once',{accept:true,model:s.model,effort:s.effort})}
+   try{reply=await call('studio_probe_once',{accept:true,model:s.model,effort:s.effort,quotaAck})}
    catch(error){if(button){button.textContent='订阅抽测…';button.disabled=false}throw error}
    state.chart='grade';await refresh(true)
    toast(reply.grade?'本次答对 '+reply.grade.correct+' / 8 项，额外用量 '+num(reply.usage?.total)+' Token。':reply.reason||'本次没有有效评分。')

@@ -187,8 +187,8 @@ function protectPrefix(rows,proposal,total,options){
  const first=cuts[0].doc
  if(!Number.isFinite(first.prefix))return false
  const reclaimed=rows.filter(r=>r.seq<first.seq).reduce((n,r)=>n+Math.max(0,Math.ceil(r.bytes/4)-r.tokens),0)
- const keep=Math.max(0,first.prefix-reclaimed)
- const saved=cuts.reduce((n,x)=>n+Math.ceil(x.doc.bytes/4)-Math.ceil(Buffer.byteLength(x.text)/4),0)
+ const keep=first.keptPrefix??Math.max(0,first.prefix-reclaimed)
+ const saved=cuts.reduce((n,x)=>n+Math.floor((Math.ceil(x.doc.bytes/4)-Math.ceil(Buffer.byteLength(x.text)/4))*(x.doc.savingRate??1)),0)
  const rewrite=Math.max(0,total-keep-saved)
  return saved>=options.minCutBenefit && saved>=rewrite
 }

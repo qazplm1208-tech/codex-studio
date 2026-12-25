@@ -35,5 +35,9 @@
   "probeDailyLimit": 3,
   "probeModel": "gpt-6.3-astra",
   "probeEffort": "low",
-  "lowerModel": "gpt-6-luna"
+  "lowerModel": "gpt-6-luna",
+  "dynamicBudget": true,
+  "idleTrim": false,
+  "quotaFloor": 10,
+  "reduceIdleMemory": true
 }

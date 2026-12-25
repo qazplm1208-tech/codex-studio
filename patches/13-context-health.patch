@@ -1,0 +1,328 @@
+diff --git a/codex-rs/codex-api/src/studio_signals.rs b/codex-rs/codex-api/src/studio_signals.rs
+--- a/codex-rs/codex-api/src/studio_signals.rs
++++ b/codex-rs/codex-api/src/studio_signals.rs
+@@ -15,6 +15,7 @@
+     output: Option<Instant>,
+     visible: Option<Instant>,
+     end: Option<Instant>,
++    finish: Option<&'static str>,
+     model: Option<String>,
+     requested_tier: Option<String>,
+     transport: Option<&'static str>,
+@@ -107,7 +108,8 @@
+             "firstOutputMs": between(s.sent, s.output),
+             "firstTextMs": between(s.sent, s.visible),
+             "durationMs": between(s.sent, end), "elapsedMs": between(s.opened, end),
+-            "completed": s.end.is_some()
++            "completed": s.finish == Some("completed"),
++            "endStatus": s.finish.unwrap_or("unobserved")
+         }))
+     }
+ }
+@@ -123,6 +125,7 @@
+         s.output = None;
+         s.visible = None;
+         s.end = None;
++        s.finish = None;
+         s.header = None;
+         s.connection = None;
+         s.body = None;
+@@ -169,7 +172,21 @@
+             let diff2 = put(&mut s.body, from_body);
+             s.changed |= diff1 || diff2;
+             if speed.is_some() { s.tier = speed; }
+-            if kind == "response.completed" { s.end = Some(now); }
++            // interrupted 在上游属于可继续的响应。只记录分类，不保存服务端错误正文。
++            let status = match kind {
++                "response.completed" => Some("completed"),
++                "response.incomplete" => {
++                    let interrupted = response.and_then(|r| r.get("incomplete_details"))
++                        .and_then(|d| d.get("reason")).and_then(Value::as_str) == Some("interrupted");
++                    Some(if interrupted { "interrupted" } else { "incomplete" })
++                }
++                "response.failed" => Some("failed"),
++                _ => None,
++            };
++            if let Some(status) = status {
++                s.finish = Some(status);
++                s.end = Some(now);
++            }
+         }
+     });
+ }
+diff --git a/codex-rs/core/src/studio_budget.rs b/codex-rs/core/src/studio_budget.rs
+new file mode 100644
+--- /dev/null
++++ b/codex-rs/core/src/studio_budget.rs
+@@ -0,0 +1,164 @@
++//! 只给 Studio 的本地精简策略校准预算。模型上限、服务端计量和原生压缩触发器均不变。
++//! 每个会话只留一组数字与进程内前缀指纹。原文、提示和身份均不落入计量记录。
++use codex_protocol::models::ResponseItem;
++use codex_protocol::protocol::{RateLimitSnapshot, RateLimitWindow};
++use serde::Deserialize;
++use serde_json::{Value, json};
++use std::hash::{BuildHasher, Hasher, RandomState};
++use std::sync::{LazyLock, Mutex};
++
++static SEED: LazyLock<RandomState> = LazyLock::new(RandomState::new);
++
++#[derive(Deserialize)]
++pub(crate) struct Receipt {
++    pub(crate) seal: String,
++    local: i64,
++    estimate: i64,
++    anchored: bool,
++    added: i64,
++    idle: i64,
++}
++
++#[derive(Clone)]
++pub(crate) struct Input {
++    scope: u64,
++    count: usize,
++    digest: u64,
++    raw: i64,
++    rows: usize,
++}
++
++struct Pending {
++    turn: String,
++    input: Input,
++    receipt: Receipt,
++}
++
++#[derive(Clone)]
++struct Observed {
++    input: Input,
++    tokens: i64,
++    seal: String,
++    at: i64,
++}
++
++#[derive(Default)]
++struct State {
++    previous: Option<Observed>,
++    pending: Option<Pending>,
++    quota: Option<Value>,
++}
++
++#[derive(Default)]
++pub(crate) struct Book(Mutex<State>);
++
++fn limit(window: Option<&RateLimitWindow>, kind: &str) -> Option<Value> {
++    let w = window?;
++    let minutes = w.window_minutes?;
++    if !(1..=527040).contains(&minutes) || !w.used_percent.is_finite() || w.used_percent < 0.0 {
++        return None;
++    }
++    Some(json!({
++        "kind": kind, "minutes": minutes, "used": w.used_percent.min(100.0),
++        "reset": w.resets_at.and_then(|s| s.checked_mul(1000)),
++    }))
++}
++
++impl Book {
++    // 只接收来自本次会话的实际额度事件。不能用之后的 token_count 重放刷新时间戳。
++    pub(crate) fn note_quota(&self, snapshot: &RateLimitSnapshot) {
++        if !matches!(snapshot.limit_id.as_deref(), None | Some("codex")) {
++            return;
++        }
++        let windows: Vec<_> = [
++            limit(snapshot.primary.as_ref(), "primary"),
++            limit(snapshot.secondary.as_ref(), "secondary"),
++        ].into_iter().flatten().collect();
++        if !windows.is_empty() && let Ok(mut state) = self.0.lock() {
++            state.quota = Some(json!({
++                "at": chrono::Local::now().timestamp_millis(),
++                "windows": windows,
++            }));
++        }
++    }
++
++    pub(crate) fn quota(&self) -> Option<Value> {
++        self.0.lock().ok()?.quota.clone()
++    }
++
++    pub(crate) fn reset_pending(&self) {
++        if let Ok(mut state) = self.0.lock() {
++            state.pending = None;
++        }
++    }
++
++    pub(crate) fn plan(
++        &self, base: &str, model: &str, provider: &str, window: Option<i64>,
++        items: &[ResponseItem], raw: i64, rows: usize,
++    ) -> Option<(Input, Value)> {
++        if raw <= 0 || rows == 0 || items.len() > 32768 {
++            return None;
++        }
++        let prior = self.0.lock().ok()?.previous.clone();
++        let scope = SEED.hash_one((base, model, provider, window));
++        let mut running = SEED.build_hasher();
++        let mut anchor = Value::Null;
++        for (pos, item) in items.iter().enumerate() {
++            // 在替换前核对旧输入，包括工具以外的开发者指令、文本和多媒体。
++            let (mark, bytes) = crate::studio_diagnostics::item_stamp(item)?;
++            running.write_u64(mark);
++            running.write_u64(bytes);
++            if let Some(old) = prior.as_ref()
++                && pos + 1 == old.input.count
++                && scope == old.input.scope
++                && old.input.digest == running.finish()
++                && old.input.raw <= raw
++                && old.input.rows <= rows
++            {
++                anchor = json!({
++                    "input": old.tokens, "raw": old.input.raw, "rows": old.input.rows,
++                    "seal": old.seal, "at": old.at,
++                });
++            }
++        }
++        let snapshot = Input { scope, count: items.len(), digest: running.finish(), raw, rows };
++        Some((snapshot, anchor))
++    }
++
++    pub(crate) fn stage(&self, turn: &str, input: Input, receipt: Receipt) {
++        let numbers = [receipt.estimate, receipt.local, receipt.added, receipt.idle];
++        if receipt.seal.len() != 64 || !receipt.seal.bytes().all(|b| b.is_ascii_hexdigit())
++            || numbers.iter().any(|n| !(0..=1_000_000_000).contains(n))
++            || receipt.local == 0 || receipt.estimate == 0
++        {
++            return;
++        }
++        if let Ok(mut state) = self.0.lock() {
++            state.pending = Some(Pending { turn: turn.into(), input, receipt });
++        }
++    }
++
++    pub(crate) fn complete(&self, turn: &str, kind: &str, tokens: i64, incomplete: bool) -> Option<Value> {
++        let mut state = self.0.lock().ok()?;
++        if kind == "background" { return None; }
++        if kind != "sample" {
++            state.previous = None;
++            state.pending = None;
++            return None;
++        }
++        // 丢弃错轮、取消、无效用量及不再匹配的旧基线。下一条有效响应会重新校准。
++        state.previous = None;
++        let pending = state.pending.take()?;
++        if incomplete || pending.turn != turn || !(1..=1_000_000_000).contains(&tokens) {
++            return None;
++        }
++        let r = pending.receipt;
++        state.previous = Some(Observed {
++            input: pending.input, tokens, seal: r.seal, at: chrono::Local::now().timestamp_millis(),
++        });
++        Some(json!({
++            "v": 1, "local": r.local, "estimate": r.estimate, "anchored": r.anchored,
++            "added": r.added, "idle": r.idle,
++        }))
++    }
++}
+diff --git a/codex-rs/core/src/studio_diagnostics.rs b/codex-rs/core/src/studio_diagnostics.rs
+--- a/codex-rs/core/src/studio_diagnostics.rs
++++ b/codex-rs/core/src/studio_diagnostics.rs
+@@ -42,6 +42,12 @@
+     Some(Mark { value: writer.hash.finish(), bytes: writer.size, category })
+ }
+
++// 原始条目指纹仅在本进程使用，不向归档、报告或模型暴露。
++pub(crate) fn item_stamp(item: &ResponseItem) -> Option<(u64, u64)> {
++    let item = mark(item, "history")?;
++    Some((item.value, item.bytes))
++}
++
+ #[derive(Default, Serialize)]
+ struct Tool {
+     calls: u64,
+@@ -97,7 +103,7 @@
+     last_compaction: Option<i64>,
+ }
+ #[derive(Default)]
+-pub(crate) struct Meter(Mutex<Lane>);
++pub(crate) struct Meter(Mutex<Lane>, crate::studio_budget::Book);
+
+ struct Context {
+     meter: Arc<Meter>,
+@@ -242,6 +248,7 @@
+         summary["prior"] = json!(prev.kind);
+         summary["gapMs"] = json!(at.saturating_sub(prev.at).max(0));
+         summary["previousItems"] = json!(old.marks.len());
++        summary["previousInput"] = json!(prev.input);
+         summary["matchedItems"] = json!(matched);
+         summary["firstDiff"] = if control.is_some() {json!(0)} else if same < old.marks.len() {json!(same+1)} else {Value::Null};
+         summary["change"] = json!(first_diff);
+@@ -262,6 +269,8 @@
+ }
+
+ impl Meter {
++    pub(crate) fn budget(&self) -> &crate::studio_budget::Book { &self.1 }
++
+     pub(crate) fn route(&self, turn: &str, kind: &str) -> Option<Value> {
+         let mut state = self.0.lock().ok()?;
+         let i = state.routes.iter().position(|(t, lane, _)| t == turn && *lane == kind)?;
+diff --git a/codex-rs/core/src/studio_usage.rs b/codex-rs/core/src/studio_usage.rs
+--- a/codex-rs/core/src/studio_usage.rs
++++ b/codex-rs/core/src/studio_usage.rs
+@@ -145,7 +145,7 @@
+     let meter = session.studio_meter().await;
+     let diagnostic = meter.complete(&turn.sub_id, kind, usage.input_tokens, incomplete);
+     let mut event = json!({
+-        "v":1, "at":Local::now().timestamp_millis(), "build":"0.177.4-c6",
++        "v":1, "at":Local::now().timestamp_millis(), "build":"0.177.4-c7",
+         "client": if cfg!(windows) && std::env::current_exe().ok().and_then(|p|p.file_stem().map(|v|v=="codex-studio-native")) == Some(true) {"official"} else {"custom"},
+         "thread":key("thread",&thread), "turn":key("turn",&turn.sub_id), "root":key("root",&turn.root_turn_id()),
+         "response":key("response",response), "role":role, "kind":kind, "model":display_model,
+@@ -155,10 +155,25 @@
+         "write":usage.cache_write_input_tokens, "output":usage.output_tokens,
+         "reasoning":usage.reasoning_output_tokens, "total":usage.total_tokens
+     });
++    let mut unusable = incomplete;
+     if let Some(route) = meter.route(&turn.sub_id, kind) {
++        unusable |= route["endStatus"] != "completed";
+         event["route"] = route;
+     }
+-    if let Some(value) = diagnostic {
++    let receipt = meter.budget().complete(&turn.sub_id, kind, usage.input_tokens, unusable);
++    if turn.config.model_provider_id == "openai" && turn.config.model_provider.is_openai()
++        && turn.config.model_provider.base_url.is_none()
++        && let Some(mut quota) = meter.budget().quota()
++    {
++        let dir = turn.config.codex_home.as_path().to_string_lossy();
++        let normalized = dir.trim_start_matches(r"\\?\").trim_end_matches(['\\', '/']).to_lowercase();
++        quota["scope"] = json!(key("home", &normalized));
++        event["quota"] = quota;
++    }
++    if let Some(mut value) = diagnostic {
++        if let Some(budget) = receipt {
++            value["budget"] = budget;
++        }
+         event["cache"] = value;
+     }
+     // 不持有会话锁。上报或磁盘故障不改变请求结果，也不触发模型重试。
+diff --git a/codex-rs/core/src/session/mod.rs b/codex-rs/core/src/session/mod.rs
+--- a/codex-rs/core/src/session/mod.rs
++++ b/codex-rs/core/src/session/mod.rs
+@@ -6460,6 +6460,9 @@
+     pub(crate) async fn record_rate_limits_info(&self, new_rate_limits: RateLimitSnapshot) {
+         {
+             let mut state = self.state.lock().await;
++            if std::env::var_os("CODEX_STUDIO_LIVE_COMPACT").as_deref() == Some(std::ffi::OsStr::new("1")) {
++                state.studio_meter.budget().note_quota(&new_rate_limits);
++            }
+             state.set_rate_limits(new_rate_limits);
+         }
+     }
+diff --git a/codex-rs/core/src/session/turn.rs b/codex-rs/core/src/session/turn.rs
+--- a/codex-rs/core/src/session/turn.rs
++++ b/codex-rs/core/src/session/turn.rs
+@@ -2355,7 +2355,8 @@
+             crate::studio_compact::project(
+                 &turn_context, &sess.thread_id.to_string(), &step_context.settings.model_info.slug,
+                 step_context.settings.model_info.usable_context_window(),
+-                base_instructions.text.len().div_ceil(4), &mut prompt_input,
++                &base_instructions.text, &mut prompt_input,
++                sess.studio_meter().await.budget(),
+                 &mut studio_projection,
+             ).await;
+         }

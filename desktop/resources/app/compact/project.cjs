@@ -1,5 +1,6 @@
 'use strict'
 const {Planner}=require('./engine.cjs')
+const calibration=require('./budget.cjs')
 const {isThread,strategy,tokens,hash}=require('./vault.cjs')
 const fs=require('node:fs'),path=require('node:path')
 const {TextBank,protect,duplicates,protectPrefix,diagnostics}=require('./context-input.cjs')
@@ -51,9 +52,8 @@ function guardMidTurn(items,total,rows,budget,round){
    const spent=budget.charges.reduce((s,c)=>s+c.rewrite,0)
    const bytesSavedBefore=rows.filter(r=>r.seq<first.seq).reduce((s,r)=>s+tokens(r.text)-r.tokens,0)
    const fallback=total-rows.filter(r=>r.seq>=first.seq).reduce((s,r)=>s+r.tokens,0)
-   const prefix=Math.max(0,Number.isFinite(first.prefix)?first.prefix-bytesSavedBefore:fallback)
-   const before=picked.reduce((s,x)=>s+tokens(x.doc.text),0)
-   const saved=before-picked.reduce((s,x)=>s+tokens(x.text),0)
+   const prefix=first.keptPrefix??Math.max(0,Number.isFinite(first.prefix)?first.prefix-bytesSavedBefore:fallback)
+   const saved=picked.reduce((s,x)=>s+Math.floor((tokens(x.doc.text)-tokens(x.text))*(x.doc.savingRate??1)),0)
    const rewrite=Math.max(0,total-saved-prefix)
    if(saved<8000||saved<rewrite||spent+rewrite>96000||budget.charges.length>=6)return {skip:true}
    if(total<64000&&(prefix<16000||prefix*2<rewrite*3))return {skip:true}
@@ -140,12 +140,12 @@ class Projector{
     let lastCut=-1
     for(const r of rows)if(r.old&&['cut','fold'].includes(r.old.kind))lastCut=r.seq
     const usage=JSON.parse(state.usage||'null')
-    const remaining=rows.reduce((a,r)=>a+Math.max(0,tokens(r.text)-tokens(r.current)),0)
     const window=Number(q.window)||usage?.window||200000
-    const projection=Math.max(1,(Number(q.total)||1)-remaining)
-    const total=Math.max(projection,usage?.totalTokens||0)
+    const budgetPlan=calibration.plan(q,rows,usage,options)
+    const projection=budgetPlan.local,total=budgetPlan.estimate
     const stepKey=hash(JSON.stringify([q.turn,q.model,rows.map(r=>r.key),options.mode,!!state.forceCut]))
     const mid=rows.some(r=>r.group===group)
+    const idle=calibration.idleStatus(q,rows,budgetPlan,options,state,mid)
     if(!session.budget||session.budget.turn!==q.turn)session.budget={turn:q.turn,after:0,next:0,charges:[]}
     const budget=session.budget
     budget.charges=budget.charges.filter(x=>round-x.round<48)
@@ -213,6 +213,18 @@ class Projector{
           stats.reason='缓存前缀保护，本轮跳过小切';stats.protectedPrefix=true;charge=null
        }
     }
+    if(idle){
+       stats.resume=idle.next
+       if(idle.allow&&total<=window){
+          const choices=calibration.idleCandidates(rows,options,round,group,lastCut,planned,preview)
+          const strict={...options,protectPrefix:true,minCutBenefit:Math.max(4096,options.minCutBenefit)}
+          // 即使可能仍命中缓存，也只选预计收益足以覆盖重算的尾段。
+          while(choices.length&&!protectPrefix(rows,newRows.concat(choices),total,strict))choices.shift()
+          if(choices.length){
+            for(const c of choices){planned.add(c.doc.key);newRows.push(c)}
+          }else if(!newRows.some(x=>x.kind==='cut'))stats.protectedPrefix=true
+       }
+    }
     let grant=null,notice
     // 只授权同一已完成阶段中相邻的组，保护最近的工具轮与当前用户输入。
     const authorized=new Set(Array.isArray(decision.foldIds)?decision.foldIds:[])
@@ -236,7 +248,7 @@ class Projector{
              for(const item of newRows){
                const {doc,kind,text,ref}=item
                db.write(thread,doc,kind,text,ref)
-               if(kind!=='stage'&&kind!=='basis'){apply(doc,text);stats[kind]++;if(item.variant==='span')stats.span++;if(item.variant==='body')stats.bodyRepeat++;if(text.includes('诊断候选行 '))stats.diagnostics++}
+               if(kind!=='stage'&&kind!=='basis'){apply(doc,text);stats[kind]++;if(item.variant==='idle')stats.idle=(stats.idle||0)+1;if(item.variant==='span')stats.span++;if(item.variant==='body')stats.bodyRepeat++;if(text.includes('诊断候选行 '))stats.diagnostics++}
              }
           })
           if(charge){budget.charges.push(charge);budget.after=total-charge.saved}
@@ -247,13 +259,14 @@ class Projector{
     for(const r of rows){session.seen.add(r.key);const edit=edits.get(r.index);if(edit)stats.saved+=Math.max(0,tokens(r.text)-tokens(edit.text))}
     if(session.seen.size>10000)session.seen=new Set(rows.map(r=>r.key))
     if(!stats.protectedPrefix&&!stats.reason.startsWith('归档已达到')){
-      stats.reason=stats.span?'已保留同源长文本的全部变更与原文引用':stats.delta?'已发送新增、删除和替换行的差异':stats.repeat||stats.overlap?'已缩短本次读取中的重复文本':stats.ingress||stats.cut?'已完成本地压缩':stats.reused?'沿用已验证的归档预览':stats.stage?'可进行阶段折叠':stats.reason
+      stats.reason=stats.idle?'长间隔后已缩短可回读的历史工具内容':stats.span?'已保留同源长文本的全部变更与原文引用':stats.delta?'已发送新增、删除和替换行的差异':stats.repeat||stats.overlap?'已缩短本次读取中的重复文本':stats.ingress||stats.cut?'已完成本地压缩':stats.reused?'沿用已验证的归档预览':stats.stage?'可进行阶段折叠':stats.reason
     }
     stats.used=edits.size
     stats.current=Math.max(0,Number(q.total)-stats.saved)
+    const receipt=calibration.receipt(q,rows,edits,budgetPlan,stats)
     db.set('UPDATE state SET last=?, modified=?, forceCut=0, grantData=? WHERE thread=?',JSON.stringify(stats),Date.now(),grant?JSON.stringify(grant):null,thread)
     if(options.usageStats){try{db.measure(stats,options.usageRetentionDays)}catch{}}
-    return {edits:[...edits.values()],notice}
+    return {edits:[...edits.values()],notice,...(receipt?{receipt}:{})}
  }
 }
 module.exports={Projector,preview,guardMidTurn}

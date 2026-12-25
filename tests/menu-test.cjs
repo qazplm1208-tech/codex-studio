@@ -107,7 +107,9 @@ async function run(){
  assert.ok(html.includes('sha256-'+crypto.createHash('sha256').update(js).digest('base64')))
  const native=await call(spec.readTool)
  assert.equal(native.layout.length,5)
- assert.equal(Object.keys(native.values).length,21)
+ assert.equal(Object.keys(native.values).length,25)
+ assert.equal(native.values.dynamicBudget,true);assert.equal(native.values.idleTrim,false)
+ assert.equal(native.values.quotaFloor,10);assert.equal(native.values.reduceIdleMemory,true)
  for(const group of native.layout){
   for(const item of group.items){
     if(item.kind==='tool')assert.equal(entry.tools[item.tool]._meta.ui.resourceUri,homeTool._meta.ui.resourceUri)
@@ -120,6 +122,8 @@ async function run(){
  const emptyRoute=await call('studio_route_read',{role:'main',range:'24h'})
  assert.equal(emptyRoute.report.all.total,0)
  assert.equal(emptyRoute.status.scheduled,false)
+ assert.equal(emptyRoute.status.allowance.blocked,true)
+ await assert.rejects(call('studio_probe_once',{accept:true,model:'gpt-6.3-astra',effort:'low'}),/额度/)
  await assert.rejects(call('studio_probe_once',{accept:false,model:'gpt-6.3-astra',effort:'low'}))
  assert.equal((await call('studio_cache')).route,'cache')
  assert.equal((await call('studio_resume')).route,'resume')
@@ -152,7 +156,7 @@ async function run(){
  assert.equal(filtered.report.recent[0].thread,usageThread)
  await assert.rejects(call('studio_route_read',{thread:'编号无效'}))
  assert.equal(fs.readFileSync(path.join(home,'config.toml'),'utf8'),config)
- console.log('原版入口协议通过：真实双目录、5 组 21 项原生设置和被动路由观测、应用资源和内置查询；界面调用模型 0 次，另一次本地回环中未暴露应用工具。')
+ console.log('原版入口协议通过：真实双目录、5 组 25 项原生设置和被动路由观测、应用资源和内置查询；界面调用模型 0 次，另一次本地回环中未暴露应用工具。')
 }
 run().catch(e=>{console.error('应用集成验收失败：',e.message.slice(0,210),e.stack.split('\n').find(l=>l.includes('menu-test.cjs'))?.slice(-85));process.exitCode=1})
  .finally(()=>{bridge?.stop();host.closeAllConnections();host.close()})

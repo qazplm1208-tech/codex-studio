@@ -32,6 +32,9 @@ foreach($name in 'Recorder','Dictation','VaultKey'){
 & $Csc /nologo /utf8output /codepage:65001 /target:exe /optimize+ /platform:x64 /reference:System.Web.Extensions.dll /reference:System.IO.Compression.dll /reference:System.Xml.Linq.dll "/win32manifest:$root\installer\SetupHost.manifest" "/out:$($helpers.FullName)\OfficialDesktop.exe" "$root\installer\OfficialDesktop.cs"
 if($LASTEXITCODE){throw '官方原包助手编译失败。'}
 Write-Output '已生成 OfficialDesktop.exe'
+& $Csc /nologo /utf8output /codepage:65001 /target:exe /optimize+ /platform:x64 /reference:System.Management.dll /reference:System.Web.Extensions.dll "/out:$($helpers.FullName)\StudioMemory.exe" "$ui\StudioMemory.cs"
+if($LASTEXITCODE){throw '后台内存助手编译失败。'}
+Write-Output '已生成 StudioMemory.exe'
 if($HelpersOnly){return}
 if($ReleasePaths){
     # 发布构建将诊断中的绝对目录重映射为通用名称，不把开发机目录带入分发文件。

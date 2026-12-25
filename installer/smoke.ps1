@@ -96,17 +96,21 @@ if($initial.checkStudioUpdates -isnot [bool] -or !$initial.checkStudioUpdates){t
 Write-Output '全新安装已默认开启 GitHub 更新提示。'
 if($initial.autoProbe -isnot [bool] -or $initial.autoProbe -or $initial.routeMonitor -ne $true -or $initial.routeIntervalMinutes -ne 15){throw '默认路由检查不符合预期'}
 Write-Output '默认仅启用每 15 分钟本机核对，订阅抽测关闭。'
+if($initial.dynamicBudget -ne $true -or $initial.quotaFloor -ne 10 -or $initial.idleTrim -ne $false -or $initial.reduceIdleMemory -ne $true){throw '校准、配额或旧工具整理的默认值不匹配'}
+Write-Output '动态校准默认打开，额度保护线 10%，长间隔重写默认关闭。'
 if($Integration){
     $saved=$env:LC_RUN_ROOT
     try{
         $env:LC_RUN_ROOT=$destination
+        & (Join-Path $root 'tests\installer-cache.ps1')
+        if(!$?){throw '安装器缓存占用与失败处理回归未通过'}
         & node.exe --no-warnings (Join-Path $root 'tests\run.cjs') --integration
         if($LASTEXITCODE -ne 0){throw '安装后模拟请求测试失败'}
         & node.exe --no-warnings (Join-Path $root 'tests\usage-coverage.cjs')
         if($LASTEXITCODE -ne 0){throw '发行包的双来源用量检查失败'}
         & node.exe --no-warnings (Join-Path $root 'tests\studio-test.cjs')
         if($LASTEXITCODE -ne 0){throw '应用中的维护与设置校验未通过'}
-        foreach($testName in 'launch-test','history-index-test','route-state'){
+        foreach($testName in 'launch-test','history-index-test','route-state','cache-health','quota-guard','memory-governor'){
             & node.exe --no-warnings (Join-Path $root ("tests\"+$testName+'.cjs'))
             if($LASTEXITCODE -ne 0){throw "安装版专项未通过：$testName"}
         }
@@ -114,6 +118,11 @@ if($Integration){
         Assert-PortableInstall
         $priorOptions=[IO.File]::ReadAllBytes($settings)
         try{
+            $initial.dynamicBudget=$false
+            $initial | ConvertTo-Json -Depth 14 | Set-Content -LiteralPath $settings -Encoding utf8NoBOM
+            & node.exe --no-warnings (Join-Path $root 'tests\flow.cjs') --no-budget --delta
+            if($LASTEXITCODE -ne 0){throw '停用动态校准失败'}
+            $initial.dynamicBudget=$true
             $initial.routeMonitor=$false
             $initial | ConvertTo-Json -Depth 14 | Set-Content -LiteralPath $settings -Encoding utf8NoBOM
             & node.exe --no-warnings (Join-Path $root 'tests\flow.cjs') --no-route
@@ -149,7 +158,7 @@ if($Upgrade){
     foreach($name in 'StudioRollback.exe','查看今日用量.cmd','接续任务.cmd','更新和备份.cmd'){
        if(Test-Path -LiteralPath (Join-Path $destination $name)){throw "仍然有独立入口 $name"}
     }
-    foreach($name in 'desktop\resources\app\StudioRollback.exe','desktop\resources\app\studio\server.cjs','desktop\resources\app\studio\registry\plugins\codex-studio\.mcp.json'){
+    foreach($name in 'desktop\resources\app\StudioRollback.exe','desktop\resources\app\StudioMemory.exe','desktop\resources\app\studio\server.cjs','desktop\resources\app\studio\registry\plugins\codex-studio\.mcp.json'){
        if(!(Test-Path -LiteralPath (Join-Path $destination $name) -PathType Leaf)){throw "缺少程序组件 $name"}
     }
     Write-Output '升级前增量备份和本机入口核验通过。'

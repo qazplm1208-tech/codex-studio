@@ -116,7 +116,7 @@ def main():
         put('desktop/resources/app/compact/'+short+'.sha256',content=(records[exe]+'\n').encode('ascii'))
     for name in ['studio-transcribe.exe','studio-dictation-stream.exe']:
         put('desktop/resources/app/'+name,args.binaries/name)
-    for name in ['Recorder.exe','Dictation.exe','VaultKey.exe','OfficialDesktop.exe']:
+    for name in ['Recorder.exe','Dictation.exe','VaultKey.exe','OfficialDesktop.exe','StudioMemory.exe']:
         folder='desktop/resources/app/compact/' if name=='VaultKey.exe' else 'desktop/resources/app/'
         put(folder+name,args.helpers/name)
     put('live-compact.json',ROOT/'live-compact.json')
@@ -143,7 +143,7 @@ def main():
     allow.update({'engine/bin/codex-studio-app-server.exe','engine/bin/codex-studio-native.exe',
         'desktop/Codex Studio.exe','desktop/resources/app/Recorder.exe','desktop/resources/app/Dictation.exe',
         'desktop/resources/app/studio-dictation-stream.exe','desktop/resources/app/studio-transcribe.exe',
-        'desktop/resources/app/compact/VaultKey.exe','desktop/resources/app/OfficialDesktop.exe'})
+        'desktop/resources/app/compact/VaultKey.exe','desktop/resources/app/OfficialDesktop.exe','desktop/resources/app/StudioMemory.exe'})
     if {n for n in records if n.lower().endswith('.exe')}!=allow:
         raise ValueError('可执行文件不在清单内')
     index={'version':VERSION,'files':dict(sorted(records.items())),'pins':pinned['pins']}

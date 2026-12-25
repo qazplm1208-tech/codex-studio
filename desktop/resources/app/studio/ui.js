@@ -145,6 +145,7 @@ async function refresh(soft=false){
 }
 function go(route){
  if(!Object.hasOwn(tabs,route)&&route!=='settings')return
+ if(state.route==='cache'&&route!=='cache'){state.cacheHealth=null;state.chartData=null;routeObserver?.disconnect()}
  if(state.route==='routes'&&route!=='routes'){state.routeData=null;state.chartData=null;routeObserver?.disconnect()}
  if(state.route==='resume'&&route!=='resume'){state.preview=null;state.selected=null;state.search='';state.taskPage=0}
  $('toast').hidden=true;clearTimeout(toastTimer)
@@ -192,6 +193,12 @@ async function click(b){
  const a=b.dataset.act,val=b.dataset.val
  if(state.working)return
  if(a==='route')return go(val)
+ if(a==='gap')return drawGap(val)
+ if(a==='resume-check'){
+   if(!/^[a-f0-9]{8,32}$/.test(val))return
+   state.search=val;state.taskPage=0;state.selected=null;state.preview=null
+   return go('resume')
+ }
  if(a==='reload'){if(!connected)return boot();return refresh()}
  if(a==='settings')return go(state.route==='settings'?'home':'settings')
  if(['chart','route-list','scan-now','probe-now','clear-index','route-thread','route-clear','route-usage'].includes(a))return perform(()=>routeAction(a,val))
@@ -228,6 +235,9 @@ document.addEventListener('change',async e=>{
  if(k){
    if(!el.checkValidity()){el.reportValidity();return}
    const value=el.type==='checkbox'?el.checked:el.tagName==='SELECT'?el.value:el.valueAsNumber
+   if(k==='idleTrim'&&value&&!await ask('允许精简已完成的旧读取？','仅对符合条件的新用户轮生效。它会缩短发送给模型的工具副本，保留原文供回读。若旧缓存仍有效，也可能影响其复用。','允许精简')){
+     el.checked=false;return
+   }
    if(k==='autoProbe'&&value&&!await ask('启用定时订阅抽测？','每次会向当前 ChatGPT 订阅发送一份独立合成题并消耗额度。不会读取或发送原会话、工具结果或附件。','启用抽测')){
      el.checked=false;return
    }

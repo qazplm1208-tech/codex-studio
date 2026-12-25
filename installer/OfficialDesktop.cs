@@ -16,7 +16,7 @@ using System.Xml.Linq;
 
 [assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.8")]
 // 仅从 OpenAI 公开的 Windows x64 直链获取桌面资源。永不注册 MSIX，也不枚举本机已安装的应用。
-internal static class OfficialDesktop {
+internal static partial class OfficialDesktop {
     const string Origin = "https://persistent.oaistatic.com/codex-app-prod/ChatGPT-x64.msix";
     const string Publisher = "CN=50BDFD77-8903-4850-9FFE-6E8522F64D5B";
     const string Channel = "official-msix-x64";
@@ -63,6 +63,84 @@ internal static class OfficialDesktop {
             s.Position=0;return result;
         }
     }
+
+    // 首次安装可能已由用户或另一份安装器下载了文件，却没有配套索引。
+    // 仅当官方实时标记、长度和已验签发布样本的完整摘要全部相符，才允许重建索引。
+    // 换包后本条自动失效。不能单凭同名、同长度或本地记录降低签名要求。
+    const long KnownSize=855231348L;
+    const string KnownTag="\"0x8DF614B1C6697CB\"";
+    const string KnownHash="d98ac5f5b85e76103f81706838c31a6efb944c6ae358f1cfad10b2970bbdf912";
+    static string phase="启动";
+    static int item, length;
+    static bool deferred;
+    static void Phase(string s) {phase=s;item=0;length=0;}
+    static bool Storage(Exception e){return e is IOException||e is UnauthorizedAccessException;}
+    static bool Busy(Exception e){
+        int code=e.HResult&65535;
+        return Storage(e)&&(code==32||code==33||code==1224||code==5);
+    }
+    static T RetryFile<T>(Func<T> work){
+        for(int n=0;;n++){
+            try{return work();}
+            catch(Exception ex){
+                if(!Busy(ex)||n>=5)throw;
+                Thread.Sleep(140*(1<<n));
+            }
+        }
+    }
+    // 只重试尚未创建的文件。已经写入的文件既不覆盖，也不把部分数据当作成功。
+    static FileStream OpenOutput(string target) {
+        return new FileStream(Long(target),FileMode.CreateNew,FileAccess.Write,FileShare.None,65536);
+    }
+    static void RemoveTemp(string file){
+        // 只处理本次随机生成的下载和索引临时文件。清理失败不能遮住原本的错误。
+        try{
+            if(!File.Exists(file)||!Same.Equals(Path.GetDirectoryName(file),Cache))return;
+            Guard(Cache);
+            if(!Regex.IsMatch(Path.GetFileName(file),@"^(download-[0-9a-f]{32}\.msix|index-[0-9a-f]{32}\.json|last-check\.json[0-9a-f]{32}\.tmp)$"))return;
+            if((File.GetAttributes(file)&(FileAttributes.Directory|FileAttributes.ReparsePoint))==0)File.Delete(file);
+        }catch(IOException){}catch(UnauthorizedAccessException){}catch(Failure){}
+    }
+    static void OptionalCache(Action action,bool candidateReady){
+        try{action();}
+        catch(Exception ex){
+            if(!candidateReady||!Storage(ex))throw;
+            // 仅允许在候选界面已完整验签、逐块校验并提取后，跳过非必要缓存写入。
+            deferred=true;
+        }
+    }
+    static string Explain(Exception ex){
+        int code=ex.HResult&65535;
+        if(ex is Failure)return ex.Message;
+        if(ex is WebException){
+            var network=(WebException)ex;
+            if(network.Status==WebExceptionStatus.Timeout)return "官方包网络请求超时，请检查网络或系统代理。";
+            if(network.Status==WebExceptionStatus.ReceiveFailure)return "官方包传输中断，未取得完整数据。";
+            return "无法连接 OpenAI 官方包地址，请检查网络、系统代理与证书。";
+        }
+        if(ex is PathTooLongException||code==206)return "路径过长，请改用更短的本地安装路径。";
+        if(ex is UnauthorizedAccessException||code==5)return "当前用户没有所需的文件访问权限。请检查安装和缓存目录。";
+        if(ex is EndOfStreamException)return "读取时数据提前结束，未取得完整的官方包。";
+        if(ex is InvalidDataException)return "官方原包归档格式或压缩数据异常，不能提取。";
+        if(ex is IOException){
+            switch(code){
+              case 32:case 33:case 1224:return "文件仍被其他程序占用。请关闭正在打开该文件的窗口，稍后重试。";
+              case 39:case 112:case 1295:return "写入时磁盘空间或磁盘配额不足。请检查目标盘和缓存盘。";
+              case 80:case 183:return "暂存位置已有同名文件，为避免覆盖已停止。";
+              case 2:case 3:return "所需文件或临时目录不再存在。请检查路径和系统保护记录。";
+              case 23:case 1392:return "磁盘读取或数据校验失败。请检查磁盘和官方包。";
+              case 123:case 267:return "路径或目录名无效，请使用本地目录。";
+              case 225:case 226:return "Windows 安全防护阻止了文件访问。请查看保护历史记录，勿关闭防护。";
+              default:return "文件读写失败，请根据下方阶段和系统代码排查。";
+            }
+        }
+        return "官方组件验证没有完成，请核对阶段和系统代码。";
+    }
+    static string Diagnostic(Exception e) {
+        var where=phase+(item>0?"，第 "+item+" 项，路径 "+length+" 字符":"");
+        return Explain(e)+" ["+where+" · 0x"+e.HResult.ToString("X8")+"]";
+    }
+
     // 系统为该站点配置代理时遵循系统代理。仅 HTTPS、无凭据、无 Cookie，不接收其他站点的重定向。
     static HttpWebRequest Request(string method,int timeout) {
         var req=(HttpWebRequest)WebRequest.Create(Endpoint);
@@ -75,6 +153,7 @@ internal static class OfficialDesktop {
         req.CachePolicy=new System.Net.Cache.RequestCachePolicy(System.Net.Cache.RequestCacheLevel.NoCacheNoStore);
         return req;
     }
+    sealed class NoRanges : Exception {}
     sealed class Remote {
         internal long Size;
         internal string Tag;
@@ -112,6 +191,7 @@ internal static class OfficialDesktop {
                     Check(res.ResponseUri==Endpoint&&res.Headers[HttpResponseHeader.ETag]==remote.Tag,
                         "下载期间官方安装包已更新，请重试。");
                     if(partial){
+                        if(res.StatusCode==HttpStatusCode.OK&&res.ContentLength==remote.Size)throw new NoRanges();
                         Check(res.StatusCode==HttpStatusCode.PartialContent&&
                               res.Headers["Content-Range"]=="bytes "+cursor+"-"+last+"/"+remote.Size,
                               "官方资源分段范围与请求不匹配。");
@@ -121,7 +201,9 @@ internal static class OfficialDesktop {
                         var buffer=new byte[256*1024];
                         while(cursor<=last){
                             if(watch.Elapsed.TotalMinutes>=28)throw new Failure("官方安装包下载超时。");
-                            int got=input.Read(buffer,0,(int)Math.Min((long)buffer.Length,last-cursor+1));
+                            int got;
+                            try{got=input.Read(buffer,0,(int)Math.Min((long)buffer.Length,last-cursor+1));}
+                            catch(IOException ex){throw new WebException("原包数据流中断。",ex,WebExceptionStatus.ReceiveFailure,null);}
                             if(got==0)throw new EndOfStreamException();
                             lock(file){file.Position=cursor;file.Write(buffer,0,got);}
                             cursor+=got;
@@ -132,7 +214,7 @@ internal static class OfficialDesktop {
             }catch(Exception ex){
                 var fault=ex as WebException;
                 if(fault!=null&&fault.Response!=null)fault.Response.Close();
-                if((fault==null&&!(ex is IOException))||attempt==4)throw;
+                if((fault==null&&!(ex is EndOfStreamException))||attempt==4)throw;
                 if(!partial)cursor=first;
                 Thread.Sleep(400*(attempt+1));
             }
@@ -142,16 +224,26 @@ internal static class OfficialDesktop {
         var watch=Stopwatch.StartNew();
         var disk=new DriveInfo(Path.GetPathRoot(pending));
         Check(disk.AvailableFreeSpace>remote.Size+128L*1024*1024,"缓存目录所在磁盘空间不足。");
-        using(var file=new FileStream(pending,FileMode.CreateNew,FileAccess.ReadWrite,FileShare.None)){
+        Phase("创建下载文件");
+        using(var file=RetryFile(()=>new FileStream(pending,FileMode.CreateNew,FileAccess.ReadWrite,FileShare.None))){
             file.SetLength(remote.Size);
+            Phase("接收官方包数据");
             if(remote.Ranges){
                 int count=checked((int)((remote.Size+Piece-1)/Piece));
-                Parallel.For(0,count,new ParallelOptions{MaxDegreeOfParallelism=6},i=>{
-                    long at=(long)i*Piece;
-                    PieceTo(file,remote,at,Math.Min(remote.Size-1,at+Piece-1),true,watch);
-                });
+                try{
+                    Parallel.For(0,count,new ParallelOptions{MaxDegreeOfParallelism=6},i=>{
+                        long at=(long)i*Piece;
+                        PieceTo(file,remote,at,Math.Min(remote.Size-1,at+Piece-1),true,watch);
+                    });
+                }catch(AggregateException ex){
+                    if(!ex.Flatten().InnerExceptions.All(x=>x is NoRanges||x is EndOfStreamException||
+                        (x is WebException&&((WebException)x).Status==WebExceptionStatus.ReceiveFailure)))throw;
+                    // 部分代理声称支持分段却返回整包，不能把它拼进分段结果。完整重读仍核对标记和长度。
+                    Phase("完整重读官方包");
+                    PieceTo(file,remote,0,remote.Size-1,false,watch);
+                }
             }else PieceTo(file,remote,0,remote.Size-1,false,watch);
-            file.Flush(true);
+            Phase("写入下载文件");file.Flush(true);
         }
     }
 
@@ -271,6 +363,7 @@ Write-Output 'VERIFIED'";
                  @"app\resources\app.asar",@"app\resources\webview.asar",@"app\resources\owl-app.ini"})
                 Check(rows.ContainsKey(name)&&entries[name].Length>0,"官方桌面组件不完整。");
             if(destination!=null){
+                Phase("提取官方组件");
                 string prefix=destination.TrimEnd('\\')+"\\";
                 foreach(var pair in rows){
                     if(!pair.Key.StartsWith(@"app\",StringComparison.OrdinalIgnoreCase))continue;
@@ -279,13 +372,14 @@ Write-Output 'VERIFIED'";
                     Check(!Same.Equals(rel,"studio-version.json"),"官方包不能覆盖本地安装记录。");
                     string target=Path.GetFullPath(Path.Combine(destination,rel));
                     Check(target.StartsWith(prefix,StringComparison.OrdinalIgnoreCase),"官方文件超出候选目录。");
+                    item++;length=target.Length;
                     var parent=Path.GetDirectoryName(target);
-                    Directory.CreateDirectory(Long(parent));
+                    RetryFile(()=>Directory.CreateDirectory(Long(parent)));
                     Guard(parent);
-                    using(var output=new FileStream(Long(target),FileMode.CreateNew,FileAccess.Write,FileShare.None,65536))
+                    using(var output=RetryFile(()=>OpenOutput(target)))
                         VerifyEntry(entries[pair.Key],pair.Value,output);
                 }
-                Signatures(null,destination);
+                Phase("核验桌面组件签名");Signatures(null,destination);
             }
             return version;
         }
@@ -306,15 +400,18 @@ Write-Output 'VERIFIED'";
         catch(InvalidOperationException){return null;}
     }
     static void Replace(string pending,string current) {
-        if(File.Exists(current)){Regular(current);File.Replace(pending,current,null);}
-        else File.Move(pending,current);
+        RetryFile(()=>{
+            if(File.Exists(current)){Regular(current);File.Replace(pending,current,null);}
+            else File.Move(pending,current);
+            return true;
+        });
     }
     static Receipt Inspect(string file,string output,string tag,Version current,bool initial) {
-        Regular(file);
-        using(var input=new FileStream(file,FileMode.Open,FileAccess.Read,FileShare.Read)){
+        Phase("打开官方包");Regular(file);
+        using(var input=RetryFile(()=>new FileStream(file,FileMode.Open,FileAccess.Read,FileShare.Read))){
             Check(input.Length>0&&input.Length<Limit,"官方包体积异常。");
-            Signatures(file,null);
-            string version=ReadPackage(input,null);
+            Phase("核验 MSIX 签名");Signatures(file,null);
+            Phase("核验清单与块表");string version=ReadPackage(input,null);
             Version candidate=new Version(version);
             if(initial&&current!=null)
                 Check(candidate>=current,"官方原包早于现在的桌面版本，已保留现有版本。");
@@ -324,6 +421,7 @@ Write-Output 'VERIFIED'";
                     Check(ReadPackage(input,output)==version,"官方包内容发生变化。");
                 }
             }
+            Phase("核对完整文件摘要");
             return new Receipt{source=Channel,version=version,bytes=input.Length,etag=tag,sha256=Digest(input)};
         }
     }
@@ -336,7 +434,7 @@ Write-Output 'VERIFIED'";
             record.modified=Stamp(Local);
             File.WriteAllText(staging,Json.Serialize(record),Utf8);
             Replace(staging,Index);
-        }finally{if(File.Exists(staging))File.Delete(staging);}
+        }finally{RemoveTemp(staging);}
     }
     static bool online;
     static void SaveStatus(bool ok,string note,Receipt receipt){
@@ -354,18 +452,23 @@ Write-Output 'VERIFIED'";
             }
             string now=DateTime.UtcNow.ToString("o");
             string staging=file+Guid.NewGuid().ToString("N")+".tmp";
-            File.WriteAllText(staging,Json.Serialize(new {checkedAt=now,success=ok?now:last,
-                state=ok?"ok":"failed",version=receipt==null?null:receipt.version,note=note}),Utf8);
-            Replace(staging,file);
+            try{
+                File.WriteAllText(staging,Json.Serialize(new {checkedAt=now,success=ok?now:last,
+                    state=ok?"ok":"failed",version=receipt==null?null:receipt.version,note=note}),Utf8);
+                Replace(staging,file);
+            }finally{RemoveTemp(staging);}
         }catch{}
     }
     static void Result(Receipt receipt,bool changed,string status) {
+        if(deferred)status="官方组件已完整验证。缓存文件暂时无法更新，下次可能重新下载。";
         if(receipt!=null)SaveStatus(true,status,receipt);
-        Console.WriteLine(Json.Serialize(new {ok=true,changed=changed,package=receipt,status=status}));
+        Console.WriteLine(Json.Serialize(new {ok=true,changed=changed,package=receipt,status=status,cacheDeferred=deferred}));
     }
     static string Destination(string p) {
         string dest=Path.GetFullPath(p).TrimEnd('\\');
-        Check(Regex.IsMatch(dest,@"^[A-Za-z]:\\")&&Regex.IsMatch(Path.GetFileName(dest),@"^\.studio-(stage|source)-[0-9a-f]{16}$")&&
+        Check(Regex.IsMatch(dest,@"^[A-Za-z]:\\")&&(Regex.IsMatch(Path.GetFileName(dest),@"^\.studio-(stage|source)-[0-9a-f]{16}$")||
+              (Regex.IsMatch(Path.GetFileName(dest),@"^\.cs-ui-[0-9a-f]{12}$")&&
+               Regex.IsMatch(Path.GetFileName(Path.GetDirectoryName(dest)),@"^\.cs-new-[0-9a-f]{12}$")))&&
               Directory.Exists(dest)&&!Directory.EnumerateFileSystemEntries(dest).Any(),"仅能将官方包解压到空的独立候选目录。");
         Guard(dest);
         return dest;
@@ -384,7 +487,7 @@ Write-Output 'VERIFIED'";
         if(!background&&args[2]!="-")
             Check(Version.TryParse(args[2],out current)&&current.Revision>=0,"已装界面版本号不正确。");
         Check(background||initial||current!=null,"缺少已装界面的版本号。");
-        Guard(Cache);Directory.CreateDirectory(Cache);Guard(Cache);
+        Phase("准备官方包缓存");Guard(Cache);Directory.CreateDirectory(Cache);Guard(Cache);
         using(var mutex=new Mutex(false,@"Local\CodexStudio-Official-X64-01774")){
             bool locked=false;
             try{
@@ -393,12 +496,19 @@ Write-Output 'VERIFIED'";
                     if(local||background){Result(null,false,"官方界面正在下载，暂时使用当前版本。");return;}
                     throw new Failure("另一个进程仍在下载官方包，请稍后重试。");
                 }
-                var prior=Cached();
+                Phase("读取本地缓存");
+                Receipt prior=null;
+                try{prior=RetryFile(()=>Cached());}
+                catch(Exception ex){
+                    // 启动阶段读不到缓存时保留已装窗口，不会把其他目录当成候选原包。
+                    if(!Storage(ex)||local)throw;
+                }
                 if(local){
                     if(prior==null||new Version(prior.version)<=current){
                         Result(prior,false,"暂无已就绪的新界面。");return;
                     }
-                    using(var held=File.OpenRead(Local)){
+                    Phase("核对已下载原包");
+                    using(var held=RetryFile(()=>File.OpenRead(Local))){
                         Check(Digest(held)==prior.sha256,"已缓存原包需要重新下载。");
                         var signed=Inspect(Local,output,prior.etag,current,false);
                         Check(signed.version==prior.version&&signed.sha256==prior.sha256,"已缓存的原包与清单不一致。");
@@ -406,23 +516,40 @@ Write-Output 'VERIFIED'";
                     }
                 }
                 online=true;
+                Phase("在线确认版本");
                 Remote head=Head();
-                bool same=prior!=null&&prior.etag==head.Tag&&prior.bytes==head.Size;
-                if(same){
-                    // 仅后台探测可命中快速路径；它绝不解压、启用或执行缓存文件。
-                    if(background&&prior.modified==Stamp(Local)){
+                bool known=head.Tag==KnownTag&&head.Size==KnownSize;
+                bool same=prior!=null&&prior.etag==head.Tag&&prior.bytes==head.Size&&(!known||prior.sha256==KnownHash);
+                if(same||(known&&File.Exists(Local))){
+                    Phase("读取官方包缓存");
+                    Regular(Local);
+                    if(same&&background&&prior.modified==Stamp(Local)){
                         Result(prior,false,"官方文件标记、长度和修改时间均未变化，已跳过重复扫描。");return;
                     }
-                    using(var held=File.OpenRead(Local)){
-                        if(Digest(held)==prior.sha256){
-                            if(background){
-                                Remember(prior);
+                    FileStream localStream=null;
+                    try{localStream=RetryFile(()=>File.OpenRead(Local));}
+                    catch(Exception ex){
+                        // 无法共享读取缓存时，仍然可以下载到独立临时文件并完成全部校验。
+                        if(!Storage(ex)||background)throw;
+                    }
+                    if(localStream!=null)using(var held=localStream){
+                        string expected=known?KnownHash:prior.sha256;
+                        if(held.Length==head.Size&&Digest(held)==expected){
+                            if(background&&same){
+                                Phase("保存缓存索引");Remember(prior);
                                 Result(prior,false,"官方缓存已重新核验。");return;
                             }
                             var checkedPackage=Inspect(Local,output,head.Tag,current,initial);
-                            Check(checkedPackage.sha256==prior.sha256,"官方原包缓存发生变化。");
-                            Remember(checkedPackage);
-                            Result(checkedPackage,initial||new Version(checkedPackage.version)>current,"已在线确认并验证缓存的官方原包。");return;
+                            Check(checkedPackage.sha256==expected,"官方原包缓存发生变化。");
+                            if(prior!=null&&new Version(checkedPackage.version)<new Version(prior.version))
+                                throw new Failure("官方原包版本回退，保留已缓存的版本。");
+                            Phase("保存缓存索引");
+                            // 已有有效且时间戳吻合的索引时不改它，防止与后台扫描的只读句柄冲突。
+                            if(!same||prior.modified!=Stamp(Local)||prior.version!=checkedPackage.version)
+                                OptionalCache(()=>Remember(checkedPackage),output!=null&&(initial||current==null||new Version(checkedPackage.version)>current));
+                            Result(checkedPackage,initial||(!background&&new Version(checkedPackage.version)>current),
+                                same?"已在线确认并验证缓存的官方原包。":"已核对现有官方包与当前发布样本，无需重复下载。");
+                            return;
                         }
                     }
                 }
@@ -430,18 +557,25 @@ Write-Output 'VERIFIED'";
                 string pending=Path.Combine(Cache,"download-"+id+".msix");
                 string manifest=Path.Combine(Cache,"index-"+id+".json");
                 try{
+                    Phase("下载官方原包");
                     Download(head,pending);
                     var next=Inspect(pending,output,head.Tag,current,initial);
                     Check(next.bytes==head.Size,"官方包下载不完整。");
+                    if(known)Check(next.sha256==KnownHash,"当前官方包与已核验版本的完整摘要不一致。");
                     if(prior!=null&&new Version(next.version)<new Version(prior.version))
                         throw new Failure("官方原包版本回退，保留已缓存的版本。");
-                    next.modified=Stamp(pending);
-                    File.WriteAllText(manifest,Json.Serialize(next),Utf8);
-                    Replace(pending,Local);Replace(manifest,Index);
+                    Phase("发布缓存副本");
+                    OptionalCache(()=>{
+                        next.modified=Stamp(pending);
+                        File.WriteAllText(manifest,Json.Serialize(next),Utf8);
+                        Replace(pending,Local);
+                        Phase("发布缓存索引");
+                        Replace(manifest,Index);
+                    },output!=null&&(initial||current==null||new Version(next.version)>current));
                     Result(next,initial||(!background&&new Version(next.version)>current),"已下载并核验 OpenAI 最新 x64 原包。");
                 }finally{
-                    if(File.Exists(pending))File.Delete(pending);
-                    if(File.Exists(manifest))File.Delete(manifest);
+                    RemoveTemp(pending);
+                    RemoveTemp(manifest);
                 }
             }finally{if(locked)mutex.ReleaseMutex();}
         }
@@ -456,12 +590,9 @@ Write-Output 'VERIFIED'";
         catch(Exception ex){
             var aggregate=ex as AggregateException;
             if(aggregate!=null)ex=aggregate.Flatten().InnerExceptions.First();
-            string message=ex is Failure?ex.Message:ex is WebException?
-                "无法下载 OpenAI 原包，请检查网络或 Windows 系统代理后重试。":
-                ex is UnauthorizedAccessException?"无法访问官方包缓存或候选目录。":
-                ex is IOException?"官方原包不完整或文件被占用，请检查磁盘空间后重试。":"官方包验证没有完成。";
+            string message=Diagnostic(ex);
             SaveStatus(false,message,null);
-            Console.WriteLine(Json.Serialize(new {ok=false,error=message,code=ex.HResult.ToString("X8")}));
+            Console.WriteLine(Json.Serialize(new {ok=false,error=message,code=ex.HResult.ToString("X8"),phase=phase}));
             return 10;
         }
     }

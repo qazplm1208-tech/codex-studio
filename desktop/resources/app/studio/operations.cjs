@@ -58,7 +58,9 @@ async function usage(ctx,a){
  const report=await u.collect(opts,homeDir(ctx),ctx.home)
  const sample={issues:report.缓存异常,requests:report.逐响应,threads:report.按会话,turns:report.按轮次?.reverse(),
      tasks:report.按任务,agents:report.按子代理,models:report.按推理强度,builds:report.按版本,quota:report.额度历史?.reverse()}[detail]
- const result={detail,records:report.响应分页||chunk(sample||[],a.page)}
+ const values=settings(ctx.root).values
+ const result={detail,records:report.响应分页||chunk(sample||[],a.page),缓存健康:report.缓存健康,
+   allowance:require('./quota.cjs').current(ctx,values),resumeEnabled:values.checkpointResume,largeInput:values.resumeMinTokens}
  if(key==='today'&&!a.thread&&!a.build)result.routeHint=require('./routes.cjs').brief(ctx)
  for(const k of ['开始日期','结束日期','最后响应时间戳','统计覆盖','会话数','任务轮数','用户轮次及子任务轮次','总计','压缩合计','压缩后首条',
     '单次响应均值','本地上下文估算','历史加速','异常数','忽略异常','无法读取的文件','额度观测数'])result[k]=report[k]
@@ -72,11 +74,13 @@ function records(ctx){
  if(!fs.existsSync(path.join(ctx.sqlite,'state_5.sqlite')))return {rows:[]}
  return cp.records(ctx.home,ctx.sqlite)
 }
-function list(ctx,a){
+async function list(ctx,a){
  const cp=require('../compact/checkpoint.cjs'),text=(a.search||'').trim().toLowerCase()
- const items=records(ctx).rows.map(r=>({thread:r.tid.slice(0,12),title:cp.clean(r.name||r.title||path.basename(r.cwd||'')||'未命名',102),
+ const items=records(ctx).rows.map(r=>({full:r.tid,thread:r.tid.slice(0,12),title:cp.clean(r.name||r.title||path.basename(r.cwd||'')||'未命名',102),
    time:(r.updated_at||0)*1000})).filter(r=>!text||r.thread.includes(text)||r.title.toLowerCase().includes(text))
- return {...chunk(items,a.page,12),enabled:settings(ctx.root).values.checkpointResume}
+ const page=chunk(items,a.page,12),values=settings(ctx.root).values
+ const allowance=await require('./resume-plan.cjs').annotate(ctx,values,page.items)
+ return {...page,enabled:values.checkpointResume,allowance}
 }
 function select(ctx,a){
  const key=id(a.thread),rows=records(ctx).rows.filter(r=>r.tid.startsWith(key))
@@ -93,11 +97,12 @@ async function preview(ctx,a,record){
    data=await cp.snapshot(ctx.home,record,db)
  }finally{db?.close()}
  const state=data.state,advice=cp.recommend(state,values)
+ const allowance=require('./quota.cjs').current(ctx,values)
  const previous=!!(state.interrupted&&data.lastConfirmed)
  need(!a.confirmed||previous,'没有可用的上次完整记录。')
  const note=cp.render(data,{confirmed:!!a.confirmed})
  const digest=crypto.createHash('sha256').update(record.tid+'\0'+note).digest('hex')
- return {thread:record.tid.slice(0,12),note,digest,confirmed:!!a.confirmed,previous,
+ return {thread:record.tid.slice(0,12),note,digest,allowance,noteBytes:Buffer.byteLength(note),confirmed:!!a.confirmed,previous,
    input:state.input||0,at:state.at,interrupted:state.interrupted,cached:!!data.cached,...advice}
 }
 async function reopen(ctx,a,create){
