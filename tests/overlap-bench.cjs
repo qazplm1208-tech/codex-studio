@@ -37,7 +37,7 @@ function verify(shortened,expected){
  assert.equal(lines.join('\n'),expected,'按引用展开后的正文不一致')
 }
 async function trial(modern,join,loops=short?22:80){
- const key=(modern?'c9':'c8')+(join?'-joined':'')
+ const key=(modern?'c10':'c8')+(join?'-joined':'')
  const p=new Lab(key+'-overlap',modern?root:old)
  const thread='cost',turn='turn'
  const msg={type:'project',thread,turn,wire:2,round:raw.length+1,group:1,total:328000,

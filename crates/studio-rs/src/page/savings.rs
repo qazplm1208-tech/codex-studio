@@ -263,7 +263,7 @@ pub(super) fn tools(r: &V) -> String {
         out.push_str("</div>");
     } else {
         out += &note(
-            "尚无 c9 连续请求的新增量。下面的历史统计会重复计入同一段结果。",
+            "尚无连续请求的新增量。下面的历史统计会重复计入同一段结果。",
             false,
         );
     }

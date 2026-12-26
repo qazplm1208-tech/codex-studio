@@ -1,4 +1,4 @@
-# c9 安装与回退验收。仅向新建的便携测试目录安装，不接受已有用户安装目录。
+# c10 安装与回退验收。仅向新建的便携测试目录安装，不接受已有用户安装目录。
 # smoke 保留可测的独立副本；cleanup 只运行同一份已核验的测试卸载器。
 [CmdletBinding()]
 param(
@@ -53,11 +53,13 @@ if($Mode -ne 'cleanup'){
     if($Mode -eq 'rollback'){
         if(!$Previous){throw '回退验收需要指定上一正式版。'}
         $previousFile=(Resolve-Path -LiteralPath $Previous).Path
-        if((Split-Path -Leaf $previousFile) -cnotmatch '^Codex-Studio-Setup-(0\.177\.4-c[678])-x64\.exe$'){
-            throw '只接受 c6、c7 或 c8 正式安装器。'
+        if((Split-Path -Leaf $previousFile) -cnotmatch '^Codex-Studio-Setup-(0\.177\.4-c[6789])-x64\.exe$'){
+            throw '只接受 c6、c7、c8 或 c9 正式安装器。'
         }
         $previousVersion=$Matches[1]
-        $previousDigest=if($previousVersion -eq '0.177.4-c8'){
+        $previousDigest=if($previousVersion -eq '0.177.4-c9'){
+            '6b817ead59fd264c0ede2a986b1a2d4f526326813e10e9bc5194e1471cae65be'
+        }elseif($previousVersion -eq '0.177.4-c8'){
             'ef4d7a2525c3fd298c26dc9f697ef85c01402a9f04c92d475b21fcba51c51077'
         }elseif($previousVersion -eq '0.177.4-c7'){
             '4fa9182625c83d10520ddf002b21ab388a4c7940a347e9455e1f9cbcba0bcc81'
@@ -377,12 +379,12 @@ if($Mode -eq 'smoke'){
         throw '回退后的配置、旧版插件清单或启动器不一致。'
     }
     $restored=(Get-Content -LiteralPath "$destination\$pluginFile" -Raw|ConvertFrom-Json).mcpServers.codex_studio_ui
-    if($previousVersion -eq '0.177.4-c8'){
+    if($previousVersion -in '0.177.4-c8','0.177.4-c9'){
         if($restored.command -ne "$destination\$appModules\StudioRuntime.exe" -or
            $restored.args.Count -ne 1 -or $restored.args[0] -cne 'mcp' -or
            $restored.cwd -ne "$destination\desktop" -or $restored.env.ELECTRON_RUN_AS_NODE -or
            !(Test-Path -LiteralPath $restored.command -PathType Leaf)){
-            throw 'c8 原生插件清单没有恢复到原安装目录。'
+            throw '原生插件清单没有恢复到原安装目录。'
         }
     }elseif($restored.command -ne "$destination\desktop\Codex Studio.exe" -or
         $restored.args[0] -ne "$destination\$appModules\studio\server.cjs" -or !(Test-Path -LiteralPath $restored.args[0])){

@@ -22,7 +22,7 @@ function main(){
  for(const name of Object.keys(env))if(/^(CODEX_|OPENAI_|CHATGPT_|GH_TOKEN|GITHUB_TOKEN|ELECTRON_|NODE_OPTIONS)/i.test(name))delete env[name]
  Object.assign(env,{LC_RUN_ROOT:config,LC_RUNTIME_EXE:runtime})
  const test=(name,...flags)=>check(process.execPath,['--no-warnings','tests/'+name+'.cjs',...flags],env)
- for(const name of ['studio-test','usage-test','usage-coverage','history-index-test','cache-health','economy-usage','route-state','route-problems','quota-guard','memory-governor'])test(name)
+ for(const name of ['style-contract','studio-test','usage-test','usage-coverage','history-index-test','cache-health','economy-usage','route-state','route-problems','quota-guard','memory-governor'])test(name)
  if(!full){console.log('独立运行时全部通过。');return}
  if(!fs.existsSync(path.join(config,'engine/bin/codex-studio-native.exe')))throw Error('请先装配完整的隔离样本。')
  for(const [name,...flags] of [
@@ -43,6 +43,14 @@ function main(){
    ['--history=upgrade','--custom'],['--history=upgrade','--background'],['--history=upgrade','--custom','--background'],
    ['--history=fresh','--inline'],['--history=custom','--inline'],['--history=upgrade','--long','--inline'],
  ])check(process.execPath,['--no-warnings','tests/compact-prefix.cjs',...flags],env)
+ if(args.includes('--with-c9')||env.STUDIO_C9_ROOT){
+   assert.ok(env.STUDIO_C9_ROOT,'请为跨版本验收提供独立的 STUDIO_C9_ROOT')
+   for(const variant of [[],['--custom']]){
+     for(const [scenario,mode] of [['c9','--inline'],['c9','--background'],['c9-custom','--inline'],['c9-text','--inline'],['c9-cross','--inline']]){
+       test('compact-prefix','--history='+scenario,mode,...variant)
+     }
+   }
+ }
  if(args.includes('--benchmark')){test('bench');test('rust-archive-bench');test('rust-projection-check')}
  console.log('集成测试全部通过，共 '+checks+' 组。')
 }

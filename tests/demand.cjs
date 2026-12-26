@@ -2,6 +2,7 @@
 require('node:fs').mkdirSync(require('node:path').join(__dirname,'.tmp'),{recursive:true})
 const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict'),crypto=require('node:crypto'),http=require('node:http'),zlib=require('node:zlib')
 const {Bridge}=require('./test-bridge.cjs')
+const style=require('./style-contract.cjs')
 const root=path.resolve(process.env.LC_RUN_ROOT||path.resolve(__dirname,'../dist/Codex-0.177.4'))
 const {Compact}=require('./rust-archive-kit.cjs')
 const trial=fs.mkdtempSync(path.join(__dirname,'.tmp/demand-')),home=path.join(trial,'home'),cwd=path.join(trial,'cwd')
@@ -20,7 +21,8 @@ const server=http.createServer(async(req,res)=>{
    const n=measurements.length+1
    const txt=JSON.stringify(p.input)
    const types=(p.input||[]).filter(i=>i.type==='message').flatMap(i=>i.content.map(c=>c.text||''))
-   const fields={n,directory:txt.includes(name),active:txt.includes(marker),count:txt.split(marker).length-1,complete:types.some(t=>t.includes(body)),help:txt.includes('详细用法见 help'),fullHelp:txt.includes('长行按 nextOffset'),base:types.some(t=>t.length===15913),role:types.filter(t=>t.includes(marker)).length}
+   style.checkInput(p.input)
+   const fields={n,directory:txt.includes(name),active:txt.includes(marker),count:txt.split(marker).length-1,complete:types.some(t=>t.includes(body)),help:txt.includes('详细用法见 help'),fullHelp:txt.includes('长行按 nextOffset'),base:types.includes(style.current),role:types.filter(t=>t.includes(marker)).length}
    console.log('按需验证',JSON.stringify(fields))
    measurements.push(fields)
    const response={id:'local_skill_'+n,object:'response',model:'gpt-6.3-astra',created_at:Math.floor(Date.now()/1000),status:'in_progress',output:[]}

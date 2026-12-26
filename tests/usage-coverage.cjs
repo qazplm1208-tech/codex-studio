@@ -1,6 +1,7 @@
 'use strict'
 const path=require('node:path'),fs=require('node:fs'),zlib=require('node:zlib'),assert=require('node:assert/strict'),crypto=require('node:crypto')
 const {DatabaseSync}=require('node:sqlite')
+const {world,current}=require('./style-contract.cjs')
 const {Runtime,key,oldKey,day}=require('./rust-runtime-kit.cjs')
 const runtime=new Runtime('coverage'),home=runtime.home,dir=runtime.logs
 for(const sub of ['sessions','archived_sessions'])fs.mkdirSync(path.join(home,sub),{recursive:true})
@@ -18,7 +19,8 @@ function row(t,thread_id,response_id,all,hit,turn_id=turn){
  return at(t,'token_usage_record',{thread_id,response_id,turn_id,root_turn_id:turn,model:'gpt-6.3-astra',usage:{input_tokens:all,cached_input_tokens:hit,output_tokens:12,total_tokens:all+12}})
 }
 const body=[at(-3,'session_meta',{id:primary}),at(-2,'session_meta',{id:fork}),
- at(-1,'turn_context',{turn_id:turn,effort:'persistent'}),
+ at(-1,'world_state',{state:{model:{instructions:world(current)}}}),
+at(-1,'turn_context',{turn_id:turn,effort:'persistent'}),
  at(0,'event_msg',{type:'thread_settings_applied',thread_settings:{service_tier:'priority'}}),
  at(0,'event_msg',{type:'token_count',rate_limits:{limit_id:'codex',primary:{used_percent:47,window_minutes:300,resets_at:1800000000}}}),
  at(0,'response_item',{type:'additional_tools',tools:[{name:secret}]}),
@@ -50,6 +52,8 @@ async function run(){
  const data=await query('--issues','--turns','--requests','--study')
  assert.equal(data.指令增量研究.find(x=>x.类别==='工具定义')?.新增次数,1)
  assert.equal(data.统计覆盖.计数冲突,0)
+const labels=data.按模型与强度.map(x=>x.窗口及构建_指令_模型_强度_服务档位)
+for(const title of ['第二次精简','对话风格版'])assert.ok(labels.some(l=>l.includes(title)),'旧版和新版指令应分开统计：'+title)
  assert.equal(data.总计.请求,5);assert.equal(data.总计.输入,15128);assert.equal(data.总计.缓存读取,1200)
  assert.equal(data.统计覆盖.候选会话,5);assert.equal(data.统计覆盖.压缩文件,2);assert.equal(data.统计覆盖.不可读会话,3);assert.equal(data.统计覆盖.可读率百分比,40)
  assert.equal(data.统计覆盖.两边均有,1);assert.equal(data.统计覆盖.历史独有,3);assert.equal(data.统计覆盖.后台独有,1)

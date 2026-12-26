@@ -793,6 +793,7 @@ fn scan(src: &Path, t: &Thread, opt: &Range) -> Option<Batch> {
                         | "4b1ce7945a8b0cc984a79d9be1ddca0a190bd090" => "upstream",
                         "d7688c2ffe8b568d166fd51858d924d6b8250ae7" => "v1",
                         "c0b13825e3b62aed86dfbe7ebdae4d566744ad70" => "v2",
+                        "83c31ddd027f64e0496d12b847dafb52e5d1e452" => "v3",
                         _ => "other",
                     }
                 } else if model.is_string() {

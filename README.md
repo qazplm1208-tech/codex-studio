@@ -2,11 +2,17 @@
 
 Windows x64 非官方桌面副本。默认使用官方窗口，固定使用 Codex **0.177.4**，加上本地工具归档、用量和缓存诊断、路由检测与任务接续。
 
-**当前版本：0.177.4-c9。** [下载 Windows x64 安装包](https://github.com/qazplm1208-tech/codex-studio/releases/download/v0.177.4-c9/Codex-Studio-Setup-0.177.4-c9-x64.exe) · [发行说明和 SHA-256](https://github.com/qazplm1208-tech/codex-studio/releases/tag/v0.177.4-c9) · [安装及升级](docs/install.md)
+**当前版本：0.177.4-c10。** [下载 Windows x64 安装包](https://github.com/qazplm1208-tech/codex-studio/releases/download/v0.177.4-c10/Codex-Studio-Setup-0.177.4-c10-x64.exe) · [发行说明和 SHA-256](https://github.com/qazplm1208-tech/codex-studio/releases/tag/v0.177.4-c10) · [安装及升级](docs/install.md)
 
 安装包没有项目方的代码签名。请从本项目发布页下载，核对摘要，再运行安装程序。安装器会从 [OpenAI 官方直链](https://persistent.oaistatic.com/codex-app-prod/ChatGPT-x64.msix) 获取并核验原版界面，不扫描或依赖 Microsoft Store 安装。初次安装请预留 10 GiB 磁盘空间。
 
-## c9 改了什么
+## c10 改了什么
+
+GPT-6.3 Astra 的默认对话风格改了四处：[个性、表达、对话和最终回答](prompts/conversation.en.md)。问它「你更喜欢哪种方案」，它应该先给出自己的选择和理由。能用一句话说清的事就一句话说完。有影响的限制仍要说清楚，只说一次，放在对应结论旁边。
+
+原版窗口和备用窗口都用这套英文指令。新会话直接使用，续接旧会话时只更新能精确识别的默认指令。保留自定义基础指令和聊天原文，不改变权限设置。[适用范围与缓存影响](docs/usage.md#默认对话风格)
+
+## c9 引入的功能
 
 - **少开终端**：模型可以用 `studio_read` 直接读工作区文件。一次最多 8 个文件，同一文件可指定多段；能按字面量定位、列出声明，或只复核上次的结果有没有变化。[参数和示例](docs/usage.md#工作区阅读)
 - **减少重复输入**：新旧工具结果中的相同行用行号指向原位置，连续重复行和搜索中反复出现的路径可以缩写。仍执行原命令，保留不同内容和诊断行。归档支持一次回读 1–6 段。
@@ -46,6 +52,7 @@ Windows x64 非官方桌面副本。默认使用官方窗口，固定使用 Code
 | 路径 | 内容 |
 | --- | --- |
 | [crates](crates) | 桌面、服务、归档、语音、源码准备、构建及发布程序 |
+| [prompts](prompts) | c10 四段对话风格的英文原文，测试会逐字核对引擎实际使用的文本 |
 | [patches](patches) | 对 [OpenAI Codex 0.177.4](https://github.com/openai/codex/releases/tag/rust-v0.177.4) 的可重放补丁 |
 | [desktop/resources/app](desktop/resources/app) | 固定引擎清单、应用元数据、原版插件登记与上游许可 |
 | [tests](tests) | 合成记录、本机回环、安装升级及性能对照的外部测试 |

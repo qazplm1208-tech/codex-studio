@@ -35,7 +35,7 @@ function summary(data){
  for(const forbidden of [doc,'ISOLATED_DENIED','工作区模拟','find_me','尾部命中',data.cwd])assert.equal(raw.includes(forbidden),false,'匿名计量泄漏正文或路径')
  const rows=raw.trim().split(/\r?\n/).filter(Boolean).map(JSON.parse)
  assert.equal(rows.length,data.received)
- assert.ok(rows.every(x=>x.build==='0.177.4-c9'))
+ assert.ok(rows.every(x=>x.build==='0.177.4-c10'))
  const fresh=rows.filter(x=>x.cache?.fresh)
  assert.ok(fresh.length>=3)
  for(const r of fresh){

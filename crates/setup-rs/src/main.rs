@@ -21,7 +21,7 @@ use serde_json::{Value, json};
 use std::{env, path::Path};
 
 fn build_version() -> &'static str {
-    option_env!("STUDIO_BUILD_VERSION").unwrap_or("0.177.4-c9")
+    option_env!("STUDIO_BUILD_VERSION").unwrap_or("0.177.4-c10")
 }
 
 fn command_origin(exe: &Path, args: &[String]) -> Result<Value> {

@@ -11,9 +11,9 @@ const data=Array.from({length:400},(_,i)=>'SAMPLE_'+String(i+1).padStart(3,'0')+
 const runs=process.argv.includes('--short')?1:3
 const iterations=process.argv.includes('--short')?5:9
 const bytes=v=>Buffer.byteLength(JSON.stringify(v))
-const byName={c8:[],c9:[]}
+const byName={c8:[],c10:[]}
 async function test(native){
- const tag=native?'c9':'c8',round={ms:[],added:[],startBytes:0,grants:0}
+ const tag=native?'c10':'c8',round={ms:[],added:[],startBytes:0,grants:0}
  let start=0,prior=[],approved='',offset
  await play({variant:'official',source:native?root:old,
    prepare:({cwd,runtime})=>{

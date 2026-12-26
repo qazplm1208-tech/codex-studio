@@ -32,6 +32,7 @@ function verifyCounts(rows){
   assert.equal(row.v,1)
   assert.equal(row.client,variant)
   assert.equal(row.build,version,'安装包与引擎版本不一致')
+  assert.equal(row.template,'v3','默认模型应计入对话风格版')
   assert.ok(row.cached>=0&&row.cached<=row.input&&row.input+row.output===row.total,'用量字段不一致')
   assert.equal(row.model,model)
   assert.equal(row.incomplete,false)

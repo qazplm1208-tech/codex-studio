@@ -51,6 +51,7 @@ const LAYOUT: &[Target] = &[
             "18-prefix-official.patch",
             "19-cache-evidence.patch",
             "20-desktop-full-access.patch",
+            "21-conversation-style.patch",
         ],
     },
     Target {
@@ -74,6 +75,7 @@ const LAYOUT: &[Target] = &[
             "18-prefix-custom.patch",
             "19-cache-evidence.patch",
             "20-desktop-full-access.patch",
+            "21-conversation-style.patch",
         ],
     },
     Target {
