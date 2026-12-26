@@ -8,7 +8,7 @@ const trigger=args.includes('--background')?'background':args.includes('--inline
 const scenario=args.find(x=>x.startsWith('--history='))?.slice(10)||'upgrade'
 const observe=args.includes('--observe'),onlyStock=scenario==='stock'
 const root=path.resolve(process.env.LC_RUN_ROOT||path.join(__dirname,'../dist/Codex-0.177.4'))
-const {Compact}=require(path.join(root,'desktop/resources/app/compact/controller.cjs'))
+const {Compact}=require('./rust-archive-kit.cjs')
 const model='gpt-6.3-astra'
 const tick=ms=>new Promise(ok=>setTimeout(ok,ms))
 const digest=v=>crypto.createHash('sha256').update(typeof v==='string'?v:JSON.stringify(v)??'undefined').digest('hex')

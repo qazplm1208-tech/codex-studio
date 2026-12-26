@@ -1,15 +1,9 @@
 'use strict'
-const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict')
+const assert=require('node:assert/strict')
+const {Lab,sha:hash}=require('./rust-archive-kit.cjs')
 async function benchmark(root,mode='default'){
- const folder=path.join(root,'desktop/resources/app/compact')
- const {Vault,hash}=require(path.join(folder,'vault.cjs'))
- const {Projector}=require(path.join(folder,'project.cjs'))
- const tmp=path.join(__dirname,'.tmp')
- fs.mkdirSync(tmp,{recursive:true})
- const home=fs.mkdtempSync(path.join(tmp,'spans-')),db=new Vault(home)
- db.configure({mode:'hybrid',usageStats:true,autoUpdate:false,...(mode==='isolate'?{midTurn:false,ingressMinTokens:64000}:{})})
- const start=()=>new Projector(db,()=>({dir:path.join(folder,'upstream'),version:'1.2.1'}))
- let p=start()
+ const p=new Lab('spans',root)
+ p.configure({mode:'hybrid',usageStats:true,...(mode==='isolate'?{midTurn:false,ingressMinTokens:64000}:{})})
  const make=(name,text,i,source)=>({index:i,round:i+1,group:1,signature:hash(text).slice(0,32),
   id:'sample_'+i,name,source:hash(source).slice(0,32),read:true,bytes:Buffer.byteLength(text),text,failed:false,prefix:30000})
  async function pair(label,name,a,b,extra={}){
@@ -23,12 +17,14 @@ async function benchmark(root,mode='default'){
    const first=await draw(1),second=await draw(2)
    const view=second.edits.find(t=>t.index===1)?.text||b
    assert.equal(first.edits.find(t=>t.index===0)?.text,second.edits.find(t=>t.index===0)?.text,'不能改已发送前缀')
+   const entries=p.list(thread)
    for(const [i,raw] of [a,b].entries()){
-     const saved=db.lookup(thread,rows[i].id,hash(raw))
-     if(saved)assert.equal(saved.raw,raw)
+     const saved=entries.find(v=>v.callId===rows[i].id)
+     if(second.edits.some(v=>v.index===i))assert.ok(saved,'出现没有原文的预览')
+     if(saved)assert.equal(await p.raw(thread,saved.ref),raw)
    }
    const old=second.edits
-   p.close();p=start()
+   await p.close()
    assert.deepEqual((await draw(2,false)).edits,old,'重开后预览不同')
    return {label,raw:Buffer.byteLength(b),bytes:Buffer.byteLength(view),view}
  }
@@ -41,7 +37,7 @@ async function benchmark(root,mode='default'){
    const body=Array.from({length:280},(_,i)=>String(i+100000)+' valid row in local table').join(' ')
    const json=await pair('records','read_file',a,b)
    const log=await pair('run','exec_command',header(9)+body,header(2)+body)
-   if(mode==='isolate'&&process.env.C6_COMPARE!=='1'){
+   if(mode==='isolate'){
     assert.ok(json.view.includes('turn-ready-🐟')&&json.view.includes('[shadow:delta:')&&json.bytes<json.raw/4)
     assert.ok(log.view.startsWith(header(2))&&log.view.includes('[shadow:repeat:')&&log.bytes<log.raw/4)
     const combined=await pair('combined','exec_command',header(104)+a,header(2)+b)
@@ -57,7 +53,7 @@ async function benchmark(root,mode='default'){
     assert.equal(partial.view,'Process running with session 191\n'+b)
    }
    return [json,log]
- }finally{p.close();db.close()}
+ }finally{await p.close()}
 }
 module.exports={benchmark}
 if(require.main===module)(async()=>{

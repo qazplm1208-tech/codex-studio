@@ -1,0 +1,53 @@
+[package]
+name = "codex-studio-runtime"
+version = "0.177.4-c8"
+edition = "2024"
+publish = false
+default-run = "StudioRuntime"
+
+[[bin]]
+name = "StudioRuntime"
+path = "src/main.rs"
+
+[[bin]]
+name = "StudioLauncher"
+path = "src/launcher.rs"
+
+[features]
+default = ["storage"]
+storage = ["dep:studio-storage"]
+
+[dependencies]
+wmi = {version="=0.18.4", default-features=false}
+studio-release = {path="../release-rs"}
+studio-archive = {path="../archive-rs"}
+studio-storage = { path = "../storage-rs", optional = true }
+serde = { version = "=1.0.228", features = ["derive"] }
+serde_json = { version = "=1.0.157", features = ["raw_value"] }
+chrono = { version = "=0.4.43", features = ["serde"] }
+sha2 = "=0.10.9"
+hex = "=0.4.3"
+base64 = "=0.22.1"
+uuid = { version = "=1.20.0", features = ["v4", "v5", "serde"] }
+regex = "=1.12.3"
+rusqlite = { version = "=0.41.0", features = ["bundled", "backup"] }
+flate2 = "=1.1.8"
+zstd = "=0.13.3"
+memchr = "2"
+url = "=2.5.9"
+windows-sys = { version = "=0.61.2", features = [
+ "Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_System_Threading",
+ "Win32_System_Diagnostics_ToolHelp","Win32_System_ProcessStatus","Win32_System_RemoteDesktop","Win32_System_SystemInformation",
+ "Win32_System_Memory","Win32_System_LibraryLoader","Win32_System_Console","Win32_Storage_FileSystem",
+ "Win32_Graphics_Gdi", "Win32_UI_Controls", "Win32_Security", "Win32_Networking_WinHttp", "Win32_System_WindowsProgramming", "Win32_System_Registry"
+] }
+
+[dev-dependencies]
+tempfile = "=3.27.0"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 12
+strip = "symbols"
+incremental = false

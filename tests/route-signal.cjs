@@ -3,15 +3,14 @@
 const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),http=require('node:http')
 const crypto=require('node:crypto'),zlib=require('node:zlib')
 const {Bridge}=require('./test-bridge.cjs')
-const root=process.env.LC_RUN_ROOT
-const analysis=require(path.join(root,'desktop/resources/app/studio/route-analysis.cjs'))
-const socketMode=process.argv.includes('--ws'),tmp=path.join(__dirname,'.tmp')
-fs.mkdirSync(tmp,{recursive:true})
-const work=fs.mkdtempSync(path.join(tmp,'route-wire-'))
-const home=path.join(work,'home'),cwd=path.join(work,'project'),store=path.join(work,'local'),lc=path.join(store,'live-compact')
-for(const d of [home,cwd,store,lc])fs.mkdirSync(d,{recursive:true})
+const {Runtime}=require('./rust-runtime-kit.cjs')
+const {root}=require('./rust-archive-kit.cjs')
+const socketMode=process.argv.includes('--ws')
+const service=new Runtime('route-wire')
+const {home,dir:work,live:lc}=service,cwd=path.join(work,'project')
+fs.mkdirSync(cwd)
 for(const k of Object.keys(process.env))if(/^(CODEX_|OPENAI_|CHATGPT_|GITHUB_TOKEN|GH_TOKEN)/i.test(k))delete process.env[k]
-process.env.LOCALAPPDATA=path.join(work,'appdata')
+process.env.LOCALAPPDATA=service.local
 const target='gpt-6.3-astra',alt='gpt-6-luna',hint='gpt-6.2-sol',marker='SYNTHETIC_ONLY_NOT_IN_LOG_'+crypto.randomUUID()
 const wait=n=>new Promise(resolve=>setTimeout(resolve,n))
 const frames=new Set(),errors=[],done=[]
@@ -105,7 +104,7 @@ async function run(){
  assert.equal(errors.length,0)
  if(socketMode){assert.ok(wsCount>=4);assert.equal(httpCount,0)}
  else{assert.equal(wsCount,0);assert.equal(httpCount,4)}
- const r=await analysis.inspect({store},{probeModel:target,lowerModel:alt},{range:'1h',role:'all'})
+ const r=service.route({range:'1h',role:'all'}).report
  assert.equal(r.all.total,4)
  const samples=r.recent.slice().sort((a,b)=>a.input-b.input)
  const tags=samples.map(v=>v.observation)
@@ -121,7 +120,7 @@ async function run(){
  const interrupted=await bridge.rpc('turn/start',{threadId,input:[{type:'text',text:marker+' 继续',text_elements:[]}]})
  for(let j=0;j<240&&!done.some(v=>v.id===interrupted.turn.id);j++)await wait(55)
  assert.equal(done.find(v=>v.id===interrupted.turn.id)?.status,'completed')
- const resumed=await analysis.inspect({store},{probeModel:target,lowerModel:alt},{range:'1h',role:'all'})
+ const resumed=service.route({range:'1h',role:'all'}).report
  assert.equal(resumed.all.interrupted,1)
  assert.equal(resumed.all.unknownEnd,0);assert.equal(resumed.all.unavailable,0)
  assert.equal(resumed.flows.length,1);assert.equal(resumed.flows[0].finish,'interrupted')

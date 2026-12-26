@@ -1,27 +1,39 @@
 # Windows x64 安装版
 
-从 [GitHub Releases](https://github.com/qazplm1208-tech/codex-studio/releases) 下载 `Codex-Studio-Setup-0.177.4-c7-x64.exe` 和同版本 `SHA256SUMS.txt`。
+从 [GitHub Releases](https://github.com/qazplm1208-tech/codex-studio/releases) 下载 `Codex-Studio-Setup-0.177.4-c8-x64.exe` 和同版本 `SHA256SUMS.txt`。
 
-已有 c1、c2、c3 或 c4 安装版可以直接覆盖升级。无需清空会话、登录信息或本地归档。更新后，旧会话在后续普通请求中会建立当前窗口使用的预览记录；不会补回已经消耗的用量。
+本版重点验证从 c6、c7 直接升级。无需清空会话、登录信息或本地归档。更新后，旧会话在后续普通请求中会建立当前窗口使用的预览记录；不会补回已经消耗的用量。
 
 ## 安装前
 
-- 需要 Windows x64、系统自带的 Windows PowerShell 5.1 和 .NET Framework 4.8。无需预装 Codex，也无需打开 Microsoft Store。
-- 首次安装需联网下载约 820 MiB 的[官方 x64 MSIX](https://persistent.oaistatic.com/codex-app-prod/ChatGPT-x64.msix)，可使用 Windows 系统代理。请预留至少 10 GB 可用空间；如果用户历史数据库较大，还需留出数据库快照和新增备份块的空间。覆盖安装前先退出旧版 Studio 和托盘程序，新版本通过检查前保留旧安装。
+- 需要 Windows x64。安装、维护和备用窗口都是原生程序，无需另装 PowerShell、.NET、Python、Node 或 Electron。无需预装 Codex，也不用打开 Microsoft Store。
+- 首次安装需联网下载约 820 MiB 的[官方 x64 MSIX](https://persistent.oaistatic.com/codex-app-prod/ChatGPT-x64.msix)，可使用 Windows 系统代理。请预留至少 10 GiB 可用空间；如果用户历史数据库较大，还需留出数据库快照和新增备份块的空间。覆盖安装前先退出旧版 Studio 和托盘程序，新版本通过检查前保留旧安装。
 - 这是非官方安装器，当前发行文件没有代码签名。请从项目发布页获取文件，并在 PowerShell 中核对 SHA-256。摘要应与发布页和校验文件一致。
 
 ```powershell
-Get-FileHash -Algorithm SHA256 -LiteralPath '.\Codex-Studio-Setup-0.177.4-c7-x64.exe'
+Get-FileHash -Algorithm SHA256 -LiteralPath '.\Codex-Studio-Setup-0.177.4-c8-x64.exe'
+```
+
+可另外使用以下命令独立检查自解压内容。只在新建的临时目录展开并逐项核对当前程序中绑定的摘要，不联网、不运行安装助手、不创建正式安装目录。成功的退出码是 0。这一步不替代从发布渠道独立核对下载文件。
+
+```powershell
+$setup = (Resolve-Path -LiteralPath '.\Codex-Studio-Setup-0.177.4-c8-x64.exe').Path
+$test = Start-Process -FilePath $setup -ArgumentList '/VERIFY' -WindowStyle Hidden -PassThru -Wait
+$test.ExitCode
 ```
 
 ## 安装和启动
 
-1. 双击安装程序。默认安装到 `%LOCALAPPDATA%\Programs\Codex Studio`，只对当前用户生效。
+1. 双击安装程序，核对向导显示的安装位置。核验与解压期间可取消；开始装配后会停用取消，以免中断切换。默认安装到 `%LOCALAPPDATA%\Programs\Codex Studio`，只对当前用户生效。
 2. 安装器从 [OpenAI 官方 Windows 部署渠道](https://learn.chatgpt.com/docs/enterprise/windows-deployment)获取最新原包，检查 Windows 发行签名、产品标识、发布者、架构和 SHA-256 分块校验表，再验证桌面程序与 Skydive 的 OpenAI 签名。不会安装 MSIX、读取本机商店版、改动其目录权限或注册服务。
 3. 安装器核对固定引擎与专用服务文件，并以临时用户目录测试窗口能否连接 0.177.4。该步骤可能短暂显示原版窗口，不发送对话请求。如果失败会停止，保留已安装的版本。
 4. 从开始菜单或桌面打开 **Codex Studio**。默认使用本机装配的原版窗口。进入 **插件 → 管理 → Codex Studio**。原版插件页面提供用量、缓存、续接与更新操作；保留既有的备用窗口和 Skydive 入口。覆盖 c4 时会移除属于旧版的管理工具快捷方式，不影响其他程序或用户文件。
 
 安装器已包含 0.177.4 引擎、两套 Studio 服务、Electron 及运行依赖。**GitHub 发布内容不含 MSIX、OpenAI 桌面界面、Skydive 或用户数据。** 不需要另装 Node.js、Python、Rust 或 Git。模型、账号和特定桌面功能仍取决于上游服务与授权。
+
+## 保留数据的边界
+
+原版聊天、附件与账号仍在原来的用户目录。程序回退不回滚共享数据库；对需要跨设备保存的附件、原始聊天文件，请另做备份。首次打开 Rust 备用窗口时，仅尝试读取旧版应用自己的界面偏好（如主题、置顶顺序、项目折叠、模型和听写方式）。如果旧配置被占用、已删除、损坏或不兼容，保留原件并使用默认值，不改正式聊天和权限。新偏好一旦存在就不会被旧值覆盖。
 
 ## 插件加载
 
@@ -33,10 +45,10 @@ Get-FileHash -Algorithm SHA256 -LiteralPath '.\Codex-Studio-Setup-0.177.4-c7-x64
 
 - 启动后默认沿用 `CODEX_HOME` 或当前用户的 `.codex`，与原版共用聊天、配置和登录状态。不同版本的历史库格式可能不同。重要数据请先备份，避免两边同时操作同一会话。安装和卸载程序不会迁移或清空聊天。
 - 本版包含精简指令。部分模型级确认文字与官方默认值不同。请先了解[窗口、权限与用量](usage.md)。
-- Studio 在启动时并行检查本机候选文件和 GitHub 最新正式版。未知是否有新版时，远端检查的等待预算为启动阶段前 200 毫秒，结果回来后仍可提示。已知道有新版或已展示对话框时会等你选择。选择“下载并安装”后，核验文件大小和 SHA-256，再打开向导。选择“稍后”则照常启动。可将安装目录中 `live-compact.json` 的 `checkStudioUpdates` 设为 `false` 关闭此项。
+- Studio 在启动时并行检查本机候选文件和 GitHub 最新正式版。远端检查共享最初 200 毫秒的等待预算。慢网时先开窗口，检查结束再提示；如果已经弹出确认框则等你选择。选择“下载并安装”后，核验文件大小和 SHA-256，再打开向导。选择“稍后”则照常启动。可将安装目录中 `live-compact.json` 的 `checkStudioUpdates` 设为 `false` 关闭此项。
 - 官方界面采用另一条更新路径。后台检查原包的文件标记（ETag），发生变化才下载。下次启动时，新窗口必须通过签名、组件和固定引擎连接检查才能替换旧版。断网时仍可打开已经安装的 Studio。首次安装或覆盖安装必须联网核实最新版本。
-- 通过验证的 MSIX 缓存在 `%LOCALAPPDATA%\CodexPinned-0.177.4\official-source`。再次安装时如果官方版本和摘要一致就复用缓存。压缩策略仍单独更新。
-- 从 Windows 的“已安装的应用”或安装目录的 `Uninstall.exe` 卸载。保留用户的 `.codex` 与 `%LOCALAPPDATA%\CodexPinned-0.177.4` 数据。
+- 通过验证的 MSIX 缓存在 `%LOCALAPPDATA%\CodexPinned-0.177.4\official-source`。再次安装时如果官方版本和摘要一致就复用缓存。原生压缩策略与 Studio 一起更新，不用 npm 更新运行代码。
+- 从 Windows 的“已安装的应用”或安装目录的 `Uninstall.exe` 卸载。保留用户的 `.codex` 与 `%LOCALAPPDATA%\CodexPinned-0.177.4` 数据。Windows 可能暂时保留 `%TEMP%\CodexStudio-Remove-*` 中正在退出的卸载助手副本，不影响下次安装。
 
 ## 升级备份和回退
 
@@ -50,11 +62,11 @@ Get-FileHash -Algorithm SHA256 -LiteralPath '.\Codex-Studio-Setup-0.177.4-c7-x64
 
 ## 静默部署及独立验证
 
-`/S` 为静默安装，`/NODESKTOP` 跳过桌面快捷方式。用 `/PORTABLE /D=D:\Apps\Codex Studio` 安装到单独目录，无注册表卸载项，不创建系统快捷方式。`/D=` 放在最后且不加引号，目标目录名必须是 `Codex Studio`。便携模式只隔离程序位置；启动后的聊天路径仍由 `CODEX_HOME` 决定。
+`/S` 为静默安装，`/NODESKTOP` 跳过桌面快捷方式。用 `/PORTABLE /D=D:\Apps\Codex Studio` 安装到单独目录，无注册表卸载项，不创建系统快捷方式。将 `/D=` 放在最后，包含空格时可把整个 `/D=路径` 参数放进引号，也兼容旧更新器未加引号的末尾路径。目标目录名必须是 `Codex Studio`。便携模式只隔离程序位置；启动后的聊天路径仍由 `CODEX_HOME` 决定。
 
 ## 安装失败时
 
-**错误码 10 是原包处理阶段的总编号，不等同于签名失效或磁盘空间不足。** c7 会进一步标明失败阶段、系统代码，提取过程中还会显示文件序号和路径长度，不需要公开用户名和完整目录。
+**错误码 10 是原包处理阶段的总编号，不等同于签名失效或磁盘空间不足。** c8 会进一步标明失败阶段、系统代码，提取过程中还会显示文件序号和路径长度，不需要公开用户名和完整目录。
 
 | 现象 | 应对 |
 | --- | --- |

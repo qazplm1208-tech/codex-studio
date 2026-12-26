@@ -1,17 +1,8 @@
 'use strict'
-const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict')
-const root=path.resolve(process.env.LC_RUN_ROOT||path.resolve(__dirname,'../dist/Codex-0.177.4'))
-const lib=path.join(root,'desktop/resources/app/compact')
-const {Vault,hash}=require(path.join(lib,'vault.cjs'))
-const {Projector}=require(path.join(lib,'project.cjs'))
-const {lines,diff,delta}=require(path.join(lib,'delta.cjs'))
-const {protect}=require(path.join(lib,'context-input.cjs'))
-const tmp=path.join(__dirname,'.tmp')
-fs.mkdirSync(tmp,{recursive:true})
-const vault=new Vault(fs.mkdtempSync(path.join(tmp,'delta-')))
-vault.configure({mode:'hybrid',usageStats:true,midTurn:false,autoUpdate:false,ingressMinTokens:64000})
-const open=()=>new Projector(vault,()=>({dir:path.join(lib,'upstream'),version:'1.2.1'}))
-let p=open()
+const assert=require('node:assert/strict')
+const {Lab,sha:hash}=require('./rust-archive-kit.cjs')
+const p=new Lab('delta')
+p.configure({mode:'hybrid',usageStats:true,midTurn:false,ingressMinTokens:64000})
 const source='4'.repeat(32),thread='checkpointDelta'
 const rows=Array.from({length:2000},(_,i)=>'行号 '+(i+1)+'：测试历史增量、文件变化校验和中文标记 🐟')
 const before=rows.join('\n')
@@ -29,28 +20,22 @@ async function send(rows,mark=true){
  if(mark)await p.request({type:'capture',thread,rows:rows.slice(-1)})
  return p.request({type:'project',wire:2,thread,turn:'test',group:1,round:rows.length,total:300000,model:'gpt-6.3-astra',window:900000,rows})
 }
-function restore(a,b,ops){
- let i=0,rebuild=[]
- for(const h of ops){
-  rebuild.push(...a.slice(i,h.before),...b.slice(h.after,h.after+h.add))
-  i=h.before+h.drop
- }
- return [...rebuild,...a.slice(i)].join('')
-}
+// diff 的 500 批随机往返另由 archive-rs/src/delta.rs 单元测试覆盖。
+// 这里通过真正的发布程序检验不可构建增量时的安全回退。
 async function run(){
- assert.equal(restore(lines(before),lines(fresh),diff(lines(before),lines(fresh))),fresh)
- let seed=73559
- function pick(n){seed=(214013*seed+2531011)>>>0;return seed%n}
- for(let j=0;j<350;j++){
-    const a=Array.from({length:pick(90)},()=>['\n','重复\n','\r\n','猫🐟\n','A\n'][pick(5)])
-    const b=[...a]
-    for(let m=0;m<15;m++){const n=pick(b.length+1);b.splice(n,pick(3),...Array.from({length:pick(3)},()=>['\n','改\n','变\r\n'][pick(3)]))}
-    assert.equal(restore(a,b,diff(a,b)),b.join(''))
+ const wrong=[
+   {source:'0'.repeat(32)},{failed:true},{name:'write_file',read:false},{id:'a'},
+   row('b','Process exited with code 1\n'+fresh,2),
+   row('b','全面替换为不相关行\n'.repeat(2000),2)
+ ]
+ const misses=wrong.map(changes=>({row:{...b,...changes}}))
+ misses.push({row:b,missing:true},{row:b,shortened:true})
+ for(const [index,v] of misses.entries()){
+   const other='delta-protect-'+index
+   if(!v.missing)await p.request({type:'capture',thread:other,rows:[v.shortened?{...b,text:b.text.slice(0,260)+'额外原文'+b.text.slice(260)}:v.row]})
+   const reply=await p.request({type:'project',thread:other,turn:'temp',wire:2,group:1,round:2,total:300000,model:'gpt-6.3-astra',window:900000,rows:[a,v.row]})
+   assert.ok(!reply.edits?.some(r=>r.text.includes('[shadow:delta:')),'受保护或无完整来源的正文生成了差异：'+index)
  }
- assert.equal(diff(Array(500).fill('甲\n'),Array(500).fill('乙\n')),null)
- const doc=x=>({...x,raw:x.text,key:'g'+hash(x.id).slice(0,20),captured:true})
- for(const v of [{source:'0'.repeat(32)},{protected:true},{captured:false},{name:'write_file'},{id:'a'},{raw:'截断内容'}])assert.equal(delta({...doc(b),...v},doc(a)),null)
- assert.ok(protect({...b,text:'Process exited with code 1\n'+fresh}))
  assert.equal((await send([a])).edits.length,0)
  const two=await send([a,b])
  const change=two.edits.find(e=>e.id==='b')
@@ -62,13 +47,14 @@ async function run(){
  assert.equal(three.edits.find(e=>e.id==='b').text,change.text)
  assert.ok(three.edits.find(e=>e.id==='c').text.includes('新增甲再次调整'))
  for(const z of [a,b,c]){
-   const v=vault.lookup(thread,z.id,z.digest)
-   assert.equal(v.raw,z.text)
-   assert.ok(vault.read(thread,{target:v.ref,offset:1,limit:1}).text.includes('行号 1'))
+   const v=p.list(thread).find(r=>r.callId===z.id)
+   assert.ok(v)
+   assert.equal(await p.raw(thread,v.ref),z.text)
+   assert.ok(p.tool(thread,{action:'read',target:v.ref,offset:1,limit:1}).text.includes('行号 1'))
  }
- p.close();p=open()
+ await p.close()
  const replay=await send([a,b,c],false)
  assert.deepEqual(replay.edits,three.edits)
- console.log('行级增量通过：2,000 行，新增 3、删除 2、替换 5，前后均可回读。字节数',b.bytes,'→',Buffer.byteLength(change.text),'；350 个随机往返通过。')
+ console.log('行级增量通过：2,000 行，新增 3、删除 2、替换 5，前后均可回读。字节数',b.bytes,'→',Buffer.byteLength(change.text),'；异常输入均未生成同源差异。')
 }
-run().catch(e=>{console.error('增量验证未通过：',e.message.slice(0,125),e.stack.split('\n')[1]);process.exitCode=1}).finally(()=>{p.close();vault.close()})
+run().catch(e=>{console.error('增量验证未通过：',e.message.slice(0,125),e.stack.split('\n')[1]);process.exitCode=1}).finally(()=>p.close())

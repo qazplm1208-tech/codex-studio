@@ -10,23 +10,18 @@
 
 ## 上下文策略
 
-[Tranquillitatis-Lab/dsh-live-compact](https://github.com/Tranquillitatis-Lab/dsh-live-compact) 1.2.1 的部分算法文件保留在 [compact/upstream](desktop/resources/app/compact/upstream)。仅包含本地策略适配所需的文件，不是完整的上游插件或 npm 发行包。
+Rust 归档组件移植并适配了 [Tranquillitatis-Lab/dsh-live-compact](https://github.com/Tranquillitatis-Lab/dsh-live-compact) 1.2.1 及相关策略。保留来源声明及许可证，c8 不加载原来的 JavaScript 策略包。
 
 - DSH Live Compact：[MIT](desktop/resources/app/compact/upstream/LICENSE)。
-- Penro Loop 派生内容：[Apache-2.0](desktop/resources/app/compact/upstream/LICENSE-PENRO)，见[上游声明](desktop/resources/app/compact/upstream/NOTICE)。
-- QuickJS 相关依赖按 [npm 锁文件](desktop/resources/app/compact/package-lock.json) 安装；未提交 `node_modules` 或编译后的 WebAssembly。
+- Penro Loop 派生逻辑：[Apache-2.0](desktop/resources/app/compact/upstream/LICENSE-PENRO)，见[上游声明](desktop/resources/app/compact/upstream/NOTICE)。
 
-## 自制窗口资源
+## 原生依赖
 
-| 组件 | 来源与许可 |
-| --- | --- |
-| Marked | [Marked](https://github.com/markedjs/marked) · [许可](desktop/resources/app/vendor/marked.LICENSE) |
-| DOMPurify | [DOMPurify](https://github.com/cure53/DOMPurify) · [许可](desktop/resources/app/vendor/dompurify.LICENSE) |
-| Highlight.js | [Highlight.js](https://github.com/highlightjs/highlight.js) · [许可](desktop/resources/app/vendor/cdn-assets.LICENSE) |
-| Lucide 图标 | [Lucide](https://github.com/lucide-icons/lucide) · [许可](desktop/resources/app/vendor/lucide.LICENSE) |
+[Rust 第三方组件和许可索引](third_party/rust/NOTICE.txt)按本次 x64 发行构建的锁定依赖整理，列有包名、版本、来源、许可证表达式和许可文本。包括 egui、Windows API 绑定、SQLite、Zstandard、相关字体等。发布的安装包也包含这份索引；原始许可文本按原语言保留。
+
+开发时的 Node、PowerShell、7-Zip、MSVC 和 Cargo 不作为额外运行环境随包发布。项目不再分发原来的 Electron 备用客户端、浏览器端 Markdown 库或 NSIS 安装框架。旧版本对照测试需要另行提供经过核验的旧版副本。
 
 ## 运行时边界
 
-GitHub 源码不包含运行时二进制。Windows 安装包包含 Electron 45.4.1 及其运行依赖，附带 Electron 的 LICENSE 和 LICENSES.chromium.html。安装器使用 NSIS，许可说明随安装包放在 `licenses/nsis/COPYING`。固定的 Codex 0.177.4 官方命令行组件与独立语音依赖保留原有版本和许可文件，见安装目录的 `licenses/codex` 与 `engine/codex-resources/voice`。后者含 GStreamer、GLib、Microsoft Visual C++ 运行库及其他依赖的说明。
-
-OpenAI 官方窗口、Skydive 和桌面资源由安装器从 [OpenAI 提供的最新版 x64 MSIX](https://learn.chatgpt.com/docs/enterprise/windows-deployment)提取，不依赖本机商店版。原包及其中的资源未包含在本仓库和发布的安装器中。客户端的使用仍受对应许可与服务条款约束。项目名称仅用于说明兼容的产品。
+- 固定运行时和辅助程序取自 [Codex 0.177.4 公开发行材料](scripts/runtime-sources.json)，使用[固定清单](desktop/resources/app/pin.json)逐文件验证。部分上游程序包含自带许可和素材声明。
+- 官方桌面窗口和 Skydive 由安装器在用户电脑上从官方分发地址获取。项目不在 GitHub 重新分发这些闭源组件，不为用户授予这些组件的额外权利。模型、订阅、登录及官方服务仍受各自条款约束。

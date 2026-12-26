@@ -1,0 +1,26 @@
+[package]
+name = "studio-prepare"
+version = "0.177.4"
+edition = "2024"
+publish = false
+
+[[bin]]
+name = "StudioPrepare"
+path = "src/main.rs"
+
+[dependencies]
+serde_json = "1"
+hex = "0.4.3"
+sha2 = "0.10.9"
+tempfile = "3.27.0"
+flate2 = { version = "=1.1.11", default-features = false, features = ["zlib-rs"] }
+tar = { version = "=0.4.45", default-features = false }
+windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
+zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+
+[profile.release]
+opt-level = 2
+debug = 0
+strip = "symbols"
+codegen-units = 8
+incremental = false

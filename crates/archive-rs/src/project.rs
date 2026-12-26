@@ -1,0 +1,495 @@
+//! 单会话投影。入口只消费已配对的纯文本块，保证替换前先归档并复核。
+//! 不改变原会话、工具调用顺序、模型选择、审批和服务器请求字段。
+use crate::bank::{Bank, Input, Packet, excluded, restricted};
+use crate::budget::{Plan, TurnBudget, profitable};
+use crate::config::{Mode, Settings};
+use crate::delta::duplicates;
+use crate::model::{Candidate, Doc, Request};
+use crate::policy::{Policy, local};
+use crate::preview::{can_idle, render};
+use crate::util::{Error, Result, now, tokens, valid_id};
+use crate::vault::{Vault, Write};
+use serde_json::{Value, json};
+use std::collections::{HashMap, HashSet, VecDeque};
+
+#[derive(Default)]
+struct Session {
+    seen: HashSet<String>,
+    budget: TurnBudget,
+    policy: Policy,
+}
+
+#[derive(Default)]
+pub struct Projector {
+    pub bank: Bank,
+    sessions: VecDeque<(String, Session)>,
+    date: String,
+}
+
+fn documents(
+    db: &Vault,
+    bank: &mut Bank,
+    session: &Session,
+    thread: &str,
+    q: &Request,
+    all: Vec<Input>,
+    settings: &Settings,
+) -> Result<Vec<Doc>> {
+    let mut ids = HashSet::new();
+    let mut docs = Vec::with_capacity(all.len());
+    for Input { row: w, segment } in all {
+        if !valid_id(&w.id) || w.name.is_empty() || excluded(&w.name) {
+            continue;
+        }
+        if !ids.insert(w.id.clone()) {
+            return Err(Error("重复的工具调用编号"));
+        }
+        let capture = bank.take(thread, &w.id, &segment.text);
+        let captured = capture.is_some();
+        let key = Doc::new_key(thread, &w.id, &segment.digest);
+        let old = segment.previous(db, thread, &w.id)?;
+        let captured_hidden = capture.filter(|s| s.as_str() != segment.text);
+        let mismatch = old
+            .as_ref()
+            .is_some_and(|x| captured && x.raw.as_deref() != captured_hidden.as_deref());
+        let hidden = old.as_ref().and_then(|x| x.raw.clone()).or(captured_hidden);
+        let protected = w.failed
+            || segment.restricted
+            || mismatch
+            || hidden.as_ref().is_some_and(|s| restricted(s));
+        let current = old
+            .as_ref()
+            .filter(|x| {
+                !protected
+                    && settings.use_preview(&x.kind)
+                    && x.preview.len() < w.bytes
+                    && tokens(&x.preview) < tokens(&segment.text)
+            })
+            .map(|x| x.preview.clone());
+        let count = current
+            .as_ref()
+            .map_or_else(|| tokens(&segment.text), |x| tokens(x));
+        let fresh = captured
+            || (q.wire != 2
+                && !session.seen.contains(&key)
+                && w.group == q.group
+                && w.round == q.round);
+        docs.push(Doc {
+            w,
+            segment,
+            seq: docs.len(),
+            key,
+            hidden,
+            old,
+            current,
+            captured,
+            fresh,
+            protected,
+            count,
+            keep: None,
+            rate: 1.0,
+        });
+    }
+    Ok(docs)
+}
+
+fn repeats(
+    docs: &[Doc],
+    settings: &Settings,
+    floor: usize,
+    planned: &mut HashSet<usize>,
+) -> Vec<Candidate> {
+    let mut changes = Vec::new();
+    for value in duplicates(docs, settings) {
+        if value.seq < floor {
+            continue;
+        }
+        if let Some(basis) = value.basis
+            && planned.insert(basis)
+        {
+            let prior = &docs[basis];
+            changes.push(Candidate::new(prior, "basis", prior.text().to_owned()));
+        }
+        planned.insert(value.seq);
+        changes.push(value);
+    }
+    changes
+}
+
+fn trim_idle(
+    docs: &[Doc],
+    cfg: &Settings,
+    q: &Request,
+    floor: usize,
+    planned: &HashSet<usize>,
+    changes: &mut Vec<Candidate>,
+    total: usize,
+) -> bool {
+    let start = changes.len();
+    let mut bytes = 0;
+    for row in &docs[floor..] {
+        if changes.len() >= start + 40 || bytes >= 2 * 1024 * 1024 {
+            break;
+        }
+        if row.w.group >= q.group
+            || row.w.round as usize + cfg.keepRounds.max(3) > q.round as usize
+            || planned.contains(&row.seq)
+            || !can_idle(row)
+        {
+            continue;
+        }
+        let Some(mut value) = render(row, "cut", cfg.diagnosticPreview) else {
+            continue;
+        };
+        if tokens(&value.text) * 2 > tokens(row.text()) {
+            continue;
+        }
+        bytes += row.w.bytes;
+        value.variant = "idle";
+        changes.push(value);
+    }
+    while changes.len() > start && !profitable(docs, changes, total, cfg.minCutBenefit.max(4096)) {
+        changes.remove(start);
+    }
+    changes.len() == start && !changes.iter().any(|x| x.kind == "cut")
+}
+
+fn stage(
+    docs: &[Doc],
+    cfg: &Settings,
+    q: &Request,
+    changes: &mut Vec<Candidate>,
+) -> Option<(Value, String)> {
+    let planned: HashSet<usize> = changes.iter().map(|c| c.seq).collect();
+    let mut best = (0usize, 0usize, 0usize);
+    let mut range = (0usize, 0usize);
+    for d in docs {
+        if d.w.group >= q.group
+            || d.w.round as usize + cfg.keepRounds > q.round as usize
+            || d.protected
+            || matches!(
+                d.old_kind(),
+                "fold" | "repeat" | "overlap" | "delta" | "basis"
+            )
+            || d.count < 150
+            || planned.contains(&d.seq)
+        {
+            range = (d.seq + 1, 0);
+            continue;
+        }
+        if d.seq > range.0 && (docs[d.seq - 1].w.group != d.w.group || d.seq - range.0 == 10) {
+            range = (d.seq, 0);
+        }
+        range.1 += d.count;
+        if range.1 > best.2 {
+            best = (range.0, d.seq + 1, range.1)
+        }
+    }
+    if best.2 <= 700 {
+        return None;
+    }
+    let mut refs = Vec::new();
+    for d in &docs[best.0..best.1] {
+        if let Some(prior) = &d.old {
+            refs.push(prior.name.clone());
+        } else {
+            let c = Candidate::new(d, "stage", d.text().to_owned());
+            refs.push(c.name.clone());
+            changes.push(c);
+        }
+    }
+    let ids = serde_json::to_string(&refs).ok()?;
+    let message = format!(
+        "<live_compact_notice>旧阶段工具输出可折叠。需要时先用 live_compact_context 的 read 核对原文，再单独调用 fold，ids 为 {ids}，summary 保留已验证结果、路径、约束、失败与待办。也可继续正常回答。</live_compact_notice>"
+    );
+    Some((json!({"refs":refs,"until":now()+30*60000}), message))
+}
+
+impl Projector {
+    pub fn discard(&mut self, thread: &str) {
+        self.bank.discard(thread);
+        self.sessions.retain(|(t, _)| t != thread);
+    }
+
+    pub fn project(
+        &mut self,
+        db: &Vault,
+        thread: &str,
+        q: &mut Request,
+        cfg: &Settings,
+    ) -> Result<Value> {
+        if cfg.mode == Mode::Off || db.paused(thread)? {
+            self.discard(thread);
+            return Ok(json!({}));
+        }
+        let count = q.rows.len();
+        let rows = std::mem::take(&mut q.rows);
+        let (input, wire, refilled) =
+            match self
+                .bank
+                .hydrate(thread, q.wire, q.round, rows, cfg.lazyInputs)?
+            {
+                Packet::Missing(need) => return Ok(json!({"need":need})),
+                Packet::Ready(input, wire, refilled) => (input, wire, refilled),
+            };
+        let mut session = self
+            .sessions
+            .iter()
+            .position(|x| x.0 == thread)
+            .and_then(|i| self.sessions.remove(i))
+            .map(|x| x.1)
+            .unwrap_or_default();
+        let result = self.apply(
+            db,
+            thread,
+            q,
+            cfg,
+            &mut session,
+            count,
+            input,
+            wire,
+            refilled,
+        );
+        self.bank.prune();
+        if result.is_ok() {
+            if self.sessions.len() >= 4 {
+                self.sessions.pop_front();
+            }
+            self.sessions.push_back((thread.to_owned(), session));
+        }
+        result
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn apply(
+        &mut self,
+        db: &Vault,
+        thread: &str,
+        q: &Request,
+        cfg: &Settings,
+        session: &mut Session,
+        count: usize,
+        input: Vec<Input>,
+        wire: Value,
+        refilled: bool,
+    ) -> Result<Value> {
+        // 同一短事务保证配置、容量和已验预览不被另一个窗口交错更新。
+        let tx = db.transaction()?;
+        db.ensure(thread)?;
+        db.usage(thread, &q.latest_usage)?;
+        let state = db.state(thread)?;
+        if state.paused || db.settings()? != *cfg {
+            return Ok(json!({}));
+        }
+        let mut docs = documents(db, &mut self.bank, session, thread, q, input, cfg)?;
+        if docs.is_empty() {
+            return Ok(json!({}));
+        }
+        let floor = docs
+            .iter()
+            .rposition(|r| matches!(r.old_kind(), "cut" | "fold"))
+            .map_or(0, |n| n + 1);
+        let window = q
+            .window
+            .filter(|n| *n > 0)
+            .or_else(|| state.usage["window"].as_i64().filter(|n| *n > 0))
+            .unwrap_or(200_000)
+            .min(1_000_000_000) as usize;
+        let plan = Plan::make(q, count, &mut docs, &state, cfg)?;
+        let total = plan.estimate;
+        let mid = docs.iter().any(|d| d.w.group == q.group);
+        let (idle, resume) = plan.idle(q, &docs, cfg, &state, mid)?;
+        let cut = session.budget.allow(q, cfg, total, mid, state.force);
+        let notify = session.policy.assess(q, &docs, total, window, state.reads);
+        let mut planned = HashSet::new();
+        let mut changes = repeats(&docs, cfg, floor, &mut planned);
+        let local = local(q);
+        let mut eligible = Vec::new();
+        let mut decision_count = 0;
+        for d in &docs[floor..] {
+            if d.protected || d.old.is_some() || planned.contains(&d.seq) {
+                continue;
+            }
+            if d.fresh
+                && cfg.ingress()
+                && tokens(d.raw()) > 1300
+                && decision_count < 48
+                && let Some(value) = render(d, "ingress", cfg.diagnosticPreview)
+                && session.policy.accepts(d, cfg, total, &value.text)
+            {
+                changes.push(value);
+                decision_count += 1;
+                planned.insert(d.seq);
+                continue;
+            }
+            if cut
+                && (!local || d.w.group == q.group)
+                && d.w.round as usize + cfg.keepRounds <= q.round as usize
+            {
+                eligible.push(d);
+            }
+        }
+        for d in crate::policy::cut_span(&eligible, cfg) {
+            if decision_count >= 48 {
+                break;
+            }
+            if let Some(c) = render(d, "cut", cfg.diagnosticPreview) {
+                changes.push(c);
+                planned.insert(d.seq);
+                decision_count += 1;
+            }
+        }
+        let mut blocked = false;
+        let mut charge = None;
+        if changes.iter().any(|x| x.kind == "cut") && !state.force {
+            if mid {
+                charge = session.budget.check(&docs, &changes, total);
+                blocked = charge.is_none();
+            } else if cfg.protectPrefix {
+                blocked = !profitable(&docs, &changes, total, cfg.minCutBenefit);
+            }
+            if blocked {
+                changes.retain(|x| x.kind != "cut");
+            }
+        }
+        if idle && total <= window {
+            blocked |= trim_idle(&docs, cfg, q, floor, &planned, &mut changes, total);
+        }
+        let mut notice = if cfg.ingress() && notify {
+            stage(&docs, cfg, q, &mut changes)
+        } else {
+            None
+        };
+        let mut stats = json!({
+            "repeat":0,"overlap":0,"delta":0,"span":0,"bodyRepeat":0,"idle":0,"diagnostics":0,
+            "wire":wire,"refill":refilled,"protectedPrefix":blocked,"version":"1.2.1-rust","at":now(),
+            "model":q.model,"route":if local{"local"}else{"cloud"},"window":window,"total":total,
+            "projection":plan.local,"round":q.round,"ingress":0,"cut":0,"fold":0,"reused":0,"saved":0,
+            "stage":notice.is_some(),"earliest":null,"reason":"本轮没有可缩短的输出"
+        });
+        if let Some(next) = resume {
+            stats["resume"] = next
+        }
+        let mut edits = HashMap::new();
+        let increment = |s: &mut Value, k: &str| s[k] = json!(s[k].as_u64().unwrap_or(0) + 1);
+        for d in &docs {
+            if let Some(value) = &d.current {
+                edits.insert(d.w.index, value.as_str().to_owned());
+                increment(&mut stats, "reused");
+                if d.old_kind() == "fold" {
+                    increment(&mut stats, "fold")
+                }
+            }
+        }
+        let size: usize = changes.iter().map(|c| docs[c.seq].raw().len()).sum();
+        let capacity = !changes.is_empty() && size + db.total_bytes()? > cfg.maxMB * 1024 * 1024;
+        if capacity {
+            stats["reason"] = json!("归档已达到上限，本轮保留新原文");
+            stats["stage"] = json!(false);
+            notice = None;
+        } else {
+            let mut removed = 0usize;
+            for item in changes {
+                let doc = &docs[item.seq];
+                db.write(
+                    thread,
+                    Write {
+                        name: &item.name,
+                        id: &doc.w.id,
+                        tool: &doc.w.name,
+                        kind: item.kind,
+                        visible: &doc.segment.digest,
+                        raw: doc.raw(),
+                        preview: &item.text,
+                        before: tokens(doc.text()),
+                    },
+                )?;
+                if matches!(item.kind, "stage" | "basis") {
+                    continue;
+                }
+                if tokens(&item.text) >= tokens(doc.text()) || item.text.len() >= doc.w.bytes {
+                    return Err(Error("投影没有缩短，原文保持不变"));
+                }
+                removed += tokens(doc.text()) - tokens(&item.text);
+                if item.text.contains("诊断候选行 ") {
+                    increment(&mut stats, "diagnostics")
+                }
+                increment(&mut stats, item.kind);
+                match item.variant {
+                    "span" => increment(&mut stats, "span"),
+                    "body" => increment(&mut stats, "bodyRepeat"),
+                    "idle" => increment(&mut stats, "idle"),
+                    _ => {}
+                }
+                edits.insert(doc.w.index, item.text);
+            }
+            if let Some(cost) = charge {
+                session.budget.commit(total, q.round, cost)
+            }
+            if removed > 0 {
+                session.policy.retired(total, removed, mid)
+            }
+        }
+        stats["used"] = json!(edits.len());
+        stats["earliest"] = json!(edits.keys().min());
+        let mut saved = 0;
+        for d in &docs {
+            if q.wire != 2 {
+                session.seen.insert(d.key.clone());
+            }
+            if let Some(t) = edits.get(&d.w.index) {
+                saved += tokens(d.text()).saturating_sub(tokens(t))
+            }
+        }
+        if session.seen.len() > 10000 {
+            session.seen = docs.iter().map(|d| d.key.clone()).collect()
+        }
+        stats["saved"] = json!(saved);
+        if !capacity {
+            let used = |key: &str| stats[key].as_u64().unwrap_or(0) > 0;
+            let reason = if blocked {
+                "缓存前缀保护，本轮跳过小切"
+            } else if used("idle") {
+                "长间隔后已缩短可回读的历史工具内容"
+            } else if used("span") {
+                "已保留同源长文本的全部变更与原文引用"
+            } else if used("delta") {
+                "已发送新增、删除和替换行的差异"
+            } else if used("repeat") || used("overlap") {
+                "已缩短本次读取中的重复文本"
+            } else if used("ingress") || used("cut") {
+                "已完成本地压缩"
+            } else if used("reused") {
+                "沿用已验证的归档预览"
+            } else if notice.is_some() {
+                "可进行阶段折叠"
+            } else {
+                "本轮没有可缩短的输出"
+            };
+            stats["reason"] = json!(reason);
+        }
+        let receipt = plan.receipt(&docs, count, &edits, &mut stats)?;
+        db.store_stats(thread, &stats, notice.as_ref().map(|n| &n.0))?;
+        if cfg.usageStats {
+            let _ = db.measure(&stats, cfg.usageRetentionDays, &mut self.date);
+        }
+        let mut rendered = Vec::with_capacity(edits.len());
+        for d in &docs {
+            if let Some(text) = edits.remove(&d.w.index) {
+                rendered.push(json!({"index":d.w.index,"id":d.w.id,"text":text}));
+            }
+        }
+        let mut result = json!({"edits":rendered});
+        if let Some(v) = receipt {
+            result["receipt"] = v
+        }
+        if let Some((_, text)) = notice {
+            result["notice"] = json!(text)
+        }
+        if serde_json::to_vec(&result)?.len() >= 8 * 1024 * 1024 {
+            return Err(Error("归档结果过大，已保留原文"));
+        }
+        tx.commit()?;
+        Ok(result)
+    }
+}

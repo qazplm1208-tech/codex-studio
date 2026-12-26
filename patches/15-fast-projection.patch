@@ -1,0 +1,143 @@
+diff --git a/codex-rs/core/src/studio_diagnostics.rs b/codex-rs/core/src/studio_diagnostics.rs
+--- a/codex-rs/core/src/studio_diagnostics.rs
++++ b/codex-rs/core/src/studio_diagnostics.rs
+@@ -18,6 +18,7 @@
+
+ #[derive(Clone, Copy)]
+ struct Mark {
++    quick: Option<u64>,
+     value: u64,
+     bytes: u64,
+     category: &'static str,
+@@ -39,13 +40,105 @@
+ fn mark(value: &impl Serialize, category: &'static str) -> Option<Mark> {
+     let mut writer = MeterWriter { hash: SALT.build_hasher(), size: 0 };
+     serde_json::to_writer(&mut writer, value).ok()?;
+-    Some(Mark { value: writer.hash.finish(), bytes: writer.size, category })
+-}
+-
+-// 原始条目指纹仅在本进程使用，不向归档、报告或模型暴露。
++    Some(Mark { quick: None, value: writer.hash.finish(), bytes: writer.size, category })
++}
++
++// 只对字段集合已逐项列出的文本类型走快速路径。只要带特殊元数据、媒体或未知内容，
++// 就退回完整的 JSON 指纹。类型新增字段时编译器要求重新核对，避免旧快照漏掉变化。
++fn text_key(item: &ResponseItem) -> Option<u64> {
++    use codex_protocol::models::{
++        ContentItem, FunctionCallOutputBody, FunctionCallOutputContentItem, MessagePhase,
++    };
++    use std::hash::Hash;
++    let mut h = SALT.build_hasher();
++    std::mem::discriminant(item).hash(&mut h);
++    match item {
++        ResponseItem::Message {
++            encrypted_content, status, id, role, content, phase,
++            internal_chat_message_metadata_passthrough: None,
++        } => {
++            (encrypted_content, status, id.as_deref(), role,
++                phase.as_ref().map(std::mem::discriminant::<MessagePhase>), content.len()).hash(&mut h);
++            for field in content {
++                match field {
++                    ContentItem::InputText { text } => (0u8, text).hash(&mut h),
++                    ContentItem::OutputText { text, annotations, logprobs }
++                        if annotations.as_ref().is_none_or(Vec::is_empty)
++                            && logprobs.as_ref().is_none_or(Vec::is_empty) =>
++                    {
++                        (1u8, text, annotations.is_some(), logprobs.is_some()).hash(&mut h);
++                    }
++                    _ => return None,
++                }
++            }
++        }
++        ResponseItem::FunctionCall {
++            encrypted_content, status, id, name, namespace, arguments, encrypted_function_args, call_id,
++            internal_chat_message_metadata_passthrough: None,
++        } => (encrypted_content, status, id.as_deref(), name, namespace, arguments,
++              encrypted_function_args, call_id).hash(&mut h),
++        ResponseItem::CustomToolCall {
++            encrypted_content, id, status, call_id, name, namespace, input,
++            internal_chat_message_metadata_passthrough: None,
++        } => (encrypted_content, id.as_deref(), status, call_id, name, namespace, input).hash(&mut h),
++        ResponseItem::Reasoning {
++            id, summary, content: None, encrypted_content,
++            internal_chat_message_metadata_passthrough: None,
++        } if summary.is_empty() => (id.as_deref(), encrypted_content).hash(&mut h),
++        _ => {
++            let body = match item {
++                ResponseItem::FunctionCallOutput {
++                    id, call_id, name, namespace, output,
++                    internal_chat_message_metadata_passthrough: None,
++                } => {
++                    (id.as_deref(), call_id, name, namespace, output.success).hash(&mut h);
++                    &output.body
++                }
++                ResponseItem::CustomToolCallOutput {
++                    id, call_id, name, output,
++                    internal_chat_message_metadata_passthrough: None,
++                } => {
++                    (id.as_deref(), call_id, name, output.success).hash(&mut h);
++                    &output.body
++                }
++                _ => return None,
++            };
++            match body {
++                FunctionCallOutputBody::Text(text) => (0u8, text).hash(&mut h),
++                FunctionCallOutputBody::ContentItems(parts) => {
++                    (1u8, parts.len()).hash(&mut h);
++                    for field in parts {
++                        let FunctionCallOutputContentItem::InputText { text } = field else { return None };
++                        text.hash(&mut h);
++                    }
++                }
++            }
++        }
++    }
++    Some(h.finish())
++}
++
++// 校准只在当前进程对比原始输入。第二个字段的保留值与原序列化分支明确区分。
+ pub(crate) fn item_stamp(item: &ResponseItem) -> Option<(u64, u64)> {
++    if let Some(key) = text_key(item) {
++        return Some((key, u64::MAX));
++    }
+     let item = mark(item, "history")?;
+     Some((item.value, item.bytes))
++}
++
++// 统计使用投影后的实际请求。只有类型、所有字段和位置都匹配时才可复用精确的序列化长度。
++// 不在跨请求缓存中保留原文、参数或多媒体内容，不影响归档的原文复核。
++fn request_mark(item: &ResponseItem, category: &'static str, prior: Option<&Mark>) -> Option<Mark> {
++    let quick = text_key(item);
++    if let (Some(key), Some(previous)) = (quick, prior)
++        && previous.quick == Some(key) && previous.category == category
++    {
++        return Some(*previous);
++    }
++    let mut exact = mark(item, category)?;
++    exact.quick = quick;
++    Some(exact)
+ }
+
+ #[derive(Default, Serialize)]
+@@ -188,7 +281,8 @@
+             ResponseItem::Reasoning { .. } => "reasoning",
+             _ => "message",
+         };
+-        let stamp = mark(item, category)?;
++        let old = prior.as_ref().and_then(|p| p.shape.marks.get(index));
++        let stamp = request_mark(item, category, old)?;
+         if category == "base" { base = stamp.value; }
+         if category == "tools" { definitions = definitions.rotate_left(7) ^ stamp.value; }
+         if category == "checkpoint" { compact_id = Some(stamp.value); }
+diff --git a/codex-rs/core/src/studio_usage.rs b/codex-rs/core/src/studio_usage.rs
+--- a/codex-rs/core/src/studio_usage.rs
++++ b/codex-rs/core/src/studio_usage.rs
+@@ -145,7 +145,7 @@
+     let meter = session.studio_meter().await;
+     let diagnostic = meter.complete(&turn.sub_id, kind, usage.input_tokens, incomplete);
+     let mut event = json!({
+-        "v":1, "at":Local::now().timestamp_millis(), "build":"0.177.4-c7",
++        "v":1, "at":Local::now().timestamp_millis(), "build":"0.177.4-c8",
+         "client": if cfg!(windows) && std::env::current_exe().ok().and_then(|p|p.file_stem().map(|v|v=="codex-studio-native")) == Some(true) {"official"} else {"custom"},
+         "thread":key("thread",&thread), "turn":key("turn",&turn.sub_id), "root":key("root",&turn.root_turn_id()),
+         "response":key("response",response), "role":role, "kind":kind, "model":display_model,

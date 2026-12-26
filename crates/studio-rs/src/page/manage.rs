@@ -1,0 +1,416 @@
+//! 续接、快照和程序更新。页面只持有匿名会话、备份和任务编号，不向工具传入文件路径。
+use super::*;
+fn size(n: &V) -> String {
+    let v = n.as_f64().unwrap_or_default();
+    if v >= 1048576. {
+        format!("{} MiB", num(&json!(v / 1048576.)))
+    } else if v >= 1024. {
+        format!("{} KiB", num(&json!(v / 1024.)))
+    } else {
+        format!("{} 字节", num(n))
+    }
+}
+fn open(thread: &V) -> String {
+    btn(
+        "完整打开",
+        "",
+        json!({"call":"studio_open","args":{"thread":thread},"pass":true}),
+    )
+}
+pub fn tasks(ctx: &App, s: &V) -> Res<String> {
+    let mut out = heading(
+        "接续任务",
+        "保留原会话，按需预览一份用于新会话的精简笔记。",
+        "",
+    );
+    if !string(&s["thread"]).is_empty() {
+        let confirmed = flag(&s["confirmed"]);
+        let d = operations::query(
+            ctx,
+            &json!({"view":"preview","thread":s["thread"],"confirmed":confirmed}),
+        )?;
+        let back = btn(
+            "返回列表",
+            "",
+            shift(json!({"thread":"","confirmed":false})),
+        );
+        let _ = write!(
+            out,
+            "<div class=\"between taskbar\">{back}{}</div>",
+            open(&d["thread"])
+        );
+        let mut switch = String::new();
+        if flag(&d["previous"]) {
+            switch = btn(
+                if confirmed {
+                    "查看最新记录"
+                } else {
+                    "查看上次完整记录"
+                },
+                "",
+                shift(json!({"confirmed":!confirmed})),
+            );
+        }
+        if flag(&d["interrupted"]) {
+            out += &note(
+                "上次任务可能中断。请先核对最近完成的操作，再决定接续哪份记录。",
+                true,
+            )
+        }
+        if flag(&d["allowance"]["low"]) {
+            out += &note(&monitor::warning(&d["allowance"]), true)
+        }
+        let cost = format!(
+            "匿名编号 {} · 原输入约 {} Token · 笔记 {}",
+            text(&d["thread"]),
+            num(&d["input"]),
+            size(&d["noteBytes"])
+        );
+        let body = format!(
+            "<div class=\"card inset\"><p class=\"caption\">{cost}</p><pre class=\"note-body\">{}</pre></div>",
+            text(&d["note"])
+        );
+        out += &group(
+            if confirmed {
+                "上次完整笔记"
+            } else {
+                "预览续接笔记"
+            },
+            &body,
+            &switch,
+        );
+        let action = btn(
+            "用这份笔记接续…",
+            "primary",
+            json!({"call":"studio_continue",
+       "args":{"accept":true,"thread":d["thread"],"digest":d["digest"],"confirmed":confirmed},
+       "confirm":["创建新会话？","只把预览中的内容写入新会话，不自动发送模型请求。原会话和附件仍保留。","创建并打开"],
+       "to":"resume"}),
+        );
+        out += &format!("<div class=\"end taskbar\">{action}</div>");
+        return Ok(out);
+    }
+    let search = string(&s["search"]);
+    let data = operations::query(
+        ctx,
+        &json!({"view":"tasks","search":search,"page":millis(&s["page"])}),
+    )?;
+    let _ = write!(
+        out,
+        "<div class=\"line searchline\"><input id=\"search\" type=\"search\" maxlength=\"112\" aria-label=\"搜索任务\" placeholder=\"搜索会话标题或匿名编号\" data-enter=\"task-search\" value=\"{}\"><button class=\"btn\" id=\"task-search\" {}>搜索</button>{}</div>",
+        esc(search),
+        bind(&json!({"fields":["search"],"set":{"page":0}})),
+        if search.is_empty() {
+            String::new()
+        } else {
+            apply("resume", json!({}), "清除")
+        }
+    );
+    let light = flag(&data["enabled"]);
+    if !light {
+        out += &note("精简续接已关闭，仍可完整打开旧会话。", false)
+    }
+    if flag(&data["allowance"]["low"]) {
+        out += &note(&monitor::warning(&data["allowance"]), true)
+    }
+    let mut list = String::new();
+    for item in array(&data["items"]) {
+        let id = &item["thread"];
+        let h = &item["hint"];
+        let mut bar = open(id);
+        let mut desc = format!("{} · {}", text(id), date(&item["time"]));
+        if let Some(n) = h["input"].as_u64().filter(|n| *n > 0) {
+            let _ = write!(desc, " · 上次输入 {} Token", amount(&json!(n)));
+        }
+        if flag(&h["expensive"]) {
+            desc += " · 长上下文，建议先预览"
+        }
+        if light {
+            bar += &btn(
+                "精简预览",
+                if flag(&h["expensive"]) { "primary" } else { "" },
+                shift(json!({"thread":id,"confirmed":false})),
+            )
+        }
+        let _ = write!(
+            list,
+            "<div class=\"row\"><div><h3>{}</h3><p>{desc}</p></div><div class=\"end\">{bar}</div></div>",
+            text(&item["title"])
+        );
+    }
+    if list.is_empty() {
+        out += &empty("没有找到会话", "可换一个关键词，或确认当前共享的聊天目录。")
+    } else {
+        out += &group(
+            &format!("本机会话 · {} 条", num(&data["size"])),
+            &format!(
+                "<div class=\"card inset tasks\">{list}</div>{}",
+                pager(&data, "page")
+            ),
+            "",
+        )
+    }
+    Ok(out)
+}
+fn job(j: &V, refresh: &mut i32) -> String {
+    if !j.is_object() {
+        return String::new();
+    }
+    let phase = string(&j["phase"]);
+    let busy = flag(&j["busy"]);
+    let msg = match phase {
+        "starting" => "正在启动更新任务…",
+        "checking" => "正在检查 GitHub 正式版…",
+        "downloading" => "正在下载并核对安装包…",
+        "launching" => "正在打开安装向导…",
+        "waiting" => "等待退出 Studio 后回退。请先保存其他窗口中的工作。",
+        "complete" => "已检查正式版。",
+        "wizard" => "已打开安装向导。",
+        "cancelled" => "任务已取消。",
+        "changed" => "正式版已变化，请重新检查。",
+        "failed" => "任务未完成。请检查网络、磁盘空间和安装目录后重试。",
+        _ => return String::new(),
+    };
+    if busy {
+        *refresh = if phase == "waiting" { 5000 } else { 1200 };
+    }
+    let cancel = if busy && matches!(phase, "starting" | "waiting" | "checking" | "downloading") {
+        btn(
+            "取消",
+            "",
+            json!({"call":"studio_cancel","args":{"id":j["id"]},"notice":"已请求取消。"}),
+        )
+    } else {
+        String::new()
+    };
+    let mut out = format!("<div class=\"between\"><b>{msg}</b>{cancel}</div>");
+    if phase == "downloading" && millis(&j["total"]) > 0 {
+        let p = (millis(&j["bytes"]) as f64 * 100. / millis(&j["total"]) as f64).clamp(0., 100.);
+        let _ = write!(
+            out,
+            "<div class=\"track\"><i style=\"width:{p:.1}%\"></i></div><p class=\"caption\">{} / {} · {p:.1}%</p>",
+            size(&j["bytes"]),
+            size(&j["total"])
+        );
+    }
+    card(&out)
+}
+pub fn updates(ctx: &App, s: &V, refresh: &mut i32) -> Res<String> {
+    let data = operations::query(ctx, &json!({"view":"status"}))?;
+    let busy = flag(&data["job"]["busy"]);
+    let action = if busy {
+        String::new()
+    } else {
+        btn(
+            "检查更新",
+            "",
+            json!({"call":"studio_check","notice":"正在检查 GitHub 正式版。"}),
+        )
+    };
+    let mut out = heading(
+        "更新和备份",
+        "Studio 从 GitHub 获取正式版；官方界面从微软签名的原包提取。",
+        &action,
+    );
+    out += &job(&data["job"], refresh);
+    let mut info = pairs(&[
+        ("Studio", text(&data["version"])),
+        ("最新正式版", text(&data["latest"])),
+        ("固定引擎", "0.177.4".into()),
+        ("成功检查", date(&data["lastSuccess"])),
+        ("原版界面", text(&data["official"])),
+        ("本地原包", text(&data["cached"])),
+        ("原包检查", date(&data["checked"])),
+        ("可回退版本", text(&data["previous"])),
+    ]);
+    for k in ["note", "reason", "error"] {
+        if !string(&data[k]).is_empty() {
+            info += &note(string(&data[k]), k == "error")
+        }
+    }
+    let mut actions = btn(
+        "查看发行说明",
+        "",
+        json!({"call":"studio_release_page","pass":true}),
+    );
+    if !busy && flag(&data["newer"]) {
+        let latest = &data["latest"];
+        actions += &btn(
+            "下载并安装…",
+            "primary",
+            json!({"call":"studio_upgrade","args":{"accept":true,"version":latest},
+       "confirm":[format!("下载 Studio {}？",string(latest)),"从 GitHub 下载并比对发行摘要，验证后打开安装向导。请保存工作，安装时需要退出 Studio。","下载并校验"]}),
+        )
+    }
+    if !busy && !string(&data["previous"]).is_empty() {
+        let prev = &data["previous"];
+        actions += &btn(
+            "回退上一版…",
+            "warn",
+            json!({"call":"studio_rollback","args":{"accept":true,"version":prev},
+       "confirm":[format!("退出后回退到 {}？",string(prev)),"只切回上一份已核验的程序，不覆盖当前聊天和配置。在退出前可以取消。","安排回退"]}),
+        )
+    }
+    if !actions.is_empty() {
+        info += &format!("<div class=\"line taskbar\">{actions}</div>")
+    }
+    out += &group("版本信息", &card(&info), "");
+    let snapshots = operations::query(ctx, &json!({"view":"snapshots"}))?;
+    let mut rows = String::new();
+    for item in array(&snapshots["items"]) {
+        let id = &item["id"];
+        let verify = btn(
+            "核验",
+            "",
+            json!({"call":"studio_query","args":{"view":"verify","backup":id},"pass":true,"notice":"快照内的文件已逐项核验。"}),
+        );
+        let export = btn(
+            "导出…",
+            "",
+            json!({"call":"studio_export","args":{"backup":id,"accept":true},"pass":true,
+    "confirm":["导出这份快照？","先校验文件，再导出到本机单独的新目录，不覆盖正式配置。导出的内容可能包括本机偏好和归档，请妥善保管。","核验并导出"]}),
+        );
+        let _ = write!(
+            rows,
+            "<div class=\"row mob\"><div><h3>{} · {}</h3><p>{} 个文件 · 新增 {} · 复用 {} 个块</p></div><div class=\"end\">{verify}{export}</div></div>",
+            date(&item["created"]),
+            text(&item["version"]),
+            num(&item["count"]),
+            size(&item["newBytes"]),
+            num(&item["reused"])
+        );
+    }
+    let body = if rows.is_empty() {
+        empty("暂无可用快照", "启用自动备份后，会在下次覆盖升级前创建。")
+    } else {
+        card(&rows)
+    };
+    let extra = if flag(&data["values"]["autoBackup"]) {
+        format!("保留 {} 份", num(&data["values"]["backupRetention"]))
+    } else {
+        "自动备份已关".into()
+    };
+    out += &group("升级前快照", &body, &chip(&extra, ""));
+    out += &note(
+        "程序回退不会还原聊天数据库。这里的快照不替代对共享聊天目录和附件的单独备份。",
+        false,
+    );
+    let _ = s;
+    Ok(out)
+}
+pub fn settings_page(ctx: &App) -> Res<String> {
+    let data = operations::preferences(ctx)?;
+    let mut out = heading(
+        "Studio 设置",
+        "更改即保存。引擎相关设置在下一次请求或重新打开会话时生效。",
+        "",
+    );
+    for section in array(&data["layout"]) {
+        let mut rows = String::new();
+        let mut shortcut = String::new();
+        for item in array(&section["items"]) {
+            if let Some(tool) = item["tool"].as_str() {
+                let tab = match tool {
+                    "studio_usage" => "home",
+                    "studio_routes" => "routes",
+                    "studio_resume" => "resume",
+                    "studio_updates" => "updates",
+                    "studio_cache" => "cache",
+                    _ => continue,
+                };
+                shortcut = apply(tab, json!({}), "查看");
+                continue;
+            }
+            let key = string(&item["property"]);
+            let spec = &data["schema"]["properties"][key];
+            let value = &data["values"][key];
+            let title = text(&spec["title"]);
+            let desc = text(&spec["description"]);
+            let mut action =
+                json!({"setting":key,"call":"studio_settings_update","notice":"设置已保存。"});
+            match key {
+                "autoProbe" => {
+                    action["confirm"] = json!([
+                        "开启定时订阅抽测？",
+                        "开启后将按照所选间隔发送独立合成题，消耗当前 ChatGPT 订阅额度。不发送聊天、项目或附件。",
+                        "开启抽测"
+                    ])
+                }
+                "idleTrim" => {
+                    action["confirm"] = json!([
+                        "允许精简早期读取？",
+                        "只缩短符合条件的旧工具结果副本，保留本机原文。仍可用的缓存可能受到影响。",
+                        "允许精简"
+                    ])
+                }
+                _ => (),
+            }
+            let attr = format!("id=\"{key}\" aria-label=\"{title}\" {}", bind(&action));
+            let control = match string(&spec["type"]) {
+                "boolean" => format!(
+                    "<label class=\"switch\"><input type=\"checkbox\" role=\"switch\" {attr} {}></label>",
+                    if flag(value) { "checked" } else { "" }
+                ),
+                "integer" => format!(
+                    "<input type=\"number\" required step=\"1\" {attr} min=\"{}\" max=\"{}\" value=\"{}\">",
+                    millis(&spec["minimum"]),
+                    millis(&spec["maximum"]),
+                    millis(value)
+                ),
+                _ => {
+                    let mut options = String::new();
+                    for v in array(&spec["enum"]) {
+                        let caption = match string(v) {
+                            "none" => "不设对照",
+                            "low" => "低",
+                            "medium" => "中",
+                            "high" => "高",
+                            "xhigh" => "极高",
+                            s => s,
+                        };
+                        let _ = write!(
+                            options,
+                            "<option value=\"{}\" {}>{}</option>",
+                            text(v),
+                            if v == value { "selected" } else { "" },
+                            esc(caption)
+                        );
+                    }
+                    format!("<select {attr}>{options}</select>")
+                }
+            };
+            let _ = write!(
+                rows,
+                "<div class=\"row\"><div><h3><label for=\"{key}\">{title}</label></h3><p>{desc}</p></div>{control}</div>"
+            );
+        }
+        out += &group(
+            string(&section["title"]),
+            &format!("<div class=\"card inset settings\">{rows}</div>"),
+            &shortcut,
+        )
+    }
+    let clear = btn(
+        "清理统计索引…",
+        "",
+        json!({"call":"studio_clear_index","args":{"accept":true},"confirm":["清理用量统计索引？","只清除本机统计加速索引，不删除聊天、用量原始记录或工具归档。下次查询会重新建立索引。","清理索引"]}),
+    );
+    out += &group(
+        "本机维护",
+        &card(&format!(
+            "<div class=\"between\"><span>历史用量加速索引</span>{clear}</div>"
+        )),
+        "",
+    );
+    if let Some(m) = data.get("memory") {
+        out += &note(
+            &format!(
+                "上次空闲内存整理：{} · {} 个进程。",
+                date(&m["at"]),
+                num(&m["trimmed"])
+            ),
+            false,
+        )
+    }
+    Ok(out)
+}

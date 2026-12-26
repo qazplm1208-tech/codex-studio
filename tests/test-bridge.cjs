@@ -3,12 +3,28 @@ const {spawn}=require('node:child_process')
 const path=require('node:path')
 const {createInterface}=require('node:readline')
 const {EventEmitter}=require('node:events')
+const {trialPath}=require('./rust-archive-kit.cjs')
 
 // 只在新进程内设定引擎与配置路径，不更改系统环境和原版进程。
 function environment(exe, home) {
-  const env={...process.env}
-  for (const k of ['CODEX_THREAD_ID','CODEX_TURN_ID','CODEX_SESSION_ID','CODEX_APP_SERVER_WS_URL','CODEX_APP_TOOLS_PIPE_PATH','CODEX_INTERNAL_ORIGINATOR_OVERRIDE','CODEX_ELECTRON_RESOURCES_PATH','CODEX_ELECTRON_BUNDLED_PLUGINS_RESOURCES_PATH','CODEX_TPP_LOCAL_EXECUTOR_CLI_PATH','ELECTRON_RUN_AS_NODE','CODEX_SQLITE_HOME','CODEX_SHELL','CODEX_MANAGED_BY_NPM','CODEX_SANDBOX','CODEX_SANDBOX_NETWORK_DISABLED']) delete env[k]
-  env.CODEX_HOME=home
+  const env={}
+  // 仅继承 Windows 可执行文件及终端运行所需的基础环境。
+  for(const k of ['SystemDrive','SystemRoot','WINDIR','ComSpec','ProgramFiles','ProgramFiles(x86)','ProgramW6432',
+    'CommonProgramFiles','CommonProgramFiles(x86)','ProgramData','Path','PATHEXT','PROCESSOR_ARCHITECTURE',
+    'PROCESSOR_IDENTIFIER','NUMBER_OF_PROCESSORS','LANG','TERM']){
+    if(process.env[k])env[k]=process.env[k]
+  }
+  if(process.env.CODEX_STUDIO_DESKTOP==='1')env.CODEX_STUDIO_DESKTOP='1'
+  env.NO_PROXY='127.0.0.1,localhost,::1'
+  env.CODEX_HOME=trialPath(home)
+  env.HOME=env.USERPROFILE=env.CODEX_HOME
+  env.HOMEDRIVE=path.parse(env.CODEX_HOME).root.slice(0,-1)
+  env.HOMEPATH=env.CODEX_HOME.slice(env.HOMEDRIVE.length)
+  // 本机控制台与路由专测会自带私有 LOCALAPPDATA；其他用例也不得使用真实应用数据目录。
+  const local=process.env.LOCALAPPDATA
+  env.LOCALAPPDATA=local&&path.resolve(local).startsWith(path.join(__dirname,'.tmp')+path.sep)?trialPath(local):env.CODEX_HOME
+  env.APPDATA=env.LOCALAPPDATA
+  env.TEMP=env.TMP=env.CODEX_HOME
   env.CODEX_CLI_PATH=exe
   env.CODEX_APP_RUNTIME_CLI_PATH=exe
   env.CODEX_APP_SERVER_USE_LOCAL_DAEMON='0'
@@ -39,15 +55,11 @@ class Bridge extends EventEmitter {
     }
     const native=this.adapter?.exe?.endsWith('codex-studio-native.exe')
     if(native){env.CODEX_CLI_PATH=this.adapter.exe;env.CODEX_APP_RUNTIME_CLI_PATH=this.adapter.exe}
-    const args=native?['-c','features.code_mode_host=true','app-server','--analytics-default-enabled','-c','features.prefer_mxc=true','-c','features.statsig_gates=true']:(this.adapter?['--listen','stdio://']:['app-server','--listen','stdio://'])
+    const args=native?['-c','features.code_mode_host=true','app-server','-c','features.prefer_mxc=true','-c','features.statsig_gates=true']:(this.adapter?['--listen','stdio://']:['app-server','--listen','stdio://'])
     // 测试只在独立目录中运行，防止后台联网同步影响模拟请求。
     args.push('-c','features.plugins=false')
-    if(native){
-      const fs=require('node:fs')
-      if(!path.resolve(this.adapter.home).startsWith(__dirname+path.sep))throw Error('测试目录错误')
-      const file=path.join(this.adapter.home,'updates.json')
-      if(!fs.existsSync(file))fs.writeFileSync(file,JSON.stringify({active:'1.2.1',checked:Date.now()}),{flag:'wx'})
-    }
+    trialPath(this.cwd)
+    if(this.adapter)trialPath(this.adapter.home)
     const p=spawn(this.adapter?.exe||this.exe,[...args,...this.extra],{cwd:this.cwd,env,windowsHide:true,stdio:['pipe','pipe','pipe']})
     this.proc=p
     p.stdin.on('error',()=>{})

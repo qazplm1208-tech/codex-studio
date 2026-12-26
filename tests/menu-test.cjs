@@ -23,7 +23,7 @@ const host=http.createServer(async(req,res)=>{
  const buffer=Buffer.concat(parts)
  const data=req.headers['content-encoding']==='zstd'?require('node:zlib').zstdDecompressSync(buffer):buffer
  const body=data.toString('utf8')
- modelTools=/studio_settings_update|studio_settings_read|studio_continue|studio_home|studio_rollback|ui:\/\/codex-studio\//.test(body)
+ modelTools=/studio_view|studio_release_page|studio_settings_update|studio_settings_read|studio_continue|studio_home|studio_rollback|ui:\/\/codex-studio\//.test(body)
  const response={id:'st_usage',model:'gpt-6.3-astra',status:'in_progress',object:'response',created_at:Math.floor(Date.now()/1000),output:[]}
  const send=e=>res.write('event: '+e.type+'\ndata: '+JSON.stringify(e)+'\n\n')
  res.writeHead(200,{'Content-Type':'text/event-stream'})
@@ -88,7 +88,7 @@ async function run(){
  const homeTool=entry.tools.studio_home
  assert.deepEqual(homeTool._meta['openai/ui'].entrypoints,[{type:'global'}])
  for(const tool of Object.values(entry.tools))assert.deepEqual(tool._meta.ui.visibility,['app'])
- assert.ok(Object.keys(entry.tools).length>=12)
+ assert.ok(Object.keys(entry.tools).length>=22 && entry.tools.studio_view)
  const {thread}=await bridge.rpc('thread/start',{cwd,historyMode:'paginated'})
  const threadId=thread.id
  const scoped=await inventory(threadId)
@@ -101,10 +101,13 @@ async function run(){
  const {contents}=await bridge.rpc('mcpServer/resource/read',{server,threadId,uri:homeTool._meta.ui.resourceUri})
  const html=contents[0].text
  assert.equal(contents[0].mimeType,'text/html;profile=mcp-app')
- assert.ok(html.includes('ui/initialize')&&html.includes('ui/notifications/tool-result')&&html.includes('缓存诊断')&&!html.includes('__STUDIO_'))
+ assert.ok(html.includes('ui/initialize')&&html.includes('ui/notifications/tool-result')&&html.includes('studio_view')&&!html.includes('__STUDIO_'))
  const js=html.match(/<script>([\s\S]*?)<\/script>/)[1]
  new vm.Script(js)
  assert.ok(html.includes('sha256-'+crypto.createHash('sha256').update(js).digest('base64')))
+ const view=await call('studio_view',{view:'home',state:{}})
+ assert.ok(view.html.includes('缓存命中')&&view.nav.includes('缓存诊断')&&view.actions.includes('Studio 设置'))
+ assert.ok(!js.includes('require(')&&!js.includes('fetch(')&&!js.includes('WebSocket('))
  const native=await call(spec.readTool)
  assert.equal(native.layout.length,5)
  assert.equal(Object.keys(native.values).length,25)

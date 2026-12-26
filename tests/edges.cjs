@@ -1,24 +1,15 @@
 'use strict'
-require('node:fs').mkdirSync(require('node:path').join(__dirname,'.tmp'),{recursive:true})
-const path=require('node:path'),fs=require('node:fs'),assert=require('node:assert/strict')
-const here=path.join(process.env.LC_RUN_ROOT||path.resolve(__dirname,'../dist/Codex-0.177.4'),'desktop/resources/app/compact')
-const {Vault,hash,tokens,boundedPage}=require(path.join(here,'vault.cjs'))
-const {Projector,guardMidTurn}=require(path.join(here,'project.cjs'))
-const {Compact}=require(path.join(here,'controller.cjs'))
-const home=fs.mkdtempSync(path.join(__dirname,'.tmp/edges-'))
-const db=new Vault(home)
-const p=new Projector(db,()=>({dir:path.join(here,'upstream'),version:'1.2.1'}))
+const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict')
+const {Lab,root,program,connection,makeTrial}=require('./rust-archive-kit.cjs')
+const p=new Lab('edges')
+const db=p
 const rnd=(group,round,rows,thread='history-1')=>({type:'project',thread,turn:'turn-'+group+'-'+thread,model:'gpt-6.3-astra',group,round,window:828400,rows,total:Math.ceil(rows.reduce((s,x)=>s+x.text.length,0)/4)+26000})
 const item=(count,i,prefix=16000,group=1)=>({id:'tool_'+i,name:'shell',index:2*i,round:i,read:false,prefix,group,text:'result_'+i+'\n'+('accepted log event line of job 30 at standby 256\n'.repeat(count))+'\nend-'+i})
 async function go(){
- const big='中文内容🍊abc'.repeat(7600),steps=[]
- let offset=1,column=1
- for(let i=0;i<50;i++){
-  const page=boundedPage(big,{offset,column})
-  steps.push(page.text.replace(/^L1  /,''))
-  if(!page.nextOffset)break;offset=page.nextOffset;column=page.nextColumn
- }
- assert.equal(steps.join(''),big)
+ const big='中文内容🍊abc'.repeat(7600)
+ const first={...item(1,1),text:big}
+ assert.equal((await p.request(rnd(1,1,[first],'unicode'))).edits.length,1)
+ assert.equal(await p.raw('unicode',first.id),big,'UTF-16 续读不应丢失或拆分补充平面字符')
  const m={...item(60,1),failed:true}
  const read={...item(600,1),read:true}
  assert.equal((await p.request(rnd(1,1,[m],'err'))).edits.length,0)
@@ -28,7 +19,7 @@ async function go(){
  const large=item(6400,1)
  const huge=await p.request(rnd(1,1,[large],'huge'))
  assert.equal(huge.edits.length,1)
- assert.equal(db.lookup('huge','tool_1',hash(large.text)).raw,large.text)
+ assert.equal(await p.raw('huge','tool_1'),large.text)
  console.log('大于 20 万字符、中文长行续读、错误与读文件保护通过')
  db.configure({mode:'classic',minTokens:20000,midTokens:48000,keepRounds:3})
  const rows=[item(1140,1,26000),item(1050,2,40500),item(70,3,53300),item(70,4,54200),item(70,5,55120)]
@@ -41,28 +32,44 @@ async function go(){
  assert.equal((await p.request({...mid,thread:'no-mid'})).edits.length,0)
  const atEnd=await p.request({...mid,thread:'no-mid',group:2,turn:'next'})
  assert.equal(atEnd.edits.length,2)
- assert.equal(guardMidTurn([{kind:'cut',doc:{text:'x'.repeat(50000),prefix:1200,seq:1},text:'b'}],54000,[],{charges:[]},1).skip,true)
+ db.configure({midTurn:true})
+ const blocked=await p.request({...mid,thread:'guard',total:54000,rows:rows.map((r,i)=>i===0?{...r,prefix:1200}:r)})
+ assert.equal(blocked.edits.length,0,'提前重写旧缓存前缀')
+ assert.equal(db.status('guard').last.protectedPrefix,true)
  console.log('轮中与轮后切分、最近三轮、重写预算、同轮节流通过')
  db.configure({mode:'hybrid',maxMB:16})
- const raw='容量测试'.repeat(1399000)
- db.atomic(()=>db.write('other',{raw,text:raw,id:'origin',name:'stdout',digest:hash(raw)},'ingress','预览','ingress:capacity'))
+ // 不依赖内部写接口，先真正投影一个占用绝大部分配额的工具块。
+ const current=db.status('huge').stats.allBytes
+ const raw='容量测试'.repeat(Math.floor((16*1024*1024-current-50000)/12))
+ const filler={...item(1,1),id:'origin',text:raw}
+ assert.equal((await p.request(rnd(1,1,[filler],'other'))).edits.length,1)
+ assert.ok(db.status('other').stats.allBytes>16*1024*1024-51000)
  const tooLarge=await p.request(rnd(1,1,[large],'at-capacity'))
  assert.equal(tooLarge.edits.length,0);assert.equal(db.list('at-capacity').length,0)
  assert.match(db.status('at-capacity').last.reason,/上限/)
  console.log('容量用尽拒绝缩短，旧归档继续可读')
- const file=path.join(home,'live-compact.json')
+ assert.equal(await p.raw('huge','tool_1'),large.text)
+ const folder=makeTrial('settings'),file=path.join(folder,'live-compact.json')
+ const home=path.join(folder,'live-compact'),flag=path.join(home,'disabled'),exe=path.join(folder,program)
+ fs.mkdirSync(path.dirname(exe),{recursive:true})
+ fs.copyFileSync(path.join(root,program),exe,fs.constants.COPYFILE_EXCL)
  fs.writeFileSync(file,JSON.stringify({mode:'off',autoUpdate:false}))
- const ctl=new Compact(home,home,()=>{})
- assert.equal(ctl.status(null).options.mode,'off')
- assert.equal(await ctl.adapter(),null)
- assert.equal(fs.existsSync(path.join(home,'live-compact/disabled')),true)
- await new Promise(r=>setTimeout(r,30))
- fs.writeFileSync(file,JSON.stringify({mode:'penro',autoUpdate:false,keepRounds:6}))
- ctl.syncSettings()
- assert.equal(ctl.status(null).options.keepRounds,6)
- assert.equal(fs.existsSync(path.join(home,'live-compact/disabled')),false)
- assert.equal(ctl.status(null).options.mode,'penro')
- ctl.close()
+ const ctl=connection(exe,home)
+ try{
+   assert.equal((await ctl.send({type:'status'})).options.mode,'off')
+   assert.equal(fs.readFileSync(flag,'utf8'),'1')
+   assert.deepEqual(await ctl.send(rnd(1,1,[large],'setting_test')),{})
+   fs.writeFileSync(file,JSON.stringify({mode:'penro',autoUpdate:false,keepRounds:6}))
+   const info=await ctl.send({type:'status'})
+   assert.equal(info.options.keepRounds,6)
+   assert.equal(info.options.mode,'penro')
+   assert.equal(fs.existsSync(flag),false)
+   assert.equal((await ctl.send(rnd(1,1,[large],'setting_test'))).edits.length,1)
+   fs.writeFileSync(flag,'本机另设的关闭标记',{flag:'wx'})
+   fs.writeFileSync(file,JSON.stringify({mode:'hybrid',keepRounds:7}))
+   assert.deepEqual(await ctl.send(rnd(1,1,[large],'setting_test')),{})
+   assert.equal(fs.readFileSync(flag,'utf8'),'本机另设的关闭标记')
+ }finally{await ctl.stop()}
  console.log('关闭、重新启用和自定义最近轮数验证通过')
 }
-go().catch(e=>{console.log(e.message.slice(0,250),e.stack.split('\n').slice(-3),e.detail||'');process.exitCode=1}).finally(()=>{p.close();db.close()})
+go().catch(e=>{console.log(e.message.slice(0,250),e.stack.split('\n').slice(-3),e.detail||'');process.exitCode=1}).finally(()=>p.close())

@@ -1,0 +1,42 @@
+[package]
+name = "studio-setup"
+version = "0.177.4"
+edition = "2024"
+publish = false
+build = "build.rs"
+
+[[bin]]
+name = "StudioSetup"
+path = "src/main.rs"
+
+[dependencies]
+base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+percent-encoding = "2"
+quick-xml = "0.41"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+uuid = { version = "1", features = ["v4"] }
+winreg = "0.55"
+zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+windows = { version = "0.62", default-features = false, features = [
+  "Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Com",
+  "Win32_System_Com_StructuredStorage", "Win32_System_Wmi", "Win32_System_Ole", "Win32_System_Variant",
+  "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging",
+] }
+windows-sys = { version = "0.61", features = [
+  "Win32_Foundation", "Win32_Networking_WinHttp", "Win32_Security",
+  "Win32_Security_Authorization", "Win32_Security_Cryptography", "Win32_Security_WinTrust",
+  "Win32_Security_Cryptography_Catalog", "Win32_Security_Cryptography_Sip",
+  "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_Diagnostics_ToolHelp",
+  "Win32_System_Environment", "Win32_System_IO", "Win32_System_JobObjects",
+  "Win32_System_Memory", "Win32_System_Threading", "Win32_System_WindowsProgramming",
+  "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging",
+] }
+
+[profile.release]
+opt-level = 2
+strip = "symbols"
+codegen-units = 8
+incremental = false

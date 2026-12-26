@@ -1,0 +1,22 @@
+[package]
+name = "studio-package"
+version = "0.177.4"
+edition = "2024"
+publish = false
+
+[[bin]]
+name = "StudioPackage"
+path = "src/main.rs"
+
+[dependencies]
+memchr = "2"
+serde = {version = "1", features = ["derive"]}
+serde_json = "1"
+sha2 = "0.10"
+uuid = {version = "1", features = ["v4"]}
+zip = { version = "9.9.0", default-features = false, features = ["zstd"] }
+
+[profile.release]
+opt-level = 2
+strip = "symbols"
+incremental = false

@@ -1,0 +1,733 @@
+[
+  {
+    "name": "studio_home",
+    "title": "Codex Studio",
+    "description": "Codex Studio",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "annotations": {
+      "title": "Codex Studio",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "openWorldHint": false
+    },
+    "_meta": {
+      "ui": {
+        "visibility": [
+          "app"
+        ],
+        "resourceUri": "ui://codex-studio/0.177.4-c8/workspace"
+      },
+      "openai/ui": {
+        "entrypoints": [
+          {
+            "type": "global"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "studio_usage",
+    "title": "查看用量",
+    "description": "查看用量",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "annotations": {
+      "title": "查看用量",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "openWorldHint": false
+    },
+    "_meta": {
+      "ui": {
+        "visibility": [
+          "app"
+        ],
+        "resourceUri": "ui://codex-studio/0.177.4-c8/workspace"
+      }
+    }
+  },
+  {
+    "name": "studio_routes",
+    "title": "路由与速度",
+    "description": "路由与速度",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "annotations": {
+      "title": "路由与速度",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "openWorldHint": false
+    },
+    "_meta": {
+      "ui": {
+        "visibility": [
+          "app"
+        ],
+        "resourceUri": "ui://codex-studio/0.177.4-c8/workspace"
+      }
+    }
+  },
+  {
+    "name": "studio_route_read",
+    "title": "读取本机路由观测",
+    "description": "读取本机路由观测",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "range": {
+          "type": "string",
+          "enum": [
+            "1h",
+            "6h",
+            "24h",
+            "7d",
+            "30d"
+          ]
+        },
+        "role": {
+          "type": "string",
+          "enum": [
+            "all",
+            "main",
+            "agents",
+            "compaction"
+          ]
+        },
+        "model": {
+          "type": "string",
+          "maxLength": 72
+        },
+        "thread": {
+          "type": "string",
+          "maxLength": 32
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "title": "读取本机路由观测",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "openWorldHint": false
+    },
+    "_meta": {
+      "ui": {
+        "visibility": [
+          "app"
+        ]
+      }
+    }
+  },
+  {
+    "name": "studio_route_scan",
+    "title": "核对已有模型标识",
+    "description": "核对已有模型标识",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "range": {
+          "type": "string",
+          "enum": [
+            "1h",
+            "6h",
+            "24h",
+            "7d",
+            "30d"
+          ]
+        },
+        "role": {
+          "type": "string",
+          "enum": [
+            "all",
+            "main",
+            "agents",
+            "compaction"
+          ]
+        },
+        "model": {
+          "type": "string",
+          "maxLength": 72
+        },
+        "thread": {
+          "type": "string",
+          "maxLength": 32
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "title": "核对已有模型标识",
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "openWorldHint": false
+    },
+    "_meta": {
+      "ui": {
+        "visibility": [
+          "app"
+        ]
+      }
+    }
+  },
+  {
+    "name": "studio_probe_once",
+    "title": "确认后发送一份订阅合成题",
+    "description": "确认后发送一份订阅合成题",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "accept": {
+          "type": "boolean"
+        },
+        "model": {
+          "type": "string",
+          "maxLength": 72
+        },
+        "effort": {
+          "type": "string",
+          "maxLength": 16
+        },
+        "quotaAck": {
+          "type": "string",
+          "maxLength": 12
+        }
+      },
+      "required": [
+        "accept",
+        "model",
+        "effort"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "title": "确认后发送一份订阅合成题",
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "openWorldHint": true
+    },
+    "_meta": {
+      "ui": {
+        "visibility": [
+          "app"
+        ]
+      }
+    }
+  },
+  {
+    "name": "studio_clear_index",
+    "title": "只移除本机可再生成的用量索引",
+    "description": "只移除本机可再生成的用量索引",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "accept": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "accept"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "title": "只移除本机可再生成的用量索引",
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "openWorldHint": false
+    },
+    "_meta": {
+      "ui": {
+        "visibility": [
+          "app"
+        ]
+      }
+    }
+  },
+  {
+    "name": "studio_cache",
+    "title": "查看缓存诊断",
+    "description": "查看缓存诊断",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "annotations": {
+      "title": "查看缓存诊断",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "openWorldHint": false
+    },
+    "_meta": {
+      "ui": {
+        "visibility": [
+          "app"
+        ],
+        "resourceUri": "ui://codex-studio/0.177.4-c8/workspace"
+      }
+    }
+  },
+  {
+    "name": "studio_resume",
+    "title": "接续任务",
+    "description": "接续任务",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "annotations": {
+      "title": "接续任务",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "openWorldHint": false
+    },
+    "_meta": {
+      "ui": {
+        "visibility": [
+          "app"
+        ],
+        "resourceUri": "ui://codex-studio/0.177.4-c8/workspace"
+      }
+    }
+  },
+  {
+    "name": "studio_updates",
+    "title": "更新和备份",
+    "description": "更新和备份",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "annotations": {
+      "title": "更新和备份",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "openWorldHint": false
+    },
+    "_meta": {
+      "ui": {
+        "visibility": [
+          "app"
+        ],
+        "resourceUri": "ui://codex-studio/0.177.4-c8/workspace"
+      }
+    }
+  },
+  {
+    "name": "studio_settings_read",
+    "title": "读取 Studio 设置",
+    "description": "读取 Studio 设置",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "schema": {
+          "type": "object"
+        },
+        "values": {
+          "type": "object"
+        },
+        "layout": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        }
+      },
+      "required": [
+        "schema",
+        "values"
+      ]
+    },
+    "annotations": {
+      "title": "读取 Studio 设置",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "openWorldHint": false
+    },
+    "_meta": {
+      "ui": {
+        "visibility": [
+          "app"
+        ]
+      }
+    }
+  },
+  {
+    "name": "studio_settings_update",
+    "title": "保存 Studio 设置",
+    "description": "保存 Studio 设置",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "set": {
+          "type": "object",
+          "properties": {},
+          "minProperties": 1,
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "set"
+      ],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "values": {
+          "type": "object"
+        }
+      },
+      "required": [
+        "values"
+      ]
+    },
+    "annotations": {
+      "title": "保存 Studio 设置",
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "openWorldHint": false
+    },
+    "_meta": {
+      "ui": {
+        "visibility": [
+          "app"
+        ]
+      }
+    }
+  },
+  {
+    "name": "studio_query",
+    "title": "读取本机用量、任务或备份",
+    "description": "读取本机用量、任务或备份",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "view": {
+          "type": "string",
+          "enum": [
+            "usage",
+            "tasks",
+            "preview",
+            "status",
+            "snapshots",
+            "verify"
+          ]
+        },
+        "period": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "from": {
+          "type": "string",
+          "maxLength": 10
+        },
+        "to": {
+          "type": "string",
+          "maxLength": 10
+        },
+        "build": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "thread": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "family": {
+          "type": "boolean"
+        },
+        "detail": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "page": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 30000
+        },
+        "search": {
+          "type": "string",
+          "maxLength": 112
+        },
+        "confirmed": {
+          "type": "boolean"
+        },
+        "backup": {
+          "type": "string",
+          "maxLength": 44
+        }
+      },
+      "required": [
+        "view"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "title": "读取本机用量、任务或备份",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "openWorldHint": false
+    },
+    "_meta": {
+      "ui": {
+        "visibility": [
+          "app"
+        ]
+      }
+    }
+  },
+  {
+    "name": "studio_open",
+    "title": "打开完整原会话",
+    "description": "打开完整原会话",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "thread": {
+          "type": "string",
+          "maxLength": 32
+        }
+      },
+      "required": [
+        "thread"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "title": "打开完整原会话",
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "openWorldHint": false
+    },
+    "_meta": {
+      "ui": {
+        "visibility": [
+          "app"
+        ]
+      }
+    }
+  },
+  {
+    "name": "studio_continue",
+    "title": "创建已确认的精简续接笔记",
+    "description": "创建已确认的精简续接笔记",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "thread": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "confirmed": {
+          "type": "boolean"
+        },
+        "digest": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "accept": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "thread",
+        "digest",
+        "accept"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "title": "创建已确认的精简续接笔记",
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "openWorldHint": false
+    },
+    "_meta": {
+      "ui": {
+        "visibility": [
+          "app"
+        ]
+      }
+    }
+  },
+  {
+    "name": "studio_export",
+    "title": "将已确认的备份导出至新目录",
+    "description": "将已确认的备份导出至新目录",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "backup": {
+          "type": "string",
+          "maxLength": 44
+        },
+        "accept": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "backup",
+        "accept"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "title": "将已确认的备份导出至新目录",
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "openWorldHint": false
+    },
+    "_meta": {
+      "ui": {
+        "visibility": [
+          "app"
+        ]
+      }
+    }
+  },
+  {
+    "name": "studio_check",
+    "title": "检查 GitHub 正式版",
+    "description": "检查 GitHub 正式版",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "annotations": {
+      "title": "检查 GitHub 正式版",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "openWorldHint": true
+    },
+    "_meta": {
+      "ui": {
+        "visibility": [
+          "app"
+        ]
+      }
+    }
+  },
+  {
+    "name": "studio_upgrade",
+    "title": "下载并核验已确认的版本",
+    "description": "下载并核验已确认的版本",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "type": "string",
+          "maxLength": 28
+        },
+        "accept": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "version",
+        "accept"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "title": "下载并核验已确认的版本",
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "openWorldHint": true
+    },
+    "_meta": {
+      "ui": {
+        "visibility": [
+          "app"
+        ]
+      }
+    }
+  },
+  {
+    "name": "studio_rollback",
+    "title": "退出后回退已确认的程序版本",
+    "description": "退出后回退已确认的程序版本",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "type": "string",
+          "maxLength": 28
+        },
+        "accept": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "version",
+        "accept"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "title": "退出后回退已确认的程序版本",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "openWorldHint": false
+    },
+    "_meta": {
+      "ui": {
+        "visibility": [
+          "app"
+        ]
+      }
+    }
+  },
+  {
+    "name": "studio_cancel",
+    "title": "取消尚未执行的回退或下载",
+    "description": "取消尚未执行的回退或下载",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 64
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "title": "取消尚未执行的回退或下载",
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "openWorldHint": false
+    },
+    "_meta": {
+      "ui": {
+        "visibility": [
+          "app"
+        ]
+      }
+    }
+  }
+]

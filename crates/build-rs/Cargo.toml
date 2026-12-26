@@ -1,0 +1,18 @@
+[package]
+name = "studio-build"
+version = "0.177.4"
+edition = "2024"
+publish = false
+
+[[bin]]
+name = "StudioBuild"
+path = "src/main.rs"
+
+[dependencies]
+serde_json = "=1.0.157"
+sha2 = "=0.10.9"
+
+[profile.release]
+opt-level = 2
+strip = "symbols"
+incremental = false

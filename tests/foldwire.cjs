@@ -1,12 +1,14 @@
 'use strict'
 require('node:fs').mkdirSync(require('node:path').join(__dirname,'.tmp'),{recursive:true})
 const fs=require('node:fs'),path=require('node:path'),http=require('node:http'),zlib=require('node:zlib'),assert=require('node:assert/strict')
-const root=path.resolve(process.env.LC_RUN_ROOT||path.resolve(__dirname,'../dist/Codex-0.177.4')),ui=path.join(root,'desktop/resources/app')
+const root=path.resolve(process.env.LC_RUN_ROOT||path.resolve(__dirname,'../dist/Codex-0.177.4'))
 const {Bridge}=require('./test-bridge.cjs')
-const {Compact}=require(path.join(ui,'compact/controller.cjs'))
+const {Compact,isolatedConfig}=require('./rust-archive-kit.cjs')
 const trial=fs.mkdtempSync(path.join(__dirname,'.tmp/wire-')),home=path.join(trial,'home'),cwd=path.join(trial,'project')
 for(const d of [home,cwd])fs.mkdirSync(d)
-const baseline=process.argv.includes('--stock'),idle=ms=>new Promise(r=>setTimeout(r,ms))
+const idle=ms=>new Promise(r=>setTimeout(r,ms))
+const variant=process.argv.includes('--custom')?'custom':'official'
+const runtime=isolatedConfig(root,trial,variant,{mode:'penro',ingressMinTokens:64000,keepRounds:1,deduplicate:false})
 const raw=Array.from({length:260},(_,i)=>i===151?'中部证据：L902_PURPLE_CEDAR_970814':i===158?'HTTP 503 Error: retry-3690':String(i).padStart(5,'0')+' 运行日志 version-42 task-pipeline daily detail and health check').join('\n')
 const requests=[],events=[],toolCalls=[],problems=[]
 let turn=0,b,threadId,compact,round=0,requestSeq=0
@@ -29,7 +31,7 @@ const emit=(res,n,tool,args,txt='已完成本机上下文验证')=>{
  }
  item.status='completed'
  write({type:'response.output_item.done',output_index:0,item})
- write({type:'response.completed',response:{...response,status:'completed',output:[item],usage:{input_tokens:7701,input_tokens_details:{cached_tokens:3100},output_tokens:45,total_tokens:7746}}})
+ write({type:'response.completed',response:{...response,status:'completed',output:[item],usage:{input_tokens:27000,input_tokens_details:{cached_tokens:21000},output_tokens:45,total_tokens:27045}}})
  res.end()
 }
 const service=http.createServer(async(req,res)=>{
@@ -62,22 +64,17 @@ const service=http.createServer(async(req,res)=>{
  }catch(e){problems.push(e.message);res.writeHead(500);res.end()}
 })
 async function boot(){
- let adapter
- if(!baseline){
-  compact=new Compact(root,trial,()=>{})
-  assert.ok(compact.vault,compact.error)
-  adapter=await compact.adapter('official')
-  assert.ok(adapter,'未找到适配的运行时')
- }
+ compact=new Compact(runtime,trial)
+ const adapter=await compact.adapter(variant)
  b=new Bridge(path.join(root,'engine/bin/codex.exe'),home,cwd,[],adapter)
  b.on('request',q=>{
+   if(variant==='custom'&&compact.answer(b,q))return
    toolCalls.push(q.params?.tool||q.method)
    if(q.method==='item/tool/call'&&q.params.tool==='lc_generate_log')b.answer(q.id,{success:true,contentItems:[{type:'inputText',text:raw}]})
    else {problems.push('不应把本地归档请求交给原版界面');b.answer(q.id,null,'本测试仅允许本地生成日志')}
  })
  b.on('event',m=>{
   if(m.method==='error')problems.push((m.params.error?.message||'').slice(0,150))
-  if(m.method==='thread/tokenUsage/updated')compact?.track(m.params.threadId,{last:{inputTokens:270000,cachedInputTokens:200000,totalTokens:600000,outputTokens:15},modelContextWindow:258400})
   if(m.method==='turn/completed')events.push(m.params.turn)
  })
  const info=await b.start()
@@ -93,16 +90,15 @@ async function send(n){
 }
 async function test(){
  await new Promise(ok=>service.listen(0,'127.0.0.1',ok))
- fs.writeFileSync(path.join(home,'config.toml'),['model_provider="local"','model="gpt-6.3-astra"','check_for_update_on_startup=false','sandbox_mode="read-only"','approval_policy="on-request"','[model_providers.local]','name="测试服务"','base_url="http://127.0.0.1:'+service.address().port+'/v1"','wire_api="responses"','supports_websockets=false','request_max_retries=0','stream_max_retries=0','[analytics]','enabled=false','[feedback]','enabled=false'].join('\n'))
+ fs.writeFileSync(path.join(home,'config.toml'),['model_provider="local"','model="gpt-6.3-astra"','model_context_window=36000','model_auto_compact_token_limit=34500','check_for_update_on_startup=false','sandbox_mode="read-only"','approval_policy="on-request"','[model_providers.local]','name="测试服务"','base_url="http://127.0.0.1:'+service.address().port+'/v1"','wire_api="responses"','supports_websockets=false','request_max_retries=0','stream_max_retries=0','[analytics]','enabled=false','[feedback]','enabled=false'].join('\n'))
  await boot()
  const start=await b.rpc('thread/start',{cwd,historyMode:'paginated',dynamicTools:[{type:'function',name:'lc_generate_log',description:'返回固定测试日志',inputSchema:{type:'object',properties:{},additionalProperties:false},deferLoading:false}]})
  threadId=start.thread.id
- compact.vault.configure({mode:'penro',ingressMinTokens:64000,keepRounds:1})
  await send(1)
  await send(2)
  console.log('交互',toolCalls,'问题',problems);assert.ok(!toolCalls.includes('live_compact_context')&&!problems.length)
  const info=compact.status(threadId)
- console.log('阶段折叠结果',info.stats,info.last)
+ console.log('阶段折叠结果',info.stats,info.last?.reason,info.last?.total,info.last?.window)
  assert.equal(info.stats.folds,1)
  assert.ok(requests.at(-1).o.some(x=>x.text.includes('阶段一的工具已完成')))
  const firstRead=compact.vault.tool(threadId,{action:'read',target:'call_studio_1',query:'L902_PURPLE_CEDAR'})

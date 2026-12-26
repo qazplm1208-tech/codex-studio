@@ -1,11 +1,12 @@
 'use strict'
 // 仅校验离线题面和答案，不连接模型。用不同算法检查背包、路径、分组与同步更新。
 const path=require('node:path'),cp=require('node:child_process'),assert=require('node:assert/strict')
-const root=process.env.LC_RUN_ROOT
+const {root,makeTrial}=require('./rust-archive-kit.cjs')
+const work=makeTrial('problems')
 const exe=path.join(root,'engine/bin/codex-studio-native.exe')
 function run(data){
- const env={SystemRoot:process.env.SystemRoot,WINDIR:process.env.SystemRoot,TEMP:process.env.TEMP,USERPROFILE:process.env.USERPROFILE}
- const t=cp.spawnSync(exe,['studio-quality-check'],{cwd:root,input:JSON.stringify(data),encoding:'utf8',windowsHide:true,timeout:10000,env})
+ const env={SystemRoot:process.env.SystemRoot,WINDIR:process.env.SystemRoot,TEMP:work,TMP:work,CODEX_HOME:work,CODEX_SQLITE_HOME:work,USERPROFILE:work,HOME:work,LOCALAPPDATA:work}
+ const t=cp.spawnSync(exe,['studio-quality-check'],{cwd:work,input:JSON.stringify(data),encoding:'utf8',windowsHide:true,timeout:10000,env})
  if(t.status!==0)throw Error('无法调用离线出题器')
  return JSON.parse(t.stdout)
 }

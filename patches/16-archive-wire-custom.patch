@@ -1,0 +1,252 @@
+diff --git a/codex-rs/core/src/studio_compact.rs b/codex-rs/core/src/studio_compact.rs
+--- a/codex-rs/core/src/studio_compact.rs
++++ b/codex-rs/core/src/studio_compact.rs
+@@ -60,16 +60,21 @@
+     fn launch()->Option<Self>{
+         let exe=std::env::current_exe().ok()?;
+         let root=exe.parent()?.parent()?.parent()?;
+-        let folder=root.join("desktop").join("resources").join("app").join("compact");
+-        let runner=root.join("desktop").join("Codex Studio.exe");
+-        let file=folder.join("host.cjs");
+-        if !runner.is_file()||!file.is_file(){return None}
+-        let mut cmd=Command::new(runner);
+-        cmd.arg(&file).current_dir(&folder).env_clear().env("ELECTRON_RUN_AS_NODE","1")
+-            .env("NODE_NO_WARNINGS","1").stdin(Stdio::piped()).stdout(Stdio::piped())
++        let folder = root.join("desktop").join("resources").join("app");
++        let runner = folder.join("StudioArchive.exe");
++        let meta = std::fs::symlink_metadata(&runner).ok()?;
++        if !meta.is_file() || meta.is_symlink() { return None; }
++        #[cfg(windows)]
++        {
++            use std::os::windows::fs::MetadataExt;
++            if meta.file_attributes() & 0x400 != 0 { return None; }
++        }
++        let mut cmd = Command::new(runner);
++        cmd.current_dir(&folder).env_clear()
++            .stdin(Stdio::piped()).stdout(Stdio::piped())
+             .stderr(Stdio::null()).kill_on_drop(true);
+-        for key in ["SystemRoot","USERPROFILE","LOCALAPPDATA","TEMP","TMP","CODEX_STUDIO_LC_HOME"]{
+-            if let Some(value)=std::env::var_os(key){cmd.env(key,value);}
++        for key in ["SystemRoot", "ProgramFiles", "USERPROFILE", "LOCALAPPDATA", "TEMP", "TMP", "CODEX_STUDIO_LC_HOME"] {
++            if let Some(value) = std::env::var_os(key) { cmd.env(key, value); }
+         }
+         #[cfg(windows)]
+         cmd.creation_flags(0x08000000);
+@@ -120,11 +125,28 @@
+ #[derive(Deserialize)]
+ struct Edit{index:usize,id:String,text:String}
+
+-async fn request(value:Value)->Option<Reply>{
+-    let mut bytes=serde_json::to_vec(&value).ok()?;
+-    if bytes.len()>MAX_REQUEST{return None}
+-    bytes.push(b'\n');
+-    drop(value);
++// 24 MiB 包长是编码后的上限，超限立即终止，避免转义字符在内存中先膨胀数倍。
++struct Packet(Vec<u8>);
++
++impl std::io::Write for Packet {
++    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
++        if data.len() > MAX_REQUEST.saturating_sub(self.0.len()) {
++            return Err(std::io::Error::other("归档请求超过容量上限"));
++        }
++        self.0.extend_from_slice(data);
++        Ok(data.len())
++    }
++    fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
++}
++
++fn encode(value: &impl Serialize, estimate: usize) -> Option<Vec<u8>> {
++    let mut buffer = Packet(Vec::with_capacity(estimate.clamp(512, MAX_REQUEST) + 1));
++    serde_json::to_writer(&mut buffer, value).ok()?;
++    buffer.0.push(b'\n');
++    Some(buffer.0)
++}
++
++async fn exchange(bytes: Vec<u8>) -> Option<Reply> {
+     let task=async move {
+         let mut slot=BROKER.lock().await;
+         // 超时、取消和读写异常都会释放旧进程，避免下一次收到前一次的回复。
+@@ -208,6 +230,47 @@
+     }
+ }
+
++// 归档管道只在最终编码时访问正文。直接从切片序列化，避免先把所有行复制成 Value 树。
++#[derive(Serialize)]
++struct CaptureRow<'a> {
++    id: String,
++    text: &'a str,
++}
++
++#[derive(Serialize)]
++struct Capture<'a> {
++    #[serde(rename = "type")]
++    kind: &'static str,
++    thread: &'a str,
++    turn: &'a str,
++    rows: &'a [CaptureRow<'a>],
++}
++
++#[derive(Serialize)]
++struct Project<'a> {
++    #[serde(rename = "type")]
++    kind: &'static str,
++    wire: u8,
++    budget: &'a Option<Value>,
++    #[serde(rename = "latestUsage", skip_serializing_if = "Option::is_none")]
++    latest: Option<&'a Value>,
++    host: &'a Option<String>,
++    thread: &'a str,
++    turn: &'a str,
++    model: &'a str,
++    provider: &'a str,
++    window: Option<i64>,
++    total: i64,
++    group: u32,
++    round: u32,
++    rows: &'a [Row<'a>],
++}
++
++fn signature<S: serde::Serializer>(value: &Uuid, serializer: S) -> Result<S::Ok, S::Error> {
++    let mut buffer = [0; 32];
++    serializer.serialize_str(value.simple().encode_lower(&mut buffer))
++}
++
+ pub(crate) async fn capture(t: &TurnContext, thread: &str, items: &[codex_history::ResponseItemEnvelope]) {
+     if !active(t) { return; }
+     let mut rows = Vec::new();
+@@ -219,12 +282,16 @@
+         for (slot, text) in parts {
+             if (1024..=12*1024*1024).contains(&text.len()) && size + text.len() <= 16*1024*1024 {
+                 size += text.len();
+-                rows.push(json!({"id":block_id(id,slot,first),"text":text}));
++                rows.push(CaptureRow { id: block_id(id, slot, first), text });
+             }
+         }
+     }
+     if !rows.is_empty() {
+-        let _ = request(json!({"type":"capture","thread":thread,"turn":t.sub_id,"rows":rows})).await;
++        let packet = Capture { kind: "capture", thread, turn: &t.sub_id, rows: &rows };
++        if let Some(bytes) = encode(&packet, size + 512) {
++            drop(rows);
++            let _ = exchange(bytes).await;
++        }
+     }
+ }
+
+@@ -238,7 +305,10 @@
+     prefix: i64,
+     read: bool,
+     failed: bool,
+-    signature: String,
++    #[serde(serialize_with = "signature")]
++    signature: Uuid,
++    #[serde(rename = "text", skip_serializing_if = "Option::is_none")]
++    send: Option<&'a str>,
+     source: String,
+     bytes: usize,
+     #[serde(skip)]
+@@ -309,13 +379,15 @@
+         items: &mut [ResponseItem],
+         index: usize,
+         slot: usize,
++        stamp: Option<Uuid>,
+         change: Change,
+     ) {
+         let Some(item) = items.get_mut(index) else { return };
+         let Some((call, _)) = result(item) else { return };
+         let call = call.to_owned();
+         let Some(value) = slot_mut(item, slot) else { return };
+-        let source = Uuid::new_v5(&Uuid::NAMESPACE_OID, value.as_bytes());
++        // 预览替换发生前该槽未改写，可沿用刚核对的原文指纹。尾部通知使用替换后的实际内容。
++        let source = stamp.unwrap_or_else(|| Uuid::new_v5(&Uuid::NAMESPACE_OID, value.as_bytes()));
+         change.write(value);
+         self.edits.push(WireEdit { index, call, slot, source, change });
+     }
+@@ -396,13 +468,13 @@
+                     let id = block_id(id,slot,first);
+                     if !ids.insert(id.clone()) { return; }
+                     // 摘要只用于同一进程的原文索引。实际去重另在宿主逐字验证。
+-                    let sig = Uuid::new_v5(&Uuid::NAMESPACE_OID, text.as_bytes()).simple().to_string();
++                    let sig = Uuid::new_v5(&Uuid::NAMESPACE_OID, text.as_bytes());
+                     // 参数仅在引擎内用于同源判断。只向本地归档进程传递工具、参数与输出段的组合指纹。
+                     let source = Uuid::new_v5(
+                         &Uuid::NAMESPACE_OID, format!("{name}\0{arguments}\0{slot}").as_bytes(),
+                     ).simple().to_string();
+                     rows.push(Row { index: rows.len(), id, name, group, round:no, prefix:at, source,
+-                        failed:false, read, signature:sig, bytes:text.len(), item:i, slot, text });
++                        failed:false, read, signature:sig, send:None, bytes:text.len(), item:i, slot, text });
+                 }
+             }
+         }
+@@ -413,44 +485,50 @@
+     // 只在第一次发送或本地缓存淘汰后补交历史原文。宿主缺项时不允许部分替换。
+     let plan = book.plan(base, model, &t.config.model_provider_id, window, items, total, rows.len());
+     let budget = plan.as_ref().map(|(_, anchor)| json!({"v":1,"anchor":anchor}));
+-    let payload = |need: Option<&HashSet<usize>>| {
+-        let list:Vec<Value> = rows.iter().map(|row| {
+-            let mut v = json!(row);
+-            if row.round == round || need.is_some_and(|set| set.contains(&row.index)) {
+-                v["text"] = Value::String(row.text.to_owned());
+-            }
+-            v
+-        }).collect();
+-        json!({"type":"project","wire":2,"budget":budget,"host":host,"thread":thread,"turn":t.sub_id,"model":model,
+-            "provider":t.config.model_provider_id,"window":window,"total":total,"group":group,"round":round,"rows":list})
++    let encode_rows = |rows: &[Row<'_>]| {
++        let payload = Project {
++            kind: "project", wire: 2, budget: &budget, latest: None,
++            host: &host, thread, turn: &t.sub_id, model, provider: &t.config.model_provider_id,
++            window, total, group, round, rows,
++        };
++        let included = rows.iter().filter(|r| r.send.is_some()).map(|r| r.bytes).sum::<usize>();
++        encode(&payload, 512 + 320 * rows.len() + included)
+     };
+-    let Some(mut reply)=request(payload(None)).await else { return };
++    for row in &mut rows {
++        if row.round == round { row.send = Some(row.text); }
++    }
++    let Some(bytes) = encode_rows(&rows) else { return };
++    let Some(mut reply) = exchange(bytes).await else { return };
+     if let Some(missing) = reply.need.take() {
+-        if missing.is_empty() || missing.len()>rows.len() || missing.iter().any(|i| *i>=rows.len()) { return; }
+-        let needed=missing.into_iter().collect::<HashSet<_>>();
+-        let Some(next)=request(payload(Some(&needed))).await else { return };
++        if missing.is_empty() || missing.len() > rows.len() { return; }
++        for index in missing {
++            let Some(row) = rows.get_mut(index) else { return };
++            row.send = Some(row.text);
++        }
++        let Some(bytes) = encode_rows(&rows) else { return };
++        let Some(next) = exchange(bytes).await else { return };
+         if next.need.is_some() { return; }
+-        reply=next;
++        reply = next;
+     }
+     let mut seen=HashSet::new();
+     let mut edits=Vec::new();
+     for edit in reply.edits {
+         let Some(row)=rows.get(edit.index) else { return };
+         if row.id!=edit.id || edit.text.is_empty() || edit.text.len()>=row.bytes || !seen.insert(edit.index) { return; }
+-        edits.push((row.item,row.slot,edit.text));
++        edits.push((row.item, row.slot, row.signature, edit.text));
+     }
+     if let (Some((snapshot, _)), Some(receipt)) = (plan, reply.receipt) {
+         book.stage(&t.sub_id, snapshot, receipt);
+     }
+     let tail=rows.last().map(|r|(r.item,r.slot));
+     drop(rows);
+-    for (i,slot,text) in edits {
+-        projection.record(items, i, slot, Change::Preview(text));
++    for (i, slot, source, text) in edits {
++        projection.record(items, i, slot, Some(source), Change::Preview(text));
+     }
+     if let Some(notice)=reply.notice
+         && notice.len()<=3500 && notice.starts_with("<live_compact_notice>")
+         && let Some((i,slot))=tail && i+1==items.len()
+     {
+-        projection.record(items, i, slot, Change::Notice(notice));
+-    }
+-}
++        projection.record(items, i, slot, None, Change::Notice(notice));
++    }
++}

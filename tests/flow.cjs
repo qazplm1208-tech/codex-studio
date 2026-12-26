@@ -3,8 +3,7 @@ require('node:fs').mkdirSync(require('node:path').join(__dirname,'.tmp'),{recurs
 // 全部请求只进本地模拟服务。结果来自独立进程，检查时仅输出长度、次数和是否匹配。
 const fs=require('node:fs'),path=require('node:path'),http=require('node:http'),zlib=require('node:zlib'),assert=require('node:assert/strict')
 const root=path.resolve(process.env.LC_RUN_ROOT||path.resolve(__dirname,'../dist/Codex-0.177.4'))
-const base=path.join(root,'desktop/resources/app/compact'),{Compact}=require(path.join(base,'controller.cjs'))
-const {collect,parse}=require(path.join(base,'usage.cjs'))
+const {Compact,isolatedConfig,program}=require('./rust-archive-kit.cjs')
 const {Bridge}=require('./test-bridge.cjs')
 const dirname=fs.mkdtempSync(path.join(__dirname,'.tmp/scenario-')),home=path.join(dirname,'home'),cwd=path.join(dirname,'project')
 for(const d of [home,cwd])fs.mkdirSync(d)
@@ -17,11 +16,43 @@ const noBudget=process.argv.includes('--no-budget')
 const single=process.argv.includes('--single-line')
 const increment=single||process.argv.includes('--delta')
 const idleCheck=process.argv.includes('--idle')
+const toggles={usageStats:!noStats,cacheDiagnostics:!noDiag,routeMonitor:!noRoute,dynamicBudget:!noBudget}
+const runtime=Object.values(toggles).every(Boolean)?root:isolatedConfig(root,dirname,variant,toggles)
+const logDir=path.join(dirname,'live-compact/usage-v1')
+function usageRows(){
+ if(!fs.existsSync(logDir))return []
+ return fs.readdirSync(logDir).filter(v=>v.endsWith('.jsonl')).flatMap(v=>
+   fs.readFileSync(path.join(logDir,v),'utf8').trim().split(/\r?\n/).filter(Boolean).map(line=>JSON.parse(line)))
+}
+function verifyCounts(rows){
+ assert.equal(rows.length,sample.n,'出现丢失或重复的用量记录')
+ assert.equal(new Set(rows.map(r=>r.thread+':'+r.response)).size,rows.length,'响应编号重复')
+ const version=JSON.parse(fs.readFileSync(path.join(root,'desktop/resources/app/package.json'),'utf8').replace(/^\uFEFF/,'')).version
+ for(const row of rows){
+  assert.equal(row.v,1)
+  assert.equal(row.client,variant)
+  assert.equal(row.build,version,'安装包与引擎版本不一致')
+  assert.ok(row.cached>=0&&row.cached<=row.input&&row.input+row.output===row.total,'用量字段不一致')
+  assert.equal(row.model,model)
+  assert.equal(row.incomplete,false)
+ }
+ assert.equal(rows.filter(r=>r.kind!=='sample').length,1)
+ const diag=rows.find(r=>r.kind===(background?'background':'compact'))
+ assert.ok(diag,'缺少压缩记录')
+ assert.equal(diag.input,8101);assert.equal(diag.cached,0)
+ if(!noDiag){
+  assert.ok(rows.every(r=>r.cache?.schema===1),'缺少前缀诊断')
+  assert.ok(diag.cache.previousItems>0)
+  assert.equal(diag.cache.matchedItems,diag.cache.previousItems,'采样和压缩前缀诊断不一致')
+  assert.equal(diag.cache.expectedRead,background?35000:7500)
+ }
+ return diag.cache
+}
 function children(){
  const powershell=path.join(process.env.SystemRoot,'System32/WindowsPowerShell/v1.0/powershell.exe')
- const code='$rows=@(Get-CimInstance Win32_Process -Filter ("ParentProcessId="+$env:QA_PARENT)|Where-Object {$_.ExecutablePath -eq $env:QA_RUNNER -and $_.CommandLine.Contains("native-host.cjs")}|ForEach-Object{[math]::Round($_.WorkingSetSize/1MB,1)});ConvertTo-Json -InputObject $rows -Compress'
+ const code='$rows=@(Get-CimInstance Win32_Process -Filter ("ParentProcessId="+$env:QA_PARENT)|Where-Object {$_.ExecutablePath -eq $env:QA_RUNNER}|ForEach-Object{[math]::Round($_.WorkingSetSize/1MB,1)});ConvertTo-Json -InputObject $rows -Compress'
  const out=require('node:child_process').spawnSync(powershell,['-NoProfile','-NonInteractive','-Command',code],{
-  env:{...process.env,QA_PARENT:String(bridge.proc.pid),QA_RUNNER:path.join(root,'desktop/Codex Studio.exe')},encoding:'utf8',windowsHide:true,timeout:10000})
+  env:{...process.env,QA_PARENT:String(bridge.proc.pid),QA_RUNNER:path.join(runtime,program)},encoding:'utf8',windowsHide:true,timeout:10000})
  assert.equal(out.status,0,'未能核对独立应用服务的归档进程')
  return JSON.parse(out.stdout)
 }
@@ -93,7 +124,7 @@ const server=http.createServer(async(req,res)=>{
  }catch(e){sample.errors.push(e.message.slice(0,130));res.writeHead(500);res.end()}
 })
 async function boot(){
- ctl=new Compact(root,dirname,()=>{})
+ ctl=new Compact(runtime,dirname)
  const adapter=await ctl.adapter(variant)
  assert.ok(adapter)
  bridge=new Bridge(path.join(root,'engine/bin/codex.exe'),home,cwd,[],adapter)
@@ -116,7 +147,6 @@ async function boot(){
        sample.compact=true
        sample.compactTurn=e.params.turnId
     }
-    if(variant==='custom'&&e.method==='thread/tokenUsage/updated')ctl.track(e.params.threadId,e.params.tokenUsage)
  })
  const info=await bridge.start();assert.ok(info.userAgent.includes('/0.177.4 '))
 }
@@ -146,20 +176,16 @@ async function go(){
  threadId=x.thread.id
  if(background){
    await send('only')
-   let report
+   let rows=[]
    for(let i=0;i<100;i++){
      await delay(70)
-     report=await collect(parse([]),path.join(dirname,'live-compact'))
-     if(report.按请求类型.some(x=>x.类型==='后台压缩'))break
+     rows=usageRows()
+     if(rows.some(x=>x.kind==='background'))break
    }
-   console.log('后台压缩检查',report.按请求类型.map(x=>[x.类型,x.请求,x.输入]))
+   console.log('后台压缩检查',rows.map(x=>[x.kind,x.input]))
    assert.ok(sample.requests.some(r=>r.trigger),'未收到预期的后台压缩触发')
-   assert.equal(report.总计.请求,2)
-   assert.equal(report.统计覆盖.有前缀诊断的请求,2)
-   const bg=report.缓存异常.find(r=>r.类型==='后台压缩')
-   assert.ok(bg&&bg.连续一致项数===bg.之前项数&&bg.预估复用===35000)
-   assert.equal(report.按请求类型.find(x=>x.类型==='后台压缩')?.输入,8101)
-   assert.equal(report.压缩合计.请求,1)
+   assert.equal(rows.length,2)
+   verifyCounts(rows)
    console.log('验证完成，独立核对未采纳的后台压缩用量')
    return
  }
@@ -231,64 +257,50 @@ async function go(){
     assert.ok(same&&JSON.stringify(same.fields)===JSON.stringify(item.fields),'压缩应复用采样时的工具正文，不能重新计算或展开')
  }
  await send('after')
- const rep=await collect(parse(['--turns','--requests']),path.join(dirname,'live-compact'))
- if(noStats){assert.equal(rep.总计.请求,0);console.log('停用统计后无用量写入');return}
- assert.equal(rep.总计.请求,sample.n,'出现丢失或重复的用量记录')
- assert.equal(rep.总计.输入,(sample.n-1)*7500+8101)
- assert.equal(rep.总计.缓存读取,(sample.n-1)*4200)
- assert.equal(rep.总计.缓存写入,(sample.n-1)*601)
- assert.equal(rep.总计.其中推理,(sample.n-1)*11)
- assert.equal(rep.总计.合计,(sample.n-1)*7540+8162)
- assert.equal(rep.压缩合计.请求,1);assert.equal(rep.压缩合计.输入,8101)
- assert.equal(rep.零命中压缩样本[0].输入,8101)
- if(noRoute||noDiag){
-   const folder=path.join(dirname,'live-compact/usage-v1')
-   const raw=fs.readdirSync(folder).filter(v=>v.endsWith('.jsonl')).flatMap(v=>
-      fs.readFileSync(path.join(folder,v),'utf8').trim().split(/\r?\n/).filter(Boolean).map(l=>JSON.parse(l)))
-   assert.equal(raw.length,sample.n)
-   if(noRoute){
-     assert.ok(raw.every(x=>!Object.hasOwn(x,'route')),'关掉路由观测后不应记录标识或时间')
-     console.log('关闭路由后无路由字段，继续核对独立缓存诊断。')
-   }else{
-     const ordinary=raw.filter(x=>x.kind==='sample')
-     assert.ok(ordinary.length&&ordinary.every(x=>x.route?.v===1&&x.route.body===model),'关闭缓存诊断不应关掉路由观测')
-   }
+ const rows=usageRows()
+ if(noStats){assert.equal(rows.length,0);console.log('停用统计后无用量写入');return}
+ const diagnostic=verifyCounts(rows)
+ const sum=name=>rows.reduce((n,r)=>n+r[name],0)
+ assert.equal(sum('input'),(sample.n-1)*7500+8101)
+ assert.equal(sum('cached'),(sample.n-1)*4200)
+ assert.equal(sum('write'),(sample.n-1)*601)
+ assert.equal(sum('reasoning'),(sample.n-1)*11)
+ assert.equal(sum('total'),(sample.n-1)*7540+8162)
+ for(const name of fs.readdirSync(logDir)){
+   const log=fs.readFileSync(path.join(logDir,name),'utf8')
+   for(const secret of [marker,threadId,'保留尾段','local_usage_',dirname,'CHANGED_VALUE_47'])assert.ok(!log.includes(secret),'用量数据中不应出现测试正文或原始标识')
+ }
+ if(noRoute){
+   assert.ok(rows.every(x=>!Object.hasOwn(x,'route')),'关闭路由观测后不应记录标识或时间')
+   console.log('关闭路由后无路由字段，继续核对独立缓存诊断。')
+ }else{
+   const ordinary=rows.filter(x=>x.kind==='sample')
+   assert.ok(ordinary.length&&ordinary.every(x=>x.route?.v===1&&x.route.body===model),'缺少路由观测记录')
  }
  if(noDiag){
-   assert.equal(rep.统计覆盖.有前缀诊断的请求,0)
-   assert.equal(rep.工具输入估算.length,0)
-   console.log('关闭缓存诊断后仍保留已启用的路由观测，不记录前缀诊断。')
+   assert.ok(rows.every(r=>!Object.hasOwn(r,'cache')),'关闭前缀诊断后不应记录诊断字段或工具估算')
+   console.log('关闭缓存诊断后不记录前缀诊断。')
    return
  }
  if(increment){
-   assert.ok(rep.逐响应.some(r=>r.强度==='high'&&r.迹象.includes('推理强度变化')),'未识别强度变化')
+   assert.ok(rows.some(r=>r.effort==='high'&&r.cache.effortChanged),'未识别强度变化')
    console.log('强度变化核对通过：ultra → high')
  }
- assert.equal(rep.统计覆盖.有前缀诊断的请求,rep.总计.请求)
- assert.ok(rep.工具输入估算.length>0&&rep.工具输入估算.some(r=>r.输入结果字节>500))
- const diag=rep.缓存异常.find(x=>x.类型==='前台压缩')
- assert.ok(diag&&diag.连续一致项数===diag.之前项数&&diag.预估复用===7500,'采样与压缩请求前缀诊断不符')
- assert.equal(rep.压缩后首条.请求,1)
- assert.ok(rep.按版本.some(v=>v.版本.includes(require(path.join(base,'../package.json')).version)))
- console.log('实际诊断通过',variant,diag.连续一致项数,diag.之前项数,'工具类别',rep.工具输入估算.length)
- assert.ok(rep.按模型与强度.some(x=>x.窗口及构建_指令_模型_强度_服务档位.includes('ultra')))
- const loc=path.join(dirname,'live-compact/usage-v1')
- for(const name of fs.readdirSync(loc)){
-   const log=fs.readFileSync(path.join(loc,name),'utf8')
-   for(const secret of [marker,threadId,'保留尾段','local_usage_',dirname,'CHANGED_VALUE_47'])assert.ok(!log.includes(secret),'用量数据中不应出现测试正文或原始标识')
- }
+ const tools=rows.flatMap(r=>Object.values(r.cache.tools))
+ assert.ok(tools.length>0&&tools.some(r=>r.bytes>500&&r.results>0),'缺少工具输入估算')
+ assert.equal(rows.filter(r=>r.cache.afterCompact).length,1)
+ console.log('实际诊断通过',variant,diagnostic.matchedItems,diagnostic.previousItems,'工具统计项',tools.length)
+ assert.ok(rows.some(x=>x.effort==='ultra'))
+ const calibrated=rows.filter(r=>r.cache.budget?.anchored)
  if(noBudget){
-   const available=rep.逐响应.filter(r=>r.上下文校准)
-   assert.ok(available.length>0&&available.every(r=>!r.上下文校准.校准&&r.上下文校准.原估算===r.上下文校准.当前估算))
+   const available=rows.map(r=>r.cache.budget).filter(Boolean)
+   assert.ok(available.length>0&&available.every(q=>!q.anchored&&q.local===q.estimate))
    console.log('关闭动态校准后恢复本地估算，原文和压缩前缀保持一致。')
  }else if(increment){
-   const anchored=rep.逐响应.filter(r=>r.上下文校准?.校准)
-   assert.ok(anchored.length>=3,'没有对工具请求完成增量校准')
-   assert.ok(anchored.every(r=>r.上下文校准.当前估算>0))
-   assert.ok(rep.缓存健康.已校准===anchored.length)
-   assert.ok(!rep.逐响应.some(r=>r.压缩后首条&&r.上下文校准?.校准),'切换压缩基线后仍复用了旧段估算')
-   for(const q of rep.逐响应)if(q.未命中拆分)assert.equal(q.未命中拆分.原前缀差额+q.未命中拆分.增长内未命中,q.未命中输入)
-   console.log('服务端口径校准回环通过',variant,'实测锚点复用',anchored.length,'条，切换窗口即失效。')
+   assert.ok(calibrated.length>=3,'没有对工具请求完成增量校准')
+   assert.ok(calibrated.every(r=>r.cache.budget.estimate>0&&r.cache.budget.v===1))
+   assert.ok(!calibrated.some(r=>r.cache.afterCompact),'切换压缩基线后仍复用了旧段估算')
+   console.log('服务端口径校准回环通过',variant,'实测锚点复用',calibrated.length,'条，切换窗口即失效。')
  }
  assert.ok(!sample.errors.length,'不应有工具异常 '+sample.errors.slice(-1))
  console.log('验证完成',variant,option,sample.n,'次模型响应，1 次压缩，线程恢复、脱敏与回读正常。',path.basename(dirname))

@@ -1,13 +1,8 @@
 'use strict'
-require('node:fs').mkdirSync(require('node:path').join(__dirname,'.tmp'),{recursive:true})
-const {performance}=require('node:perf_hooks'),path=require('node:path'),fs=require('node:fs'),assert=require('node:assert/strict')
-const root=path.resolve(process.env.LC_RUN_ROOT||path.resolve(__dirname,'../dist/Codex-0.177.4')),dir=path.join(root,'desktop/resources/app/compact')
-const {Vault,hash}=require(path.join(dir,'vault.cjs'))
-const {Projector}=require(path.join(dir,'project.cjs'))
-const work=fs.mkdtempSync(path.join(__dirname,'.tmp/bench-'))
-const v=new Vault(work)
-v.configure({mode:'hybrid',autoUpdate:false,usageStats:true})
-const p=new Projector(v,()=>({dir:path.join(dir,'upstream'),version:'1.2.1'}))
+const {performance}=require('node:perf_hooks'),assert=require('node:assert/strict')
+const {Lab,sha:hash}=require('./rust-archive-kit.cjs')
+const p=new Lab('bench')
+p.configure({mode:'hybrid',usageStats:true})
 function makeRow(i){
  const text=Array.from({length:35},(_,k)=>'R'+i+'  第 '+k+' 行文件读取内容 路径编号'+i+' value '+(k*i)+', additional message #'+k+'\n').join('')
  return {index:i,round:i+1,group:1,prefix:30000+800*i,id:'call-'+i,name:'exec',read:true,text,signature:hash(text).slice(0,32),bytes:Buffer.byteLength(text)}
@@ -34,8 +29,9 @@ async function go(){
     edits+=r.edits.length
     const {text,...ref}=rows.at(-1);sliced.push(ref);rows.push(last)
   }
-  const output=v.status(q.thread).last
+  const output=p.status(q.thread).last
+  assert.ok(output.wire.reused>output.wire.loaded*80,'长历史重复传输了过多正文')
   console.log(JSON.stringify({输入条数:count,已处理UTF8字节:bytes,首次毫秒:Math.round(coldMs),后续毫秒:warm,最后传输:output.wire,重复替换:edits}))
  }
 }
-go().catch(e=>{console.log('压力测试失败',e.message.slice(0,130),e.detail?.slice(0,90));process.exitCode=1}).finally(()=>{p.close();v.close()})
+go().catch(e=>{console.log('压力测试失败',e.message.slice(0,130),e.detail?.slice(0,90));process.exitCode=1}).finally(()=>p.close())

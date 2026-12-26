@@ -1,0 +1,165 @@
+//! 应用与命令行共用的本机操作。视图只能走只读分支；写入、启动和付费操作均有独立入口。
+use crate::{
+    App, Res, V, VERSION, flag, history, jobs, json, monitor, now, settings, string, usage,
+};
+
+pub fn preferences(ctx: &App) -> Res<V> {
+    let values = ctx.config()?;
+    let mut data = settings::visible(&values);
+    let grade = monitor::quota(ctx, &values, now());
+    let last = monitor::brief(ctx, &values);
+    let memory = monitor::mark(ctx, "memoryLast");
+    if memory["state"] == "trimmed"
+        && memory["at"]
+            .as_i64()
+            .is_some_and(|t| (1..1i64 << 53).contains(&t))
+    {
+        let count = |k: &str| memory[k].as_u64().filter(|n| *n < 1 << 44).unwrap_or(0);
+        data["memory"] = json!({"state":"trimmed","at":memory["at"],"trimmed":count("trimmed").min(2),"before":count("before"),"after":count("after")})
+    }
+    let caution = flag(&grade["low"]) || (flag(&values["autoProbe"]) && flag(&grade["blocked"]));
+    for section in data["layout"].as_array_mut().into_iter().flatten() {
+        for entry in section["items"].as_array_mut().into_iter().flatten() {
+            match string(&entry["tool"]) {
+                "studio_routes" if last.is_object() => {
+                    entry["description"] = json!(format!(
+                        "自动检查 {} · 过去 24 小时：{} / {} 条有返回标识，{} 条不同，{} 条疑似降档。",
+                        history::local_time(crate::millis(&last["at"])),
+                        last["known"],
+                        last["total"],
+                        last["mismatch"],
+                        last["lower"]
+                    ))
+                }
+                "studio_usage" if caution => entry["description"] = json!(monitor::warning(&grade)),
+                _ => (),
+            }
+        }
+    }
+    Ok(data)
+}
+
+// 同参在途请求由标准管道接收端合并。不保存已经结束的用量报表。
+fn report(ctx: &App, a: &V) -> Res<V> {
+    if !matches!(
+        string(&a["detail"]),
+        "" | "overview"
+            | "issues"
+            | "requests"
+            | "threads"
+            | "turns"
+            | "tasks"
+            | "agents"
+            | "models"
+            | "builds"
+            | "quota"
+            | "speed"
+            | "type"
+            | "tool"
+            | "model"
+    ) {
+        return Err("请选择有效的视图。".into());
+    }
+    let mut data = usage::collect(ctx, a, false)?;
+    let values = ctx.config()?;
+    data["allowance"] = monitor::quota(ctx, &values, now());
+    if matches!(string(&a["period"]), "" | "today")
+        && string(&a["thread"]).is_empty()
+        && string(&a["build"]).is_empty()
+    {
+        data["routeHint"] = monitor::brief(ctx, &values);
+    }
+    Ok(data)
+}
+#[cfg(feature = "storage")]
+fn storage(ctx: &App, name: &str, a: &V) -> Res<V> {
+    let mut result =
+        studio_storage::execute(&ctx.root, &ctx.home, &ctx.sqlite, &ctx.store, name, a)?;
+    if name == "studio_query" && matches!(string(&a["view"]), "tasks" | "preview") {
+        let grade = monitor::quota(ctx, &ctx.config()?, now());
+        if let Some(items) = result.get_mut("items").and_then(V::as_array_mut) {
+            for x in items {
+                if let Some(hint) = x.get_mut("hint").filter(|h| h.is_object()) {
+                    hint["expensive"] =
+                        json!(flag(&hint["large"]) && (flag(&hint["idle"]) || flag(&grade["low"])))
+                }
+            }
+        }
+        result["allowance"] = grade;
+    }
+    Ok(result)
+}
+#[cfg(not(feature = "storage"))]
+fn storage(_: &App, _: &str, _: &V) -> Res<V> {
+    Err("本构建不含存储组件。".into())
+}
+
+pub fn query(ctx: &App, a: &V) -> Res<V> {
+    settings::validate("studio_query", a)?;
+    match string(&a["view"]) {
+        "usage" => report(ctx, a),
+        "status" => jobs::status(ctx),
+        "tasks" | "preview" | "snapshots" | "verify" => storage(ctx, "studio_query", a),
+        _ => Err("不支持该视图。".into()),
+    }
+}
+pub fn call(ctx: &App, name: &str, a: &V) -> Res<V> {
+    settings::validate(name, a)?;
+    match name {
+        "studio_settings_read" => preferences(ctx),
+        "studio_settings_update" => {
+            let old = ctx.config()?;
+            let values = settings::change(ctx, a)?;
+            let _ = monitor::rearm(ctx, &old, &values, now());
+            Ok(json!({"values":values}))
+        }
+        "studio_home" | "studio_usage" | "studio_routes" | "studio_cache" | "studio_resume"
+        | "studio_updates" => {
+            let v = if name == "studio_usage" {
+                "home"
+            } else {
+                &name[7..]
+            };
+            Ok(json!({"route":v,"version":VERSION}))
+        }
+        "studio_view" => crate::page::render(ctx, string(&a["view"]), &a["state"]),
+        "studio_route_scan" | "studio_route_read" => {
+            monitor::scan(ctx, a, name == "studio_route_scan")
+        }
+        "studio_probe_once" => {
+            let mut r = monitor::probe(ctx, a, false, now())?;
+            if r.is_object() {
+                r["notice"] = if flag(&r["ok"]) {
+                    json!("抽测结果已保存。")
+                } else {
+                    r["reason"].clone()
+                }
+            }
+            Ok(r)
+        }
+        "studio_clear_index" => {
+            if !flag(&a["accept"]) {
+                return Err("请确认仅清理本机用量索引。".into());
+            }
+            history::clear(ctx)
+        }
+        "studio_query" => query(ctx, a),
+        "studio_open" | "studio_continue" | "studio_export" => {
+            let mut value = storage(ctx, name, a)?;
+            value["notice"] = json!(match name {
+                "studio_export" => format!("已核验并导出至 {}", string(&value["target"])),
+                "studio_open" if flag(&value["opened"]) => "已请求打开原会话。".into(),
+                "studio_continue" if flag(&value["opened"]) => "已创建并打开新会话。".into(),
+                "studio_continue" => "笔记已写入新会话，请在历史记录中打开。".into(),
+                _ => "请从历史记录中打开原会话。".into(),
+            });
+            Ok(value)
+        }
+        "studio_upgrade"
+        | "studio_rollback"
+        | "studio_cancel"
+        | "studio_check"
+        | "studio_release_page" => jobs::maintenance(ctx, name, a),
+        _ => Err("此版本未提供该操作。".into()),
+    }
+}

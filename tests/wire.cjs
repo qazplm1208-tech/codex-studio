@@ -1,9 +1,9 @@
 'use strict'
 require('node:fs').mkdirSync(require('node:path').join(__dirname,'.tmp'),{recursive:true})
 const fs=require('node:fs'),path=require('node:path'),http=require('node:http'),zlib=require('node:zlib'),assert=require('node:assert/strict')
-const root=path.resolve(process.env.LC_RUN_ROOT||path.resolve(__dirname,'../dist/Codex-0.177.4')),ui=path.join(root,'desktop/resources/app')
+const root=path.resolve(process.env.LC_RUN_ROOT||path.resolve(__dirname,'../dist/Codex-0.177.4'))
 const {Bridge}=require('./test-bridge.cjs')
-const {Compact}=require(path.join(ui,'compact/controller.cjs'))
+const {Compact}=require('./rust-archive-kit.cjs')
 const trial=fs.mkdtempSync(path.join(__dirname,'.tmp/wire-')),home=path.join(trial,'home'),cwd=path.join(trial,'project')
 for(const d of [home,cwd])fs.mkdirSync(d)
 const baseline=process.argv.includes('--stock'),idle=ms=>new Promise(r=>setTimeout(r,ms))

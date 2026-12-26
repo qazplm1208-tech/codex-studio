@@ -1,0 +1,33 @@
+[package]
+name = "studio-audio"
+version = "0.177.4"
+edition = "2024"
+publish = false
+
+[[bin]]
+name = "StudioVoice"
+path = "src/main.rs"
+required-features = ["runtime"]
+
+[features]
+default = ["runtime"]
+runtime = ["dep:base64", "dep:crossbeam-channel", "dep:windows", "dep:windows-sys", "dep:zeroize"]
+
+[dependencies]
+serde = {version = "1", features = ["derive"]}
+serde_json = "1"
+url = "2.5.9"
+sha2 = "0.10.9"
+hex = "0.4.3"
+base64 = {version = "0.22.1", optional = true}
+crossbeam-channel = {version = "0.5.15", optional = true}
+zeroize = {version = "1", optional = true}
+windows = {version = "=0.62.2", optional = true, features = ["Win32_Foundation", "Win32_Media_Audio", "Win32_Media_Speech", "Win32_System_Com", "Win32_System_Com_StructuredStorage"]}
+windows-sys = {version = "=0.61.2", optional = true, features = ["Win32_Foundation", "Win32_Media_Audio", "Win32_Security", "Win32_System_Threading"]}
+
+[profile.release]
+opt-level = 3
+debug = 0
+strip = "symbols"
+codegen-units = 8
+incremental = false
