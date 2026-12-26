@@ -392,11 +392,15 @@ pub fn describe(x: &Row, c: &V, prev: Option<&Row>, status: &str) -> V {
     } else {
         "未知"
     };
-    json!({"时间":local_time(x.at),"会话":x.thread[..12],"轮次":x.turn[..12],"响应":x.response[..12],"版本":version(x),"类型":kind(x),"模型":x.model,
+    let mut item = json!({"时间":local_time(x.at),"会话":x.thread[..12],"轮次":x.turn[..12],"响应":x.response[..12],"版本":version(x),"类型":kind(x),"模型":x.model,
  "强度":x.effort,"档位":x.tier,"输入":x.input,"缓存读取":x.missed().map(|_|x.cached),"未命中输入":x.missed(),"输出":x.output,"合计":x.total,
- "命中率百分比":x.missed().map(|_|percent(x.cached,x.input,2)),"未命中拆分":delta,"本次新增":added,"上下文校准":cal,"流状态":status,"已实测前缀":actual,"请求间隔毫秒":gap,"间隔来源":source,
+ "命中率百分比":x.missed().map(|_|percent(x.cached,x.input,2)),"未命中拆分":delta,"上下文校准":cal,"流状态":status,"已实测前缀":actual,"请求间隔毫秒":gap,"间隔来源":source,
  "基础段指纹":sig("baseSig"),"工具指纹":sig("toolsSig"),"之前项数":c["previousItems"].as_u64(),"连续一致项数":c["matchedItems"].as_u64(),
- "首差项":c["firstDiff"].as_u64(),"首差类别":category,"压缩后首条":first,"预估复用":c["expectedRead"].as_u64(),"判断":reason,"迹象":signs,"异常":issue(x,c)})
+ "首差项":c["firstDiff"].as_u64(),"首差类别":category,"压缩后首条":first,"预估复用":c["expectedRead"].as_u64(),"判断":reason,"迹象":signs,"异常":issue(x,c)});
+    if let Some(added) = added {
+        item["本次新增"] = added;
+    }
+    item
 }
 #[cfg(test)]
 mod tests {

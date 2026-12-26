@@ -411,7 +411,7 @@ impl Studio {
             ("auto-review", "允许自动审核，仅对需要确认的操作询问"),
             (
                 "danger-full-access",
-                "可访问网络和工作区外的文件，普通操作无逐次批准",
+                "可访问网络和工作区外文件，本机命令默认允许",
             ),
             ("", "使用 config.toml 中定义的权限"),
         ] {
@@ -789,7 +789,7 @@ impl Studio {
     fn confirm(&mut self, ui: &mut Ui, dialog: &Modal) {
         let (message, label) = match dialog {
             Modal::FullAccess => (
-                "完全访问允许本次会话访问网络与工作目录以外的文件。普通操作不会逐次请求批准。请确认这次任务可信。",
+                "本次会话可访问网络和工作区外文件。本机命令默认执行，覆盖或删除文件时也可能不再询问。明确禁止的规则仍然有效。",
                 "启用完全访问",
             ),
             Modal::Close => (

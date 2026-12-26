@@ -226,13 +226,15 @@ fn cli() -> Res<()> {
     let result = match args.first().map(String::as_str) {
         Some("usage" | "--usage") => {
             let mut query = usage_args(&args[1..])?;
+            let plain = !args.iter().any(|s| s == "--json");
+            query["plainText"] = json!(plain);
             let mut data = usage::collect(&app, &query, true)?;
             if query["fallback"] == true && query["mode"] == "native" && data["总计"]["请求"] == 0
             {
                 query["mode"] = json!("history");
                 data = usage::collect(&app, &query, true)?
             }
-            if !args.iter().any(|s| s == "--json") {
+            if plain {
                 return out
                     .write_all(readable(&data).as_bytes())
                     .map_err(|_| "无法输出本机报告。".into());

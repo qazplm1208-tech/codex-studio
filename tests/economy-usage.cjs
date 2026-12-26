@@ -27,6 +27,13 @@ app.save([...rows,rows[0]])
 const r=app.usage('--days','2','--requests')
 const h=r.缓存健康,v=r.新增输入
 assert.equal(r.总计.请求,12)
+assert.equal(r.总计.缺少缓存读数,0)
+assert.equal(r.总计.未知缓存输入,0)
+assert.ok(r.按任务.every(x=>!('缺少缓存读数'in x)&&!('未知缓存输入'in x)))
+assert.equal(r.按会话.length,12)
+assert.equal(app.usage('--days','2','--top','2').按会话.length,12,'完整 JSON 不能因终端显示上限丢失会话')
+const briefTable=app.command(['usage','--days','2','--top','2']).split('\n按会话\n')[1].split('\n\n')[0]
+assert.equal(briefTable.trim().split('\n').length,2,'终端按设置的上限显示')
 assert.equal(h.增长内未命中+h.原前缀差额+h.无法拆分,r.总计.未命中输入)
 assert.equal(h.无法拆分明细.reduce((s,x)=>s+x.未命中输入,0),h.无法拆分)
 assert.equal(h.无法拆分明细[0].场景,'工具结果变化')
@@ -114,6 +121,7 @@ console.log('新增输入、总量守恒、旧样本、前五会话和定位入�
  const total=report.总计
  assert.equal(total.零命中,1)
  assert.equal(total.未知缓存输入,15000)
+ assert.equal(report.按会话[0].未知缓存输入,15000)
  assert.equal(total.输入,total.缓存读取+total.未命中输入+total.未知缓存输入)
  assert.equal(total.未命中输入,11600)
  assert.equal(total.缓存命中率百分比,null)

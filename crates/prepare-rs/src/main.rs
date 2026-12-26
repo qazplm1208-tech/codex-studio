@@ -50,6 +50,7 @@ const LAYOUT: &[Target] = &[
             "17-workspace-read.patch",
             "18-prefix-official.patch",
             "19-cache-evidence.patch",
+            "20-desktop-full-access.patch",
         ],
     },
     Target {
@@ -72,6 +73,7 @@ const LAYOUT: &[Target] = &[
             "17-workspace-read.patch",
             "18-prefix-custom.patch",
             "19-cache-evidence.patch",
+            "20-desktop-full-access.patch",
         ],
     },
     Target {

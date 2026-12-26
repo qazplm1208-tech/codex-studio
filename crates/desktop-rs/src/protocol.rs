@@ -202,6 +202,7 @@ fn engine(paths: &Paths) -> Result<Child> {
         .env("CODEX_APP_RUNTIME_CLI_PATH", &cli)
         .env("CODEX_APP_SERVER_USE_LOCAL_DAEMON", "0")
         .env("CODEX_STUDIO_LIVE_COMPACT", "1")
+        .env("CODEX_STUDIO_DESKTOP", "1")
         .env("CODEX_STUDIO_LC_HOME", &paths.context)
         .args(["--listen", "stdio://"])
         .stdin(Stdio::piped())

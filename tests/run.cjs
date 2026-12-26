@@ -26,7 +26,7 @@ function main(){
  if(!full){console.log('独立运行时全部通过。');return}
  if(!fs.existsSync(path.join(config,'engine/bin/codex-studio-native.exe')))throw Error('请先装配完整的隔离样本。')
  for(const [name,...flags] of [
-   ['menu-test'],['access-test'],['route-signal'],['route-signal','--ws'],['rust-archive'],['rust-archive-recovery',...(args.includes('--stress')?['--stress']:[])],
+   ['menu-test'],['access-test'],['access-default'],['access-default','--custom'],['route-signal'],['route-signal','--ws'],['rust-archive'],['rust-archive-recovery',...(args.includes('--stress')?['--stress']:[])],
    ['preview-integrity'],['tool-compact'],['economy'],['budget-test'],['edges'],['verify-context'],['delta-test'],
    ['workspace-read'],['workspace-read','--custom'],['workspace-read','--code'],['workspace-read','--custom','--code'],
  ['worker-tools'],['worker-tools','--custom'],['cache-evidence'],['cache-evidence','--custom'],

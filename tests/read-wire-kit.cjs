@@ -77,8 +77,10 @@ async function play(options,route){
    if(e.method==='turn/completed')data.events.push([e.params.threadId,e.params.turn.status])
   })
   await bridge.start()
-  data.thread=(await bridge.rpc('thread/start',{cwd,historyMode:'paginated',dynamicTools})).thread.id
-  await bridge.rpc('turn/start',{threadId:data.thread,model,effort:'medium',input:[{type:'text',text:'本地阅读验证，禁止联网。',text_elements:[]}]})
+  const started=await bridge.rpc('thread/start',{cwd,historyMode:'paginated',dynamicTools,...options.threadSettings})
+  data.thread=started.thread.id
+  if(options.started)await options.started(started,bridge)
+  await bridge.rpc('turn/start',{threadId:data.thread,model,effort:'medium',...options.turnSettings,input:[{type:'text',text:'本地阅读验证，禁止联网。',text_elements:[]}]})
   const end=Date.now()+40000
   while(!problem&&!data.events.some(([id])=>id===data.thread)&&Date.now()<end)await delay(30)
   if(problem)throw problem

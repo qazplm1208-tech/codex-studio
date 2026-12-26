@@ -311,6 +311,7 @@ fn summary_offline() {
     let tmp = fixture_dir.path();
     fixture(tmp, now());
     let mut truth = None;
+    let mut original_size = 0;
     for n in 0..5 {
         for pick in 0..3 {
             let operation = (n + pick) % 3;
@@ -345,8 +346,13 @@ fn summary_offline() {
             ]
             .map(|label| data["总计"][label].clone());
             assert_eq!(truth.get_or_insert_with(|| counts.clone()), &counts);
-            if operation == 2 {
-                assert!(body.len() < 4096 && data["简报"] == true);
+            match operation {
+                0 => original_size = body.len(),
+                1 => assert!(
+                    body.len() <= original_size + 16384,
+                    "不能在每个分组中重复附加空计数"
+                ),
+                _ => assert!(body.len() < 4096 && data["简报"] == true),
             }
             println!(
                 "简报对照 {}",

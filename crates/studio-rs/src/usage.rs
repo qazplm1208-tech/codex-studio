@@ -75,9 +75,21 @@ impl Total {
         }
     }
     fn detail(&self) -> V {
-        json!({"请求":self.n,"输入":self.input,"缓存读取":self.read,"缓存写入":self.write,"未命中输入":self.lost(),"缺少缓存读数":self.unreported,"未知缓存输入":self.unknown_input,
+        self.counts(false)
+    }
+    fn totals(&self) -> V {
+        self.counts(true)
+    }
+    fn counts(&self, summary: bool) -> V {
+        let mut data = json!({"请求":self.n,"输入":self.input,"缓存读取":self.read,"缓存写入":self.write,"未命中输入":self.lost(),
    "输出":self.out,"其中推理":self.reason,"合计":self.tokens,"零命中":self.zero,"不完整响应":self.fail,"缓存命中率百分比":self.rate(4),
-   "平均每次输入":self.avg(self.input,1),"平均每次缓存读取":self.avg_known(self.read,1),"平均每次未命中输入":self.avg_known(self.lost(),1),"平均每次输出":self.avg(self.out,1)})
+   "平均每次输入":self.avg(self.input,1),"平均每次缓存读取":self.avg_known(self.read,1),"平均每次未命中输入":self.avg_known(self.lost(),1),"平均每次输出":self.avg(self.out,1)});
+        // 汇总明确给出零值。只有出现缺失时才在每个任务、会话等明细中重复附加读数状态。
+        if summary || self.unreported > 0 {
+            data["缺少缓存读数"] = json!(self.unreported);
+            data["未知缓存输入"] = json!(self.unknown_input);
+        }
+        data
     }
 }
 type Totals = HashMap<String, Total>;
@@ -839,7 +851,7 @@ pub fn collect(ctx: &App, query: &V, whole: bool) -> Res<V> {
     if stats.brief {
         return Ok(economy::brief(&mut stats, &r, coverage, names, &failures));
     }
-    let mut after = stats.after.detail();
+    let mut after = stats.after.totals();
     after["压缩前总输入"] = json!(stats.pre);
     after["配对后总输入"] = json!(stats.post);
     after["输入缩短比例百分比"] = V::Null;
@@ -849,7 +861,7 @@ pub fn collect(ctx: &App, query: &V, whole: bool) -> Res<V> {
             2
         ))
     }
-    let mut report = json!({"缓存健康":stats.health.result(),"统计覆盖":coverage,"总计":stats.all.detail(),"压缩合计":stats.compact.detail(),"压缩后首条":after,
+    let mut report = json!({"缓存健康":stats.health.result(),"统计覆盖":coverage,"总计":stats.all.totals(),"压缩合计":stats.compact.totals(),"压缩后首条":after,
   "任务轮数":stats.tasks.len(),"用户轮次及子任务轮次":stats.turns.len(),"会话数":stats.threads.len(),"忽略重复":stats.dup,"忽略异常":failures.malformed,"无法读取的文件":failures.unreadable,
   "最后响应时间戳":stats.all.last,"开始日期":r.from,"结束日期":r.to,"异常数":stats.errors,"读取来源":names,"模式":r.mode,"detail":r.detail,"resumeEnabled":config["checkpointResume"],"largeInput":config["resumeMinTokens"],
   "单次响应均值":{"输入":stats.all.avg(stats.all.input,2),"输出":stats.all.avg(stats.all.out,2),"未命中":stats.all.avg_known(stats.all.lost(),2)}});
@@ -895,21 +907,28 @@ pub fn collect(ctx: &App, query: &V, whole: bool) -> Res<V> {
             n,
         ));
     }
+    // 终端文字版只打印前几名，不为没显示的任务再分配成千上万个 JSON 对象。
+    // 完整 JSON 在传入 --top 时也仍保留原有全部分组。
+    let printed = if whole && flag(&query["plainText"]) {
+        stats.top
+    } else {
+        usize::MAX
+    };
     report["按会话"] = V::Array(session_table(
         &stats,
         false,
-        caps(whole, &r.detail, "threads"),
+        caps(whole, &r.detail, "threads").min(printed),
     ));
     report["按子代理"] = V::Array(session_table(
         &stats,
         true,
-        caps(whole, &r.detail, "agents"),
+        caps(whole, &r.detail, "agents").min(printed),
     ));
-    report["按主会话归集"] = V::Array(report_table(&stats.roots, "", n, |v, k, t| {
+    report["按主会话归集"] = V::Array(report_table(&stats.roots, "", n.min(printed), |v, k, t| {
         v["编号"] = json!(prefix(k));
         v["子代理请求"] = json!(t.agents)
     }));
-    report["按任务"] = V::Array(turns(&stats.tasks, true, n));
+    report["按任务"] = V::Array(turns(&stats.tasks, true, n.min(printed)));
     if whole && (r.detail == "turns" || flag(&query["turns"])) {
         let mut v = turns(&stats.turns, false, usize::MAX);
         v.sort_by(|a, b| string(&a["最后响应"]).cmp(string(&b["最后响应"])));
