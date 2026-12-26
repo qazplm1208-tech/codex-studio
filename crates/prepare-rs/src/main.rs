@@ -47,6 +47,9 @@ const LAYOUT: &[Target] = &[
             "14-budget-official.patch",
             "15-fast-projection.patch",
             "16-archive-wire-official.patch",
+            "17-workspace-read.patch",
+            "18-prefix-official.patch",
+            "19-cache-evidence.patch",
         ],
     },
     Target {
@@ -66,6 +69,9 @@ const LAYOUT: &[Target] = &[
             "14-budget-custom.patch",
             "15-fast-projection.patch",
             "16-archive-wire-custom.patch",
+            "17-workspace-read.patch",
+            "18-prefix-custom.patch",
+            "19-cache-evidence.patch",
         ],
     },
     Target {

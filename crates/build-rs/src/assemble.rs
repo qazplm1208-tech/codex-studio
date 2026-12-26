@@ -197,9 +197,9 @@ mod tests {
         .unwrap();
         let seal = "f".repeat(64);
         let host = "7".repeat(64);
-        let cmd = bootstrap_command(&c, "0.177.4-c8", &seal, &host).unwrap();
+        let cmd = bootstrap_command(&c, "0.177.4-c9", &seal, &host).unwrap();
         for (key, value) in [
-            ("STUDIO_BUILD_VERSION", "0.177.4-c8"),
+            ("STUDIO_BUILD_VERSION", "0.177.4-c9"),
             ("STUDIO_PAYLOAD_SHA256", seal.as_str()),
             ("STUDIO_HOST_SHA256", host.as_str()),
         ] {

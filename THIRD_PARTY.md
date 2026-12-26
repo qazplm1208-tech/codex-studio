@@ -10,7 +10,7 @@
 
 ## 上下文策略
 
-Rust 归档组件移植并适配了 [Tranquillitatis-Lab/dsh-live-compact](https://github.com/Tranquillitatis-Lab/dsh-live-compact) 1.2.1 及相关策略。保留来源声明及许可证，c8 不加载原来的 JavaScript 策略包。
+Rust 归档组件移植并适配了 [Tranquillitatis-Lab/dsh-live-compact](https://github.com/Tranquillitatis-Lab/dsh-live-compact) 1.2.1 及相关策略。保留来源声明及许可证，从 c8 起不再加载原来的 JavaScript 策略包。
 
 - DSH Live Compact：[MIT](desktop/resources/app/compact/upstream/LICENSE)。
 - Penro Loop 派生逻辑：[Apache-2.0](desktop/resources/app/compact/upstream/LICENSE-PENRO)，见[上游声明](desktop/resources/app/compact/upstream/NOTICE)。

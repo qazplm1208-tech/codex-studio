@@ -12,6 +12,7 @@ pub struct Plan {
     pub local: usize,
     pub estimate: usize,
     pub previous: Option<usize>,
+    pub boundary: usize,
     pub prior_at: u64,
     wire: bool,
 }
@@ -57,9 +58,10 @@ impl Plan {
             estimate: if wire { local } else { local.max(old_total) },
             wire,
             previous: None,
+            boundary: 0,
             prior_at: 0,
         };
-        if !wire || !cfg.dynamicBudget {
+        if !wire || (!cfg.dynamicBudget && !cfg.cacheFirst) {
             return Ok(plan);
         }
         let a = &q.budget["anchor"];
@@ -91,6 +93,11 @@ impl Plan {
             .sum();
         let baseline = prior.saturating_sub(removed);
         if baseline == 0 || baseline > local || key != seal(docs, rows, None)? {
+            return Ok(plan);
+        }
+        // 工具预览与已完成请求逐项一致时，即使没有开启动态预算也能保护前缀。
+        plan.boundary = rows;
+        if !cfg.dynamicBudget {
             return Ok(plan);
         }
         let scale = input as f64 / baseline as f64;
@@ -142,9 +149,25 @@ impl Plan {
         stats["local"] = json!(local);
         stats["added"] = json!(added);
         stats["calibrated"] = json!(anchored);
+        // 只累加与有效前缀相比新出现的结果，不重复计算每轮携带的旧预览。
+        let saved_bytes: usize = if self.boundary > 0 {
+            docs.iter()
+                .filter(|d| d.w.index >= self.boundary && d.captured)
+                .filter_map(|d| {
+                    edits
+                        .get(&d.w.index)
+                        .map(|v| d.text().len().saturating_sub(v.len()))
+                })
+                .sum()
+        } else {
+            0
+        };
+        stats["savedBytes"] = json!(saved_bytes);
         Ok(Some(json!({
             "seal":seal(docs,count,Some(edits))?, "local":local, "estimate":estimate,
-            "anchored":anchored, "added":added, "idle":stats["idle"].as_u64().unwrap_or(0)
+            "anchored":anchored, "added":added, "idle":stats["idle"].as_u64().unwrap_or(0),
+            "protected":stats["protected"].as_u64().unwrap_or(0), "savedBytes":saved_bytes,
+            "joinedBytes":stats["wire"]["joined"].as_u64().unwrap_or(0)
         })))
     }
 

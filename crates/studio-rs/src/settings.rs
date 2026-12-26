@@ -128,7 +128,7 @@ mod tests {
     #[test]
     fn validate_fields() {
         let m = &PREFS["defaults"];
-        assert_eq!(m.as_object().unwrap().len(), 25);
+        assert_eq!(m.as_object().unwrap().len(), 28);
         assert!(!m["autoProbe"].as_bool().unwrap());
         for (k, v) in m.as_object().unwrap() {
             assert!(matches(&PREFS["schema"]["properties"][k], v), "{k}")

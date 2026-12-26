@@ -5,7 +5,7 @@ use std::{
     io::{self, Write},
 };
 
-const HELP: &str = "用量：usage --today / --yesterday / --days 7 / --days 30 / --date 年-月-日 / --from 年-月-日 --to 年-月-日；--merged / --history / --native；--thread 匿名编号 [--family]、--build c8、--turns、--requests、--issues、--study、--top 10、--no-index、--json。";
+const HELP: &str = "用量：usage --today / --yesterday / --days 7 / --days 30 / --date 年-月-日 / --from 年-月-日 --to 年-月-日；--merged / --history / --native；--thread 匿名编号 [--family]、--build c9、--brief（简报）、--uncached（按未命中降序）、--turns、--requests、--issues、--study、--top 10、--no-index、--json。";
 fn usage_args(args: &[String]) -> Res<V> {
     let study = args.iter().any(|x| x == "--study");
     let mut q = json!({"mode":if study{"history"}else{"native"},"period":"today","study":study});
@@ -52,6 +52,8 @@ fn usage_args(args: &[String]) -> Res<V> {
             "--json" | "--study" => (),
             "--no-index" => q["noIndex"] = json!(true),
             "--requests" => q["detail"] = json!("requests"),
+            "--uncached" => q["detail"] = json!("uncached"),
+            "--brief" => q["brief"] = json!(true),
             "--issues" => q["issues"] = json!(true),
             "--turns" => q["turns"] = json!(true),
             "--family" => q["family"] = json!(true),
@@ -71,10 +73,26 @@ fn usage_args(args: &[String]) -> Res<V> {
     if (from || to) && (range || !from || !to) {
         return Err("自定义时间段须成对指定 --from 和 --to，不能混用其他日期。".into());
     }
+    if q["brief"] == true
+        && args.iter().any(|k| {
+            matches!(
+                k.as_str(),
+                "--requests" | "--turns" | "--study" | "--issues"
+            )
+        })
+    {
+        return Err(
+            "简报只包含概要。需要查看大额请求可用 --brief --uncached；导出全部明细请去掉 --brief。"
+                .into(),
+        );
+    }
     Ok(q)
 }
 fn readable(report: &V) -> String {
     use std::fmt::Write;
+    if report["简报"] == true {
+        return short_report(report);
+    }
     let top = report["显示上限"].as_u64().unwrap_or(10) as usize;
     let mut out = format!(
         "用量统计 · {} 至 {} · {}\n",
@@ -100,6 +118,14 @@ fn readable(report: &V) -> String {
     };
     for key in ["总计", "压缩合计", "压缩后首条"] {
         let _ = writeln!(out, "{key}：{}", row(&report[key]));
+    }
+    let missing = report["总计"]["缺少缓存读数"].as_u64().unwrap_or_default();
+    if missing > 0 {
+        let _ = writeln!(
+            out,
+            "其中 {missing} 条未提供缓存读数，{} 个输入 Token 不参与命中或未命中归类。",
+            report["总计"]["未知缓存输入"]
+        );
     }
     for (k, label) in [
         ("按日期", "日期"),
@@ -130,6 +156,8 @@ fn readable(report: &V) -> String {
     }
     for k in [
         "缓存健康",
+        "新增输入",
+        "未命中会话排行",
         "统计覆盖",
         "历史加速",
         "本地上下文估算",
@@ -235,6 +263,82 @@ fn main() {
         std::process::exit(1)
     }
 }
+
+fn short_report(report: &V) -> String {
+    use std::fmt::Write;
+    let get = |k: &str| report[k].as_str().unwrap_or("—");
+    let t = &report["总计"];
+    let rate = t["缓存命中率百分比"]
+        .as_f64()
+        .map(|n| format!("{n:.2}%"))
+        .unwrap_or_else(|| "—".into());
+    let mut text = format!(
+        "用量简报 · {} 至 {} · {}\n{} 次响应 · 输入 {} · 缓存读取 {}（{}） · 未命中 {} · 输出 {}（含推理 {}）\n",
+        get("开始日期"),
+        get("结束日期"),
+        get("读取来源"),
+        t["请求"],
+        t["输入"],
+        t["缓存读取"],
+        rate,
+        t["未命中输入"],
+        t["输出"],
+        t["其中推理"]
+    );
+    let _ = writeln!(
+        text,
+        "未命中：增长内 {} · 旧前缀差额 {} · 无法拆分 {}。压缩 {} 次，其中零读取 {} 次。",
+        report["增长内未命中"],
+        report["原前缀差额"],
+        report["无法拆分"],
+        report["压缩合计"]["请求"],
+        report["压缩合计"]["零命中"]
+    );
+    if t["缺少缓存读数"].as_u64().unwrap_or_default() > 0 {
+        let _ = writeln!(
+            text,
+            "有 {} 条未报告缓存读数，{} 个输入 Token 状态未知。",
+            t["缺少缓存读数"], t["未知缓存输入"]
+        );
+    }
+    let v = &report["新增输入"];
+    if v.is_object() {
+        let _ = writeln!(
+            text,
+            "连续请求 {} 条 · 新增工具结果 {} 字节 · 预览缩短 {} 字节 · 保护前缀 {} 次（字节不等于 Token）。",
+            v["样本"], v["工具结果字节"], v["预览缩短字节"], v["前缀保护请求"]
+        );
+    }
+    if let Some(items) = report["逐响应"].as_array() {
+        for row in items {
+            let _ = writeln!(
+                text,
+                "{} · {} · 未命中 {} · {}",
+                row["时间"].as_str().unwrap_or("—"),
+                row["会话"].as_str().unwrap_or("—"),
+                row["未命中输入"],
+                row["判断"].as_str().unwrap_or("—")
+            );
+        }
+    } else if let Some(first) = report["未命中会话排行"].get(0) {
+        let _ = writeln!(
+            text,
+            "未命中最多：{} {} · {} Token",
+            first["执行者"].as_str().unwrap_or("—"),
+            first["编号"].as_str().unwrap_or("—"),
+            first["未命中输入"]
+        );
+    }
+    if report["忽略异常"] != 0 || report["无法读取的文件"] != 0 {
+        let _ = writeln!(
+            text,
+            "统计不完整：忽略异常 {} 条，无法读取 {} 个文件。",
+            report["忽略异常"], report["无法读取的文件"]
+        );
+    }
+    text
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

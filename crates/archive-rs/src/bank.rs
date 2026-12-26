@@ -6,7 +6,7 @@ use crate::vault::Vault;
 use regex::Regex;
 use serde_json::{Value, json};
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
@@ -38,6 +38,7 @@ pub fn excluded(name: &str) -> bool {
     matches!(
         name,
         "live_compact_context"
+            | "studio_read"
             | "apply_patch"
             | "write"
             | "edit"
@@ -69,6 +70,7 @@ pub struct Segment {
     pub text: String,
     pub digest: String,
     pub restricted: bool,
+    pub(crate) index: std::cell::OnceCell<Option<crate::delta::LineMap>>,
     checked: RefCell<Option<Memo>>,
     stamp: Cell<u64>,
     touched: Cell<Instant>,
@@ -79,6 +81,7 @@ impl Segment {
         Self {
             digest: hash(&text),
             restricted: restricted(&text),
+            index: std::cell::OnceCell::new(),
             text,
             checked: RefCell::new(None),
             stamp: Cell::new(0),
@@ -87,6 +90,11 @@ impl Segment {
     }
     fn bytes(&self) -> usize {
         self.text.len()
+            + self
+                .index
+                .get()
+                .and_then(Option::as_ref)
+                .map_or(0, crate::delta::LineMap::bytes)
             + self
                 .checked
                 .borrow()
@@ -249,6 +257,20 @@ impl Bank {
         rows: Vec<Wire>,
         enabled: bool,
     ) -> Result<Packet> {
+        self.scoped(thread, wire, round, rows, enabled, None)
+    }
+
+    // 子代理继承的历史不是它自己的工具结果。核对调用编号前不索取缺失正文，
+    // 也不将这些内容作为当前线程的差分基线；真正投影还须核对原文指纹。
+    pub fn scoped(
+        &mut self,
+        thread: &str,
+        wire: u8,
+        round: u32,
+        rows: Vec<Wire>,
+        enabled: bool,
+        owned: Option<&HashSet<String>>,
+    ) -> Result<Packet> {
         if !enabled {
             self.data.clear();
             self.order.clear();
@@ -259,6 +281,7 @@ impl Bank {
         }
         let mut requests = Vec::with_capacity(rows.len());
         let mut missing = Vec::new();
+        let (mut joined, mut joined_count) = (0usize, 0usize);
         let (mut loaded, mut total, mut refill) = (0usize, 0usize, false);
         for (index, mut r) in rows.into_iter().enumerate() {
             if wire != 2 {
@@ -277,6 +300,32 @@ impl Bank {
             total += r.bytes;
             if total > MAX_TOTAL {
                 return Err(Error("工具输入超过容量"));
+            }
+            // inline 只来自本轮内核在比对原件后的标记。缺字节、旧协议或过大时宁可保留原文。
+            if r.inline {
+                joined += r.bytes;
+                joined_count += 1;
+                if wire != 2
+                    || !(1024..=64 * 1024).contains(&r.bytes)
+                    || r.text.is_none()
+                    || joined_count > 64
+                    || joined > 512 * 1024
+                {
+                    return Err(Error("同批原件的数量、长度或来源不符"));
+                }
+            }
+            if let Some(owned) = owned
+                && !r.inline
+                && !owned.contains(&r.id)
+                && !self.captured.contains_key(&format!("{thread}/{}", r.id))
+            {
+                if let Some(s) = r.text {
+                    if s.len() != r.bytes {
+                        return Err(Error("分段长度不符"));
+                    }
+                    loaded += r.bytes;
+                }
+                continue;
             }
             let entry = format!("{thread}/{}/{}/{}", r.id, r.signature, r.bytes);
             let data = if let Some(text) = r.text.take() {
@@ -324,7 +373,11 @@ impl Bank {
         }
         self.prune();
         let stats = if wire == 2 {
-            json!({"loaded":loaded,"total":total,"reused":total-loaded})
+            let mut summary = json!({"loaded":loaded,"total":total,"reused":total-loaded});
+            if joined > 0 {
+                summary["joined"] = json!(joined);
+            }
+            summary
         } else {
             Value::Null
         };

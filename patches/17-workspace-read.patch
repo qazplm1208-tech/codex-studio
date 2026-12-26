@@ -1,0 +1,655 @@
+diff --git a/codex-rs/core/src/lib.rs b/codex-rs/core/src/lib.rs
+--- a/codex-rs/core/src/lib.rs
++++ b/codex-rs/core/src/lib.rs
+@@ -6,6 +6,7 @@
+ #![deny(clippy::print_stdout, clippy::print_stderr)]
+
+ mod studio_compact;
++mod studio_read;
+ mod studio_usage;
+ mod studio_diagnostics;
+ mod studio_budget;
+diff --git a/codex-rs/core/src/studio_read.rs b/codex-rs/core/src/studio_read.rs
+new file mode 100644
+--- /dev/null
++++ b/codex-rs/core/src/studio_read.rs
+@@ -0,0 +1,472 @@
++//! 面向模型的一次性工作区阅读。所有字节经当前执行环境与原有文件沙箱读取。
++//! 不启动终端、不缓存文件正文，续页和重读都先按当前权限重新打开并核对内容。
++use crate::session::turn_context::TurnEnvironment;
++use codex_exec_server::{GetMetadataOptions, ReadFileOptions};
++use codex_protocol::dynamic_tools::{DynamicToolFunctionSpec, DynamicToolSpec};
++use serde::Deserialize;
++use serde_json::{Value, json};
++use std::fmt::Write;
++use std::hash::{BuildHasher, RandomState};
++use std::sync::LazyLock;
++
++pub(crate) const NAME: &str = "studio_read";
++const MAX_FILE: usize = 2 * 1024 * 1024;
++const MAX_BATCH: usize = 8 * 1024 * 1024;
++const MAX_LINES: usize = 150_000;
++const PAGE_BYTES: usize = 12 * 1024;
++static SEED: LazyLock<RandomState> = LazyLock::new(RandomState::new);
++
++pub(crate) fn spec() -> DynamicToolSpec {
++    DynamicToolSpec::Function(DynamicToolFunctionSpec {
++        name: NAME.into(),
++        description: "只读工作区 UTF-8 文件，最多 8 个。paths 用相对路径或 路径#L5-L20，可多段。query 字面搜索，context 前后行默认 2；outline 看声明。续读原参数加 cursor，known 填上次页标记可省略未变正文。".into(),
++        input_schema: json!({"type":"object","properties":{
++            "paths":{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":16},
++            "query":{"type":"string"},"context":{"type":"integer","minimum":0,"maximum":16},
++            "outline":{"type":"boolean"},"cursor":{"type":"string"},
++            "known":{"type":"array","items":{"type":"string"},"maxItems":16}
++        },"required":["paths"],"additionalProperties":false}),
++        output_schema: None,
++        // 默认命名空间不能作为延迟动态工具注册。直接发布短定义，避免另走一次工具搜索。
++        defer_loading: false,
++    })
++}
++
++#[derive(Deserialize)]
++#[serde(deny_unknown_fields)]
++struct Args {
++    paths: Vec<String>,
++    query: Option<String>,
++    context: Option<usize>,
++    #[serde(default)]
++    outline: bool,
++    cursor: Option<String>,
++    #[serde(default)]
++    known: Vec<String>,
++}
++
++type ReadResult<T> = Result<T, &'static str>;
++
++struct Job {
++    path: String,
++    ranges: Vec<(usize, usize)>,
++}
++
++fn number(s: &str) -> ReadResult<usize> {
++    s.parse::<usize>()
++        .ok()
++        .filter(|v| (1..=MAX_LINES).contains(v))
++        .ok_or("行号须在 1 到 150000 之间。")
++}
++
++fn sensitive(part: &str) -> bool {
++    let part = part.to_ascii_lowercase();
++    if matches!(
++        part.as_str(),
++        ".git"
++            | ".ssh"
++            | ".gnupg"
++            | ".aws"
++            | ".azure"
++            | ".kube"
++            | ".codex"
++            | ".npmrc"
++            | ".pypirc"
++            | ".netrc"
++            | ".env"
++            | ".git-credentials"
++            | "id_rsa"
++            | "id_ed25519"
++            | "id_dsa"
++            | "id_ecdsa"
++            | "credentials"
++            | "credentials.json"
++            | "auth.json"
++            | "secrets.json"
++            | "tokens.json"
++            | "cookies"
++            | "login data"
++    ) || part.starts_with(".env.")
++        || [".key", ".pem", ".p12", ".pfx", ".jks", ".kdbx"]
++            .iter()
++            .any(|end| part.ends_with(end))
++    {
++        return true;
++    }
++    let stem = part.split('.').next().unwrap_or_default().trim_end();
++    matches!(stem, "con" | "nul" | "aux" | "prn" | "conin$" | "conout$")
++        || ((stem.starts_with("com") || stem.starts_with("lpt"))
++            && stem[3..].chars().count() == 1
++            && stem[3..].chars().any(char::is_numeric))
++}
++
++fn selector(raw: &str) -> ReadResult<(String, (usize, usize))> {
++    if raw.is_empty() || raw.len() > 512 || raw.chars().any(char::is_control) {
++        return Err("路径为空、过长或含控制字符。");
++    }
++    let (path, range) = match raw.rsplit_once("#L") {
++        Some((path, suffix)) if suffix.starts_with(|c: char| c.is_ascii_digit()) => {
++            let (a, b) = match suffix.split_once('-') {
++                Some((a, "")) => (number(a)?, MAX_LINES),
++                Some((a, b)) => (number(a)?, number(b.strip_prefix('L').unwrap_or(b))?),
++                None => (number(suffix)?, number(suffix)?),
++            };
++            if a > b {
++                return Err("行段起点不能晚于终点。");
++            }
++            (path, (a, b))
++        }
++        _ => (raw, (1, MAX_LINES)),
++    };
++    let path = path.replace('\\', "/");
++    let path = path.strip_prefix("./").unwrap_or(&path);
++    if path.contains([':', '*', '?', '"', '<', '>', '|'])
++        || path
++            .split('/')
++            .any(|s| s.is_empty() || s.ends_with(['.', ' ']) || s.starts_with('~') || sensitive(s))
++    {
++        return Err("仅支持工作区内的相对文件路径，不读取凭据目录或常见密钥文件。");
++    }
++    Ok((path.into(), range))
++}
++
++#[derive(Clone, Copy)]
++struct Cursor {
++    file: usize,
++    line: usize,
++    offset: usize,
++    tag: u64,
++}
++
++fn cursor(value: &str) -> ReadResult<Cursor> {
++    let error = "续读位置无效，请按原参数重新读取。";
++    let mut p = value.split('.');
++    let mut next = || p.next().and_then(|s| s.parse::<usize>().ok()).ok_or(error);
++    let (file, line, offset) = (next()?, next()?, next()?);
++    let tag = u64::from_str_radix(p.next().ok_or(error)?, 16).map_err(|_| error)?;
++    if p.next().is_some() || line == 0 || line > MAX_LINES || offset > MAX_FILE {
++        return Err(error);
++    }
++    Ok(Cursor {
++        file,
++        line,
++        offset,
++        tag,
++    })
++}
++
++impl Args {
++    fn plan(&self) -> ReadResult<(Vec<Job>, Option<Cursor>)> {
++        if !(1..=16).contains(&self.paths.len())
++            || self.known.len() > 16
++            || self
++                .known
++                .iter()
++                .any(|x| x.len() != 16 || !x.bytes().all(|c| c.is_ascii_hexdigit()))
++        {
++            return Err("传入 1–16 段路径；known 只能包含至多 16 个页标记。");
++        }
++        if self.context.unwrap_or(0) > 16
++            || self
++                .query
++                .as_ref()
++                .is_some_and(|q| q.is_empty() || q.len() > 512 || q.contains(['\r', '\n', '\0']))
++        {
++            return Err("query 需要不超过 512 字节的单行字面文本，context 支持 0–16 行。");
++        }
++        let mut jobs = Vec::<Job>::new();
++        for raw in &self.paths {
++            let (path, range) = selector(raw)?;
++            if let Some(job) = jobs.iter_mut().find(|job| job.path == path) {
++                job.ranges.push(range);
++            } else {
++                jobs.push(Job {
++                    path,
++                    ranges: vec![range],
++                });
++            }
++        }
++        if jobs.len() > 8 {
++            return Err("一次最多读取 8 个不同的文件。");
++        }
++        for job in &mut jobs {
++            job.ranges.sort_unstable();
++            let mut merged = Vec::<(usize, usize)>::new();
++            for (a, b) in job.ranges.drain(..) {
++                if let Some(last) = merged.last_mut()
++                    && a <= last.1 + 1
++                {
++                    last.1 = last.1.max(b);
++                } else {
++                    merged.push((a, b));
++                }
++            }
++            job.ranges = merged;
++        }
++        let next = self.cursor.as_deref().map(cursor).transpose()?;
++        if next.is_some_and(|v| v.file >= jobs.len()) {
++            return Err("请用相同的路径和参数续读。");
++        }
++        Ok((jobs, next))
++    }
++}
++
++// 声明提要只用于导航，返回命中行本身，不声称完成了语法分析。
++fn declaration(line: &str) -> bool {
++    let text = line.trim_start();
++    if text.starts_with("# ")
++        || text.starts_with("## ")
++        || text.starts_with("### ")
++        || (text.starts_with('[') && text.ends_with(']') && text.len() < 100)
++    {
++        return true;
++    }
++    let mut words = text.split_ascii_whitespace();
++    for _ in 0..8 {
++        match words.next() {
++            Some(
++                "pub" | "pub(crate)" | "pub(super)" | "public" | "private" | "protected" | "export"
++                | "default" | "async" | "unsafe" | "abstract" | "declare" | "final" | "static",
++            ) => {}
++            Some(
++                "fn" | "def" | "func" | "function" | "class" | "trait" | "struct" | "impl" | "enum"
++                | "interface" | "namespace" | "type" | "module" | "mod" | "package" | "union"
++                | "record" | "macro_rules!",
++            ) => return true,
++            Some("const" | "let" | "var") => {
++                return text.contains("=>") || text.contains("function") || text.contains("fn ");
++            }
++            Some(word) if word.starts_with("impl<") || word.starts_with("func(") => return true,
++            _ => break,
++        }
++    }
++    false
++}
++
++fn decode(data: Vec<u8>) -> ReadResult<String> {
++    let mut s = String::from_utf8(data).map_err(|_| "不是 UTF-8 文本。")?;
++    if s.bytes()
++        .any(|b| b < 32 && !matches!(b, b'\t' | b'\r' | b'\n' | 12))
++    {
++        return Err("检测到二进制或控制数据。");
++    }
++    if s.starts_with('\u{feff}') {
++        s.drain(..3);
++    }
++    Ok(s)
++}
++
++async fn load(env: &TurnEnvironment, path: &str, remaining: &mut usize) -> ReadResult<String> {
++    let uri = env.cwd().join(path).map_err(|_| "路径无法解析。")?;
++    let sandbox = env.sandbox_context(None);
++    let fs = env.environment().get_filesystem();
++    let meta = fs
++        .get_metadata(
++            &uri,
++            GetMetadataOptions {
++                follow_symlinks: false,
++            },
++            Some(&sandbox),
++        )
++        .await
++        .map_err(|_| "文件不存在、含链接或当前环境无读取权限。")?;
++    if !meta.is_file || meta.is_symlink {
++        return Err("只读取普通文件，不跟随链接。");
++    }
++    if meta.size > MAX_FILE as u64 || meta.size > *remaining as u64 {
++        return Err("超过单文件 2 MiB 或整批 8 MiB 限制，请缩小批次或用原有工具。");
++    }
++    let bytes = fs
++        .read_file(
++            &uri,
++            ReadFileOptions {
++                follow_symlinks: false,
++            },
++            Some(&sandbox),
++        )
++        .await
++        .map_err(|_| "当前环境无法安全读取此文件。")?;
++    if bytes.len() > MAX_FILE || bytes.len() > *remaining || bytes.len() as u64 != meta.size {
++        return Err("读取时文件发生变化，请重试。");
++    }
++    *remaining -= bytes.len();
++    decode(bytes)
++}
++
++fn spans(lines: &[&str], job: &Job, args: &Args) -> (Vec<(usize, usize)>, usize) {
++    let mut hits = 0;
++    let mut spans = Vec::<(usize, usize)>::new();
++    let radius = args.context.unwrap_or(if args.outline { 0 } else { 2 });
++    for &(a, b) in &job.ranges {
++        let b = b.min(lines.len());
++        if a > b {
++            continue;
++        }
++        if !args.outline && args.query.is_none() {
++            spans.push((a, b));
++            continue;
++        }
++        for line in a..=b {
++            let text = lines[line - 1];
++            if (args.outline && !declaration(text))
++                || args.query.as_deref().is_some_and(|q| !text.contains(q))
++            {
++                continue;
++            }
++            hits += 1;
++            let left = line.saturating_sub(radius).max(a);
++            let right = (line + radius).min(b);
++            if let Some(last) = spans.last_mut()
++                && left <= last.1 + 1
++            {
++                last.1 = last.1.max(right);
++            } else {
++                spans.push((left, right));
++            }
++        }
++    }
++    (spans, hits)
++}
++
++fn page(
++    thread: &str,
++    args: &Args,
++    file: usize,
++    job: &Job,
++    text: &str,
++    at: Option<Cursor>,
++    budget: usize,
++) -> ReadResult<String> {
++    let lines: Vec<_> = text.lines().take(MAX_LINES + 1).collect();
++    if lines.len() > MAX_LINES {
++        return Err("超过 150000 行，请用原有工具分段处理。");
++    }
++    let key = SEED.hash_one((
++        thread,
++        &args.paths,
++        &args.query,
++        args.context,
++        args.outline,
++        file,
++        text,
++    ));
++    let tag = |line: usize, offset: usize| SEED.hash_one((key, line, offset));
++    let (begin, offset) = if let Some(c) = at {
++        if tag(c.line, c.offset) != c.tag {
++            return Err("内容或参数已变化，请去掉 cursor 重新定位。");
++        }
++        (c.line, c.offset)
++    } else {
++        (1, 0)
++    };
++    let revision = format!("{:016x}", tag(begin, offset));
++    let mut head = format!("{} @{} · {}行", job.path, revision, lines.len());
++    let (spans, hits) = spans(&lines, job, args);
++    if args.query.is_some() || args.outline {
++        let _ = write!(
++            head,
++            " · {}{}行",
++            if args.outline {
++                "声明候选"
++            } else {
++                "命中"
++            },
++            hits
++        );
++    }
++    if job.ranges.iter().any(|&(start, _)| start > lines.len()) && !lines.is_empty() {
++        head.push_str(" · 有行段超出文件");
++    }
++    let mut body = String::new();
++    let mut count = 0;
++    let mut more = None;
++    'ranges: for (a, b) in spans {
++        for i in a.max(begin)..=b {
++            let line = lines[i - 1];
++            let mut start = if i == begin { offset } else { 0 };
++            if start > line.len() || !line.is_char_boundary(start) {
++                return Err("续读位置与当前行不一致。");
++            }
++            // 超长单行的搜索直接定位到第一个匹配附近，不要求从行首反复翻页。
++            if start == 0
++                && line.len() > budget
++                && let Some(q) = args.query.as_deref()
++                && let Some(pos) = line.find(q)
++            {
++                start = line.floor_char_boundary(pos.saturating_sub(96));
++            }
++            let available = budget.saturating_sub(body.len());
++            let rest = &line[start..];
++            if count >= 180 || available < 48 || (!body.is_empty() && rest.len() + 24 > available) {
++                more = Some((i, start));
++                break 'ranges;
++            }
++            let end = rest.floor_char_boundary((available - 24).min(rest.len()));
++            if start == 0 {
++                let _ = write!(body, "\n{i}|");
++            } else {
++                let _ = write!(body, "\n{i}:{}|", 1 + line[..start].chars().count());
++            }
++            body.push_str(&rest[..end]);
++            count += 1;
++            if end < rest.len() {
++                more = Some((i, start + end));
++                break 'ranges;
++            }
++        }
++    }
++    if args.known.contains(&revision) {
++        head.push_str(" · 本页未变");
++    } else {
++        head.push_str(&body);
++    }
++    if let Some((line, off)) = more {
++        let _ = write!(
++            head,
++            "\n续读 cursor={file}.{line}.{off}.{:016x}",
++            tag(line, off)
++        );
++    }
++    Ok(head)
++}
++
++async fn run(env: &TurnEnvironment, thread: &str, args: &Args) -> ReadResult<(String, bool)> {
++    let (jobs, next) = args.plan()?;
++    let mut out = String::new();
++    let mut remaining = MAX_BATCH;
++    let mut good = false;
++    for (i, job) in jobs.iter().enumerate() {
++        if next.is_some_and(|c| c.file != i) {
++            continue;
++        }
++        if !out.is_empty() {
++            out.push('\n');
++        }
++        let result = load(env, &job.path, &mut remaining)
++            .await
++            .and_then(|data| page(thread, args, i, job, &data, next, PAGE_BYTES / jobs.len()));
++        match result {
++            Ok(block) => {
++                good = true;
++                out.push_str(&block);
++            }
++            Err(err) => {
++                let _ = write!(out, "{} · 未读：{err}", job.path);
++            }
++        }
++    }
++    Ok((out, good))
++}
++
++pub(crate) async fn read(env: &TurnEnvironment, thread: &str, arguments: &Value) -> (String, bool) {
++    let Ok(args) = serde_json::from_value::<Args>(arguments.clone()) else {
++        return (
++            "参数无效，请用 paths 数组指定相对路径，可加 #L起点-L终点。".into(),
++            false,
++        );
++    };
++    match run(env, thread, &args).await {
++        Ok(v) => v,
++        Err(reason) => (reason.to_owned(), false),
++    }
++}
+diff --git a/codex-rs/core/src/studio_budget.rs b/codex-rs/core/src/studio_budget.rs
+--- a/codex-rs/core/src/studio_budget.rs
++++ b/codex-rs/core/src/studio_budget.rs
+@@ -17,6 +17,12 @@
+     anchored: bool,
+     added: i64,
+     idle: i64,
++    #[serde(default)]
++    protected: i64,
++    #[serde(default, rename = "savedBytes")]
++    saved_bytes: i64,
++    #[serde(default, rename = "joinedBytes")]
++    joined_bytes: i64,
+ }
+
+ #[derive(Clone)]
+@@ -126,7 +132,7 @@
+     }
+
+     pub(crate) fn stage(&self, turn: &str, input: Input, receipt: Receipt) {
+-        let numbers = [receipt.estimate, receipt.local, receipt.added, receipt.idle];
++        let numbers = [receipt.estimate, receipt.local, receipt.added, receipt.idle, receipt.protected, receipt.saved_bytes, receipt.joined_bytes];
+         if receipt.seal.len() != 64 || !receipt.seal.bytes().all(|b| b.is_ascii_hexdigit())
+             || numbers.iter().any(|n| !(0..=1_000_000_000).contains(n))
+             || receipt.local == 0 || receipt.estimate == 0
+@@ -159,6 +165,7 @@
+         Some(json!({
+             "v": 1, "local": r.local, "estimate": r.estimate, "anchored": r.anchored,
+             "added": r.added, "idle": r.idle,
++        "protected": r.protected, "savedBytes": r.saved_bytes, "joinedBytes":r.joined_bytes,
+         }))
+     }
+ }
+diff --git a/codex-rs/core/src/studio_diagnostics.rs b/codex-rs/core/src/studio_diagnostics.rs
+--- a/codex-rs/core/src/studio_diagnostics.rs
++++ b/codex-rs/core/src/studio_diagnostics.rs
+@@ -150,6 +150,7 @@
+
+ fn tool(name: &str) -> &'static str {
+     match name {
++        "studio_read" => "workspace",
+         "read_file" | "read" | "view" | "fs_read" | "grep" | "list_dir" => "read",
+         "exec_command" | "shell" | "shell_command" | "write_stdin" => "shell",
+         "exec" | "wait" | "node_repl" => "code",
+@@ -216,9 +217,8 @@
+     {
+         return task.await;
+     }
+-    let (diagnostic, watch) = crate::studio_usage::monitors();
+-    if !diagnostic && !watch { return task.await; }
+-    let tracker = watch.then(Tracker::default);
++    let Some((diagnostic, watch)) = crate::studio_usage::monitors() else {return task.await;};
++    let tracker = Some(if watch {Tracker::default()} else {Tracker::usage_only()});
+     let context = Context {
+         tracker: tracker.clone(),
+         diagnostic,
+@@ -259,6 +259,10 @@
+     let mut total = top_tools.bytes;
+     let mut calls = HashMap::<&str, &'static str>::new();
+     let mut tools = BTreeMap::<&'static str, Tool>::new();
++    // 只对齐成功的追加段报告新增量。不把重复携带的整段历史算成新生成的结果。
++    let previous_len = prior.as_ref().map_or(usize::MAX, |p| p.shape.marks.len());
++    let mut added_tools = BTreeMap::<&'static str, Tool>::new();
++    let mut added_parts = BTreeMap::<&'static str, u64>::new();
+     for (index, item) in r.input.iter().enumerate() {
+         let category = match item {
+             ResponseItem::AdditionalTools { .. } => "tools",
+@@ -272,6 +276,7 @@
+                 let group = tool(name);
+                 calls.insert(call_id.as_str(), group);
+                 tools.entry(group).or_default().calls += 1;
++                if index >= previous_len { added_tools.entry(group).or_default().calls += 1; }
+                 "tool_call"
+             }
+             ResponseItem::FunctionCallOutput { .. }
+@@ -300,6 +305,15 @@
+             let count = tools.entry(group).or_default();
+             count.results += 1;
+             count.bytes = count.bytes.saturating_add(stamp.bytes);
++            if index >= previous_len {
++                let fresh = added_tools.entry(group).or_default();
++                fresh.results += 1;
++                fresh.bytes = fresh.bytes.saturating_add(stamp.bytes);
++            }
++        }
++        if index >= previous_len {
++            let bytes = added_parts.entry(category).or_default();
++            *bytes = bytes.saturating_add(stamp.bytes);
+         }
+         total = total.saturating_add(stamp.bytes);
+         marks.push(stamp);
+@@ -354,6 +368,16 @@
+         summary["effortChanged"] = json!(old.effort != shape.effort);
+         summary["routeChanged"] = json!(old.routing != shape.routing);
+         summary["expectedRead"] = json!(estimate);
++        if control.is_none() && same == previous_len && !after && ctx.kind == "sample"
++            && prev.kind == "sample" && old.window == shape.window && old.routing == shape.routing
++            && old.tier == shape.tier && old.effort == shape.effort && old.definitions == shape.definitions
++        {
++            // 本地序列化字节用于找热点；不换算为服务端 Token，也不保留参数、工具正文和路径。
++            summary["fresh"] = json!({
++                "bytes": shape.bytes.saturating_sub(old.bytes),
++                "parts": added_parts, "tools": added_tools
++            });
++        }
+     }
+     let mut state = ctx.meter.0.lock().ok()?;
+     state.pending.retain(|p| p.turn != ctx.turn || p.lane != ctx.kind);
+diff --git a/codex-rs/core/src/studio_usage.rs b/codex-rs/core/src/studio_usage.rs
+--- a/codex-rs/core/src/studio_usage.rs
++++ b/codex-rs/core/src/studio_usage.rs
+@@ -60,13 +60,18 @@
+     }
+ }
+
+-pub(crate) fn monitors() -> (bool, bool) {
+-    let Some(v) = options() else { return (false, false); };
+-    if v.get("usageStats").and_then(Value::as_bool) != Some(true) { return (false, false); }
+-    (
++pub(crate) fn monitors() -> Option<(bool, bool)> {
++    let v = options()?;
++    if v.get("usageStats").and_then(Value::as_bool) != Some(true) { return None; }
++    Some((
+         v.get("cacheDiagnostics").and_then(Value::as_bool) != Some(false),
+         v.get("routeMonitor").and_then(Value::as_bool) != Some(false),
+-    )
++    ))
++}
++
++// 旧版配置未列出新工具时采用兼容默认值；损坏或非普通设置文件不启用新入口。
++pub(crate) fn feature(name: &str) -> bool {
++    options().is_some_and(|v| v.is_object() && v.get(name).is_none_or(|x| x.as_bool() == Some(true)))
+ }
+
+ fn options() -> Option<Value> {
+@@ -143,9 +148,8 @@
+     let effort = settings.effective_reasoning_effort().map(|e| e.to_string()).unwrap_or_default();
+     let thread = session.thread_id().to_string();
+     let meter = session.studio_meter().await;
+-    let diagnostic = meter.complete(&turn.sub_id, kind, usage.input_tokens, incomplete);
+     let mut event = json!({
+-        "v":1, "at":Local::now().timestamp_millis(), "build":"0.177.4-c8",
++        "v":1, "at":Local::now().timestamp_millis(), "build":"0.177.4-c9",
+         "client": if cfg!(windows) && std::env::current_exe().ok().and_then(|p|p.file_stem().map(|v|v=="codex-studio-native")) == Some(true) {"official"} else {"custom"},
+         "thread":key("thread",&thread), "turn":key("turn",&turn.sub_id), "root":key("root",&turn.root_turn_id()),
+         "response":key("response",response), "role":role, "kind":kind, "model":display_model,
+@@ -156,10 +160,17 @@
+         "reasoning":usage.reasoning_output_tokens, "total":usage.total_tokens
+     });
+     let mut unusable = incomplete;
+-    if let Some(route) = meter.route(&turn.sub_id, kind) {
+-        unusable |= route["endStatus"] != "completed";
+-        event["route"] = route;
++    if let Some(mut route) = meter.route(&turn.sub_id, kind) {
++        if let Some(present)=route.get("cacheReported").and_then(Value::as_bool) {
++            event["cacheReported"]=json!(present);
++        }
++        if route["v"]==1 {
++            if let Some(map)=route.as_object_mut() {map.remove("cacheReported");}
++            unusable |= route["endStatus"] != "completed";
++            event["route"] = route;
++        }
+     }
++    let diagnostic = meter.complete(&turn.sub_id, kind, usage.input_tokens, unusable);
+     let receipt = meter.budget().complete(&turn.sub_id, kind, usage.input_tokens, unusable);
+     if turn.config.model_provider_id == "openai" && turn.config.model_provider.is_openai()
+         && turn.config.model_provider.base_url.is_none()

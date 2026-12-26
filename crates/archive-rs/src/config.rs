@@ -62,7 +62,7 @@ settings! {
     midTurn=true, autoUpdate=true, usageStats=false, dynamicBudget=true, idleTrim=false,
     deduplicate=true, protectPrefix=true, lazyInputs=true, diagnosticPreview=true,
     incrementalDiff=true, cacheDiagnostics=true, checkStudioUpdates=true, autoBackup=true,
-    checkpointResume=true,
+    checkpointResume=true, cacheFirst=true, subagentTools=true, workspaceRead=true,
     ;
     resumeIdleMinutes=180[1,43200], resumeMinTokens=160000[1000,10000000],
     minTokens=20000[1000,1000000], midTokens=48000[1000,1000000], keepRounds=3[1,50],

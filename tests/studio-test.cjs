@@ -45,7 +45,7 @@ for(const [view,title]of Object.entries({home:'用量统计',cache:'缓存诊断
    assert.ok(!p.html.includes('<script>')&&p.html.includes('&lt;script&gt;44&lt;/script&gt;'))
    assert.ok(!p.html.includes(id))
  }
- if(view==='settings')assert.equal((p.html.match(/class="row"/g)||[]).length,25)
+ if(view==='settings')assert.equal((p.html.match(/class="row"/g)||[]).length,28)
 }
 const payload=Array.from({length:6},(_,i)=>({method:'tools/call',params:{name:'studio_query',arguments:{view:'usage'},_meta:{progressToken:i}}}))
 const replies=lab.requests([...payload,{method:'ping'},{method:'tools/call',params:{name:'studio_settings_read'}}])

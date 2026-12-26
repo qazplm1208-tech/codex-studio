@@ -1,4 +1,4 @@
-# c8 安装与回退验收。仅向新建的便携测试目录安装，不接受已有用户安装目录。
+# c9 安装与回退验收。仅向新建的便携测试目录安装，不接受已有用户安装目录。
 # smoke 保留可测的独立副本；cleanup 只运行同一份已核验的测试卸载器。
 [CmdletBinding()]
 param(
@@ -53,11 +53,13 @@ if($Mode -ne 'cleanup'){
     if($Mode -eq 'rollback'){
         if(!$Previous){throw '回退验收需要指定上一正式版。'}
         $previousFile=(Resolve-Path -LiteralPath $Previous).Path
-        if((Split-Path -Leaf $previousFile) -cnotmatch '^Codex-Studio-Setup-(0\.177\.4-c[67])-x64\.exe$'){
-            throw '只接受 c6 或 c7 正式安装器。'
+        if((Split-Path -Leaf $previousFile) -cnotmatch '^Codex-Studio-Setup-(0\.177\.4-c[678])-x64\.exe$'){
+            throw '只接受 c6、c7 或 c8 正式安装器。'
         }
         $previousVersion=$Matches[1]
-        $previousDigest=if($previousVersion -eq '0.177.4-c7'){
+        $previousDigest=if($previousVersion -eq '0.177.4-c8'){
+            'ef4d7a2525c3fd298c26dc9f697ef85c01402a9f04c92d475b21fcba51c51077'
+        }elseif($previousVersion -eq '0.177.4-c7'){
             '4fa9182625c83d10520ddf002b21ab388a4c7940a347e9455e1f9cbcba0bcc81'
         }else{
             'eb5ac2f473f29d5c385c76d00e4e78b136e4b92ec05844fd4ffc0f06f40dd664'
@@ -90,7 +92,7 @@ $marker=Join-Path $destination $recordName
 $settings=Join-Path $destination 'live-compact.json'
 $profile=Join-Path $trial 'isolated-user'
 $chat=Join-Path $profile 'home'
-# c6/c7 通过 Windows 特殊目录查找缓存，c8 用 LOCALAPPDATA。
+# c6/c7 通过 Windows 特殊目录查找缓存，c8 起用 LOCALAPPDATA。
 # 旧版覆盖样本将两种寻址指向同一隔离目录，避免重复下载整个官方包。
 $local=if($Mode -eq 'rollback'){Join-Path $profile 'AppData\Local'}else{Join-Path $profile 'Local'}
 $temp=Join-Path $profile 'Temp'
@@ -316,7 +318,10 @@ if($Mode -eq 'smoke'){
         $cfg.routeIntervalMinutes -ne 15 -or $cfg.quotaFloor -ne 10 -or $cfg.idleTrim -ne $false -or $cfg.dynamicBudget -ne $true){
         throw '默认用量、缓存或额度保护设置不符合预期。'
     }
-    Write-Output '全新安装已默认开启 GitHub 更新提示。每 15 分钟只核对本机记录，订阅抽测关闭，额度保护线 10%。'
+    foreach($key in 'workspaceRead','subagentTools','cacheFirst'){
+        if($cfg.$key -isnot [bool] -or !$cfg.$key){throw "新版本的默认选项不正确：$key"}
+    }
+    Write-Output '工作区阅读、普通子代理优化、前缀保护和 GitHub 更新提示默认开启。每 15 分钟只核对本机记录，订阅抽测关闭，额度保护线 10%。'
     $seal=[ordered]@{
         trial=$name
         root=$destination
@@ -372,7 +377,14 @@ if($Mode -eq 'smoke'){
         throw '回退后的配置、旧版插件清单或启动器不一致。'
     }
     $restored=(Get-Content -LiteralPath "$destination\$pluginFile" -Raw|ConvertFrom-Json).mcpServers.codex_studio_ui
-    if($restored.command -ne "$destination\desktop\Codex Studio.exe" -or
+    if($previousVersion -eq '0.177.4-c8'){
+        if($restored.command -ne "$destination\$appModules\StudioRuntime.exe" -or
+           $restored.args.Count -ne 1 -or $restored.args[0] -cne 'mcp' -or
+           $restored.cwd -ne "$destination\desktop" -or $restored.env.ELECTRON_RUN_AS_NODE -or
+           !(Test-Path -LiteralPath $restored.command -PathType Leaf)){
+            throw 'c8 原生插件清单没有恢复到原安装目录。'
+        }
+    }elseif($restored.command -ne "$destination\desktop\Codex Studio.exe" -or
         $restored.args[0] -ne "$destination\$appModules\studio\server.cjs" -or !(Test-Path -LiteralPath $restored.args[0])){
         throw '旧版插件清单未恢复到原始路径。'
     }

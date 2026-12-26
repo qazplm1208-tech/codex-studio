@@ -75,6 +75,8 @@ struct Entry<'a> {
     tier: &'a str,
     input: u64,
     cached: u64,
+    #[serde(default, rename = "cacheReported")]
+    cache_reported: Option<bool>,
     write: u64,
     output: u64,
     reasoning: u64,
@@ -150,6 +152,7 @@ pub(super) fn read(
                     input: x.input,
                     output: x.output,
                     cached: x.cached,
+                    cache_reported: x.cache_reported,
                     incomplete: x.incomplete,
                 };
                 visit(meta, x.route.unwrap_or_default());
@@ -192,6 +195,7 @@ pub(super) struct EntryView<'a> {
     pub tier: &'a str,
     pub input: u64,
     pub cached: u64,
+    pub cache_reported: Option<bool>,
     pub output: u64,
     pub incomplete: bool,
 }
@@ -209,6 +213,7 @@ impl<'a> From<&'a Row> for EntryView<'a> {
             input: x.input,
             output: x.output,
             cached: x.cached,
+            cache_reported: x.cache_reported,
             incomplete: x.incomplete,
         }
     }

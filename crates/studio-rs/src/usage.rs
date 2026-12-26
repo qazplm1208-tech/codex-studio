@@ -8,11 +8,15 @@ use crate::{
 };
 use rusqlite::params;
 use std::collections::{BTreeMap, HashMap, HashSet};
+mod economy;
+pub(crate) use economy::added_detail;
 #[derive(Default, Clone)]
 struct Total {
     n: u64,
     input: u64,
     read: u64,
+    unreported: u64,
+    unknown_input: u64,
     write: u64,
     out: u64,
     reason: u64,
@@ -32,7 +36,12 @@ impl Total {
         self.out += x.output;
         self.reason += x.reasoning;
         self.tokens += x.total;
-        self.zero += u64::from(x.input > 0 && x.cached == 0);
+        if x.missing_read() {
+            self.unreported += 1;
+            self.unknown_input += x.input;
+        } else {
+            self.zero += u64::from(x.input > 0 && x.cached == 0);
+        }
         self.fail += u64::from(x.incomplete);
         self.agents += u64::from(x.role == "agent");
         if self.first == 0 || x.at < self.first {
@@ -47,10 +56,28 @@ impl Total {
             V::Null
         }
     }
+    fn lost(&self) -> u64 {
+        self.input - self.read - self.unknown_input
+    }
+    fn rate(&self, digits: u32) -> V {
+        // 缺少有效明细时，既不把它当成零读取，也不靠移除分母来提高命中率。
+        if self.unreported == 0 {
+            percent(self.read, self.input, digits)
+        } else {
+            V::Null
+        }
+    }
+    fn avg_known(&self, n: u64, digits: u32) -> V {
+        if self.unreported == 0 {
+            self.avg(n, digits)
+        } else {
+            V::Null
+        }
+    }
     fn detail(&self) -> V {
-        json!({"请求":self.n,"输入":self.input,"缓存读取":self.read,"缓存写入":self.write,"未命中输入":self.input-self.read,
-   "输出":self.out,"其中推理":self.reason,"合计":self.tokens,"零命中":self.zero,"不完整响应":self.fail,"缓存命中率百分比":percent(self.read,self.input,4),
-   "平均每次输入":self.avg(self.input,1),"平均每次缓存读取":self.avg(self.read,1),"平均每次未命中输入":self.avg(self.input-self.read,1),"平均每次输出":self.avg(self.out,1)})
+        json!({"请求":self.n,"输入":self.input,"缓存读取":self.read,"缓存写入":self.write,"未命中输入":self.lost(),"缺少缓存读数":self.unreported,"未知缓存输入":self.unknown_input,
+   "输出":self.out,"其中推理":self.reason,"合计":self.tokens,"零命中":self.zero,"不完整响应":self.fail,"缓存命中率百分比":self.rate(4),
+   "平均每次输入":self.avg(self.input,1),"平均每次缓存读取":self.avg_known(self.read,1),"平均每次未命中输入":self.avg_known(self.lost(),1),"平均每次输出":self.avg(self.out,1)})
     }
 }
 type Totals = HashMap<String, Total>;
@@ -61,12 +88,17 @@ fn report_table(
     edit: impl Fn(&mut V, &str, &Total),
 ) -> Vec<V> {
     let mut pairs: Vec<_> = m.iter().collect();
-    pairs.sort_unstable_by(|(ka, a), (kb, b)| {
+    let by_total = |(ka, a): &(&String, &Total), (kb, b): &(&String, &Total)| {
         b.tokens
             .cmp(&a.tokens)
             .then(a.first.cmp(&b.first))
             .then(ka.cmp(kb))
-    });
+    };
+    if pairs.len() > limit {
+        pairs.select_nth_unstable_by(limit, by_total);
+        pairs.truncate(limit);
+    }
+    pairs.sort_unstable_by(by_total);
     pairs
         .into_iter()
         .take(limit)
@@ -99,6 +131,7 @@ fn root_id<'a>(id: &'a str, parents: &'a HashMap<String, String>) -> &'a str {
 }
 fn tool_name(name: &str) -> Option<&'static str> {
     Some(match name {
+        "workspace" => "工作区阅读",
         "read" => "读取与检索",
         "shell" => "终端",
         "code" => "代码执行",
@@ -176,12 +209,15 @@ fn storage(ctx: &App, range: &Range) -> Option<V> {
 #[derive(Default)]
 struct Statistics {
     counts: [u64; 5],
+    brief: bool,
+    top: usize,
     all: Total,
     compact: Total,
     after: Total,
     pre: u64,
     post: u64,
     health: Health,
+    fresh: economy::Fresh,
     by_kind: Totals,
     by_role: Totals,
     by_source: Totals,
@@ -290,14 +326,17 @@ impl Statistics {
         let rows = merge(source, archive, &mut self.dup);
         let mut prior = None;
         let mut previous_day = (i64::MIN, String::new());
-        let deep = !whole && r.detail == "requests" && r.page >= 8;
-        let max = if whole {
+        let detail = matches!(r.detail.as_str(), "requests" | "uncached");
+        let deep = !whole && detail && r.page >= 8;
+        let max = if whole && r.detail == "uncached" {
+            self.top
+        } else if whole {
             usize::MAX / 4
         } else {
             (r.page + 1) * 16
         };
         // 同一毫秒可能有多条响应，边界时间不能先截断；按完整匿名标识稳定排序。
-        let earliest = if r.build.is_empty() && rows.len() > max {
+        let earliest = if r.detail == "requests" && r.build.is_empty() && rows.len() > max {
             rows[rows.len() - max].row.at
         } else {
             i64::MIN
@@ -322,38 +361,43 @@ impl Statistics {
             if x.kind != "sample" {
                 self.compact.add(x)
             }
-            push(&mut self.by_kind, kind(x), x);
-            push(&mut self.by_role, role(x), x);
-            if whole {
-                push(&mut self.by_source, &model_detail(x), x)
-            }
-            push(&mut self.by_build, &version(x), x);
-            push(&mut self.by_tier, market(x), x);
-            push(&mut self.by_model, &x.model, x);
-            push(
-                &mut self.by_effort,
-                &format!("{} · {}", x.model, x.effort),
-                x,
-            );
-            let k = x.at / 3600000;
-            if previous_day.0 != k {
-                previous_day = (k, day(x.at))
-            }
-            push(&mut self.dates, &previous_day.1, x);
             push(&mut self.threads, &x.thread, x);
             if !self.owners.contains_key(&x.thread) {
                 self.owners
                     .insert(x.thread.clone(), (role(x).into(), parent.into()));
             }
-            push(&mut self.turns, &format!("{}/{}", x.thread, x.turn), x);
-            push(&mut self.roots, parent, x);
-            push(&mut self.tasks, &format!("{parent}/{}", x.root), x);
+            if !self.brief {
+                push(&mut self.by_kind, kind(x), x);
+                push(&mut self.by_role, role(x), x);
+                if whole {
+                    push(&mut self.by_source, &model_detail(x), x)
+                }
+                push(&mut self.by_build, &version(x), x);
+                push(&mut self.by_tier, market(x), x);
+                push(&mut self.by_model, &x.model, x);
+                push(
+                    &mut self.by_effort,
+                    &format!("{} · {}", x.model, x.effort),
+                    x,
+                );
+                let k = x.at / 3600000;
+                if previous_day.0 != k {
+                    previous_day = (k, day(x.at))
+                }
+                push(&mut self.dates, &previous_day.1, x);
+                push(&mut self.turns, &format!("{}/{}", x.thread, x.turn), x);
+                push(&mut self.roots, parent, x);
+                push(&mut self.tasks, &format!("{parent}/{}", x.root), x);
+            }
             let c = Row::raw(&x.cache);
             let status = end_state(x, &Row::raw(&x.route));
             self.health.push(x, &c, prior, status);
+            self.fresh.push(x, &c, status);
             if c["schema"] == 1 {
                 self.counts[4] += 1;
-                if let Some(tools) = c["tools"].as_object() {
+                if !self.brief
+                    && let Some(tools) = c["tools"].as_object()
+                {
                     for (name, value) in tools {
                         let Some(group) = tool_name(name) else {
                             continue;
@@ -385,7 +429,12 @@ impl Statistics {
                     self.post += x.input;
                 }
             }
-            if x.kind != "sample" && x.cached == 0 && x.input > 0 {
+            if !self.brief
+                && x.kind != "sample"
+                && x.cached == 0
+                && x.input > 0
+                && !x.missing_read()
+            {
                 self.lost.push((x.input,x.at,json!({"时间":local_time(x.at),"会话":prefix(&x.thread),"输入":x.input,"类别":kind(x)})));
                 if self.lost.len() > 20 {
                     top(&mut self.lost, 10)
@@ -395,19 +444,21 @@ impl Statistics {
             if err {
                 self.errors += 1
             }
+            let rank = order_key(r, x);
             if deep {
-                self.indexed.push((x.at, locator(x)))
+                self.indexed.push((rank, locator(x)))
             }
-            let want = r.detail == "requests"
+            let want = detail
                 && !deep
                 && x.at >= earliest
                 && (self.details.len() < max
                     || self
                         .details
                         .get(max - 1)
-                        .is_some_and(|(t, k, _)| x.at > *t || x.at == *t && locator(x) < *k));
-            let priority = x.input - x.cached;
-            let problem = err
+                        .is_some_and(|(t, k, _)| rank > *t || rank == *t && locator(x) < *k));
+            let priority = x.missed().unwrap_or(0);
+            let problem = !self.brief
+                && err
                 && (self.issues.len() < cap
                     || self.issues.get(cap - 1).is_some_and(|(lost, at, _)| {
                         priority > *lost || priority == *lost && x.at < *at
@@ -421,8 +472,15 @@ impl Statistics {
                     }
                 }
                 if want {
-                    self.details
-                        .push((x.at, if whole { [0; 32] } else { locator(x) }, v));
+                    self.details.push((
+                        rank,
+                        if whole && r.detail == "requests" {
+                            [0; 32]
+                        } else {
+                            locator(x)
+                        },
+                        v,
+                    ));
                     if self.details.len() == max || self.details.len() > 2 * max {
                         self.details
                             .sort_unstable_by_key(|(t, k, _)| (std::cmp::Reverse(*t), *k));
@@ -437,6 +495,14 @@ impl Statistics {
     }
 }
 
+// 未命中量相同时沿用匿名标识裁决。只换排序键，深分页仍只保留每条 40 字节。
+fn order_key(r: &Range, x: &Row) -> i64 {
+    if r.detail == "uncached" {
+        x.missed().map_or(-1, |v| v as i64)
+    } else {
+        x.at
+    }
+}
 fn locator(row: &Row) -> [u8; 32] {
     let mut key = [0u8; 32];
     // 行有效性检查保证两个编号均为 32 位十六进制。
@@ -448,7 +514,7 @@ fn page_window(page: usize, count: usize) -> (usize, std::ops::Range<usize>) {
     let current = page.min(count.div_ceil(16).saturating_sub(1));
     (current, current * 16..(current * 16 + 16).min(count))
 }
-// 深分页先排时间及匿名编号，每条 40 字节。只对目标页涉及的会话重新提取详情。
+// 深分页先排时间或未命中量及匿名编号。只对目标页涉及的会话重新提取详情。
 // 不把第 1 页到当前页的几十万份完整 JSON 一起放在内存中。
 fn deep_page(
     ctx: &App,
@@ -499,7 +565,7 @@ fn deep_page(
             if !r.version(x) {
                 continue;
             }
-            if let Some(&id) = lookup.get(&(x.at, locator(x))) {
+            if let Some(&id) = lookup.get(&(order_key(r, x), locator(x))) {
                 items[id] = describe(
                     x,
                     &Row::raw(&x.cache),
@@ -639,6 +705,8 @@ pub fn collect(ctx: &App, query: &V, whole: bool) -> Res<V> {
     let mut r = Range::read(query)?;
     let config = ctx.config()?;
     let mut stats = Statistics {
+        brief: whole && flag(&query["brief"]),
+        top: query["top"].as_u64().unwrap_or(10).clamp(1, 200) as usize,
         issue_limit: if r.detail == "issues" || flag(&query["issues"]) {
             500
         } else {
@@ -768,6 +836,9 @@ pub fn collect(ctx: &App, query: &V, whole: bool) -> Res<V> {
         "native" => "Studio 后台用量",
         _ => "后台与共享历史交叉核对（相同响应只计一次）",
     };
+    if stats.brief {
+        return Ok(economy::brief(&mut stats, &r, coverage, names, &failures));
+    }
     let mut after = stats.after.detail();
     after["压缩前总输入"] = json!(stats.pre);
     after["配对后总输入"] = json!(stats.post);
@@ -781,7 +852,9 @@ pub fn collect(ctx: &App, query: &V, whole: bool) -> Res<V> {
     let mut report = json!({"缓存健康":stats.health.result(),"统计覆盖":coverage,"总计":stats.all.detail(),"压缩合计":stats.compact.detail(),"压缩后首条":after,
   "任务轮数":stats.tasks.len(),"用户轮次及子任务轮次":stats.turns.len(),"会话数":stats.threads.len(),"忽略重复":stats.dup,"忽略异常":failures.malformed,"无法读取的文件":failures.unreadable,
   "最后响应时间戳":stats.all.last,"开始日期":r.from,"结束日期":r.to,"异常数":stats.errors,"读取来源":names,"模式":r.mode,"detail":r.detail,"resumeEnabled":config["checkpointResume"],"largeInput":config["resumeMinTokens"],
-  "单次响应均值":{"输入":stats.all.avg(stats.all.input,2),"输出":stats.all.avg(stats.all.out,2),"未命中":stats.all.avg(stats.all.input-stats.all.read,2)}});
+  "单次响应均值":{"输入":stats.all.avg(stats.all.input,2),"输出":stats.all.avg(stats.all.out,2),"未命中":stats.all.avg_known(stats.all.lost(),2)}});
+    report["新增输入"] = stats.fresh.report();
+    report["未命中会话排行"] = economy::hot(&stats);
     report["显示上限"] = json!(query["top"].as_u64().unwrap_or(10));
     report["筛选版本"] = json!(query.get("build"));
     if let Some(idx) = index {
@@ -876,13 +949,16 @@ pub fn collect(ctx: &App, query: &V, whole: bool) -> Res<V> {
         rows.sort_by_key(|a| std::cmp::Reverse(a["字节数"].as_u64()));
         report["指令增量研究"] = V::Array(rows)
     }
-    if r.detail == "requests" {
-        if whole {
+    if matches!(r.detail.as_str(), "requests" | "uncached") {
+        if whole && r.detail == "requests" {
             stats.details.sort_by_key(|(at, _, _)| *at)
         } else {
             stats
                 .details
                 .sort_unstable_by_key(|(at, k, _)| (std::cmp::Reverse(*at), *k))
+        }
+        if whole && r.detail == "uncached" {
+            stats.details.truncate(stats.top);
         }
         let rows: Vec<_> = stats.details.into_iter().map(|(_, _, x)| x).collect();
         if whole {

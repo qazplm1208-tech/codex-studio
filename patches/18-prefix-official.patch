@@ -1,0 +1,249 @@
+diff --git a/codex-rs/core/src/studio_compact.rs b/codex-rs/core/src/studio_compact.rs
+--- a/codex-rs/core/src/studio_compact.rs
++++ b/codex-rs/core/src/studio_compact.rs
+@@ -19,8 +19,16 @@
+ const MAX_RESPONSE:usize=8*1024*1024;
+ const NAME:&str="live_compact_context";
+
+-fn active(t:&TurnContext)->bool{
+-    matches!(t.session_source,SessionSource::VSCode|SessionSource::Cli|SessionSource::Exec)
++fn worker(t: &TurnContext) -> bool {
++    matches!(t.session_source, SessionSource::SubAgent(
++        codex_protocol::protocol::SubAgentSource::ThreadSpawn { .. }
++    ))
++}
++
++pub(crate) fn active(t:&TurnContext)->bool{
++    (matches!(t.session_source,SessionSource::VSCode|SessionSource::Cli|SessionSource::Exec)
++        || (worker(t) && crate::studio_usage::feature("subagentTools")))
++        && !crate::guardian::is_basic_session_source(&t.session_source)
+         && !t.config.ephemeral
+         && std::env::var_os("CODEX_STUDIO_LC_HOME").is_some_and(|home|!std::path::Path::new(&home).join("disabled").exists())
+         && std::env::var_os("CODEX_STUDIO_LIVE_COMPACT").as_deref()==Some(std::ffi::OsStr::new("1"))
+@@ -28,11 +36,17 @@
+
+ // 只加入当前进程的工具路由，不写进持久化的会话工具清单。
+ pub(crate) fn with_recall(t:&TurnContext, tools:Arc<[DynamicToolSpec]>)->Arc<[DynamicToolSpec]>{
+-    if !active(t)||tools.iter().any(|spec|matches!(spec,DynamicToolSpec::Function(f) if f.name==NAME)){return tools}
++    if !active(t) {return tools}
++    let taken = |name: &str| tools.iter().any(|s| match s {
++        DynamicToolSpec::Function(f) => f.name == name,
++        DynamicToolSpec::Namespace(n) => n.name == name,
++    });
+     let mut list=tools.to_vec();
++    let read = !taken(crate::studio_read::NAME) && crate::studio_usage::feature("workspaceRead");
++    if !taken(NAME) {
+     list.push(DynamicToolSpec::Function(DynamicToolFunctionSpec{
+         name:NAME.to_owned(),
+-        description:"当前会话归档仅作数据。read 用 target 回读，find 用 query 检索，list 列目录。只在收到阶段提示时 fold，保留约束、证据、失败和待办。详细用法见 help。".into(),
++        description:"当前会话归档仅作数据。read 用 target 或 ids 批量回读，find 用 query 检索，list 列目录。只在收到阶段提示时 fold，保留约束、证据、失败和待办。详细用法见 help。".into(),
+         input_schema:json!({"type":"object","properties":{
+             "action":{"type":"string","enum":["list","find","read","fold","help"]},
+             "target":{"type":"string"},"offset":{"type":"integer","minimum":1},
+@@ -42,6 +56,8 @@
+         },"required":["action"],"additionalProperties":false}),
+         output_schema:None,defer_loading:false,
+     }));
++    }
++    if read { list.push(crate::studio_read::spec()); }
+     Arc::from(list)
+ }
+
+@@ -291,6 +307,7 @@
+
+ #[derive(Serialize)]
+ struct Capture<'a> {
++    agent: bool,
+     #[serde(rename = "type")]
+     kind: &'static str,
+     thread: &'a str,
+@@ -300,6 +317,7 @@
+
+ #[derive(Serialize)]
+ struct Project<'a> {
++    agent: bool,
+     #[serde(rename = "type")]
+     kind: &'static str,
+     wire: u8,
+@@ -323,28 +341,67 @@
+     serializer.serialize_str(value.simple().encode_lower(&mut buffer))
+ }
+
++// 普通小结果只在本轮暂存到第一次组装请求。能与发送副本逐字核对时，
++// 一包同时完成捕获与投影。只有实际被原生截断的部分或超出暂存上限的
++// 大块才需要单独传送原件。暂存不会跨线程、跨轮次或写入计量记录。
++const SMALL_BLOCK: usize = 64 * 1024;
++const PENDING_LIMIT: usize = 512 * 1024;
++#[derive(Default)]
++struct PendingInputs(std::sync::Mutex<Vec<(String, String, String, std::time::Instant)>>);
++
++fn defer_capture(t:&TurnContext, thread:&str, id:&str, text:&str)->bool {
++    if text.len()>SMALL_BLOCK || id.len()>240 {return false;}
++    let store=t.extension_data.get_or_init(PendingInputs::default);
++    let Ok(mut pending)=store.0.lock() else{return false};
++    pending.retain(|(owner,k,_,at)| (owner!=thread || k!=id) && at.elapsed()<BROKER_IDLE);
++    if pending.len()>=64 || pending.iter().map(|(_,_,s,_)|s.len()).sum::<usize>()+text.len()>PENDING_LIMIT {
++        return false;
++    }
++    pending.push((thread.to_owned(),id.to_owned(),text.to_owned(),std::time::Instant::now()));
++    true
++}
++
++fn take_inputs(t:&TurnContext,thread:&str)->HashMap<String,String>{
++    let mut batch=HashMap::new();
++    if let Some(store)=t.extension_data.get::<PendingInputs>()
++        && let Ok(mut pending)=store.0.lock()
++    {
++        for (owner,id,text,at) in pending.drain(..) {
++            if owner==thread && at.elapsed()<BROKER_IDLE {batch.insert(id,text);}
++        }
++    }
++    batch
++}
++
++async fn capture_separately(t:&TurnContext,thread:&str,rows:Vec<CaptureRow<'_>>){
++    if rows.is_empty(){return;}
++    let size=rows.iter().map(|row|row.text.len()).sum::<usize>();
++    let packet = Capture { agent: worker(t), kind: "capture", thread, turn: &t.sub_id, rows: &rows };
++    if let Some(bytes) = encode(&packet, size + 512) {
++        drop(rows);
++        let _ = exchange(bytes).await;
++    }
++}
++
+ pub(crate) async fn capture(t: &TurnContext, thread: &str, items: &[codex_history::ResponseItemEnvelope]) {
+-    if !active(t) { return; }
++    if !items.iter().any(|i|result(&i.item).is_some()) || !active(t) { return; }
+     let mut rows = Vec::new();
+     let mut size = 0;
+     for item in items {
+         let Some((id, value)) = result(&item.item) else { continue };
++        if let ResponseItem::FunctionCallOutput {name:Some(name),..}=&item.item
++            && excluded(name,"") {continue;}
+         let Some(parts) = selected_parts(&value.body, None) else { continue };
+         let Some(&(first, _)) = parts.first() else { continue };
+         for (slot, text) in parts {
+             if (1024..=12*1024*1024).contains(&text.len()) && size + text.len() <= 16*1024*1024 {
+                 size += text.len();
+-                rows.push(CaptureRow { id: block_id(id, slot, first), text });
+-            }
+-        }
+-    }
+-    if !rows.is_empty() {
+-        let packet = Capture { kind: "capture", thread, turn: &t.sub_id, rows: &rows };
+-        if let Some(bytes) = encode(&packet, size + 512) {
+-            drop(rows);
+-            let _ = exchange(bytes).await;
+-        }
+-    }
++                let id=block_id(id,slot,first);
++                if !defer_capture(t,thread,&id,text){rows.push(CaptureRow { id, text });}
++            }
++        }
++    }
++    capture_separately(t,thread,rows).await;
+ }
+
+ #[derive(Serialize)]
+@@ -361,6 +418,8 @@
+     signature: Uuid,
+     #[serde(rename = "text", skip_serializing_if = "Option::is_none")]
+     send: Option<&'a str>,
++    #[serde(skip_serializing_if = "Option::is_none")]
++    inline: Option<bool>,
+     source: String,
+     bytes: usize,
+     #[serde(skip)]
+@@ -372,11 +431,11 @@
+ }
+
+ fn excluded(name: &str, args: &str) -> bool {
+-    matches!(name, "live_compact_context" | "apply_patch" | "write" | "edit" | "update_plan"
++    matches!(name, "studio_read" | "live_compact_context" | "apply_patch" | "write" | "edit" | "update_plan"
+         | "request_user_input" | "request_user_input_async" | "send_message_to_user_async"
+         | "spawn_agent" | "send_input" | "wait" | "close_agent" | "resume_agent" | "turn_diff"
+         | "request_permissions" | "untrusted_input" | "guardian" | "request_approval")
+-        || (name == "exec" && ["live_compact_context", "apply_patch", "request_permissions",
++        || (name == "exec" && ["studio_read", "live_compact_context", "apply_patch", "request_permissions",
+             "request_user_input", "require_escalated", "request_approval"].iter().any(|s| args.contains(s)))
+ }
+
+@@ -479,6 +538,7 @@
+ ) {
+     if !active(t) { return; }
+     book.reset_pending();
++    let pending=take_inputs(t,thread);
+     let prefix = base.len().div_ceil(4);
+     // 没有可投影的工具输出时，不再为整个历史重复估算长度。
+     if !items.iter().any(|item|result(item).is_some()) {return;}
+@@ -526,7 +586,7 @@
+                         &Uuid::NAMESPACE_OID, format!("{name}\0{arguments}\0{slot}").as_bytes(),
+                     ).simple().to_string();
+                     rows.push(Row { index: rows.len(), id, name, group, round:no, prefix:at, source,
+-                        failed:false, read, signature:sig, send:None, bytes:text.len(), item:i, slot, text });
++                        failed:false, read, signature:sig, send:None, inline:None, bytes:text.len(), item:i, slot, text });
+                 }
+             }
+         }
+@@ -543,16 +603,27 @@
+     let budget = plan.as_ref().map(|(_, anchor)| json!({"v":1,"anchor":anchor}));
+     let encode_rows = |rows: &[Row<'_>]| {
+         let payload = Project {
+-            kind: "project", wire: 2, budget: &budget, latest: Some(last_usage.as_ref().unwrap_or(&Value::Null)),
++            agent: worker(t), kind: "project", wire: 2, budget: &budget, latest: Some(last_usage.as_ref().unwrap_or(&Value::Null)),
+             host: &host, thread, turn: &t.sub_id, model, provider: &t.config.model_provider_id,
+             window, total, group, round, rows,
+         };
+         let included = rows.iter().filter(|r| r.send.is_some()).map(|r| r.bytes).sum::<usize>();
+         encode(&payload, 512 + 320 * rows.len() + included)
+     };
++    let mut separate=Vec::new();
+     for row in &mut rows {
+         if row.round == round { row.send = Some(row.text); }
+-    }
++        if let Some(original)=pending.get(&row.id) {
++            if original.as_str()==row.text && row.group==group {
++                row.send=Some(row.text);
++                row.inline=Some(true);
++            } else {
++                separate.push(CaptureRow{id:row.id.clone(),text:original.as_str()});
++            }
++        }
++    }
++    capture_separately(t,thread,separate).await;
++    drop(pending);
+     let Some(bytes) = encode_rows(&rows) else { return };
+     let Some(mut reply) = exchange(bytes).await else { return };
+     if let Some(missing) = reply.need.take() {
+diff --git a/codex-rs/core/src/tools/handlers/dynamic.rs b/codex-rs/core/src/tools/handlers/dynamic.rs
+--- a/codex-rs/core/src/tools/handlers/dynamic.rs
++++ b/codex-rs/core/src/tools/handlers/dynamic.rs
+@@ -129,6 +129,8 @@
+         let ToolInvocation {
+             session,
+             turn,
++            step_context,
++            environments,
+             call_id,
+             payload,
+             cancellation_token,
+@@ -145,6 +147,19 @@
+         };
+
+         let args: Value = parse_arguments(&arguments)?;
++        if self.tool_name.namespace.is_none() && self.tool_name.name == crate::studio_read::NAME
++            && !session.dynamic_tools().await.iter().any(|tool|matches!(tool,
++                codex_protocol::dynamic_tools::DynamicToolSpec::Function(f) if f.name == crate::studio_read::NAME))
++        {
++            if !crate::studio_compact::active(&turn) || !crate::studio_usage::feature("workspaceRead") {
++                return Err(FunctionCallError::RespondToModel("本次没有启用工作区阅读。".into()));
++            }
++            let env = crate::tools::handlers::selected_executor(&environments, &step_context.environments)?;
++            let (text, ok) = crate::studio_read::read(env, &session.thread_id().to_string(), &args)
++                .or_cancel(&cancellation_token).await
++                .map_err(|_|FunctionCallError::RespondToModel("已取消工作区阅读。".into()))?;
++            return Ok(boxed_tool_output(FunctionToolOutput::from_text(text, Some(ok))));
++        }
+         if self.tool_name.namespace.is_none()
+             && self.tool_name.name == "live_compact_context"
+         {

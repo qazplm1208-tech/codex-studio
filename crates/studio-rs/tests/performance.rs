@@ -192,7 +192,7 @@ fn plugin(root: &Path, tmp: &Path, legacy: bool) -> Value {
             .as_object()
             .unwrap()
             .len(),
-        25
+        if legacy { 25 } else { 28 }
     );
     let mut timings = vec![];
     for _ in 0..4 {
@@ -267,7 +267,7 @@ fn verify(root: &Path, gui: &Path, tmp: &Path, legacy: bool) -> Value {
 fn paired_offline() {
     let override_root = env::var_os("STUDIO_BENCH_PLUGIN").map(PathBuf::from);
     let old = base("LC_PREVIOUS_ROOT", "0.177.4-c7");
-    let new = base("LC_RUN_ROOT", "0.177.4-c8");
+    let new = base("LC_RUN_ROOT", "0.177.4-c9");
     let dir = tempfile::tempdir().unwrap();
     let time = now();
     let rounds = env::var("STUDIO_BENCH_ROUNDS")
@@ -294,7 +294,63 @@ fn paired_offline() {
             };
             println!(
                 "本机基准 {}",
-                json!({"round":n,"version":if legacy{"c7"}else if override_root.is_some(){"dev"}else{"c8"},"plugin":p,"verify":v})
+                json!({"round":n,"version":if legacy{"c7"}else if override_root.is_some(){"dev"}else{"c9"},"plugin":p,"verify":v})
+            );
+        }
+    }
+}
+
+// 对照同样的原始计量。简报只答概要问题，不能用它替代完整审计导出。
+#[test]
+#[ignore = "需要 c8 及本次安装版，只读相同的合成计数"]
+fn summary_offline() {
+    use std::io::Read;
+    let old = base("STUDIO_C8_ROOT", "0.177.4-c8");
+    let new = base("LC_RUN_ROOT", "0.177.4-c9");
+    let fixture_dir = tempfile::tempdir().unwrap();
+    let tmp = fixture_dir.path();
+    fixture(tmp, now());
+    let mut truth = None;
+    for n in 0..5 {
+        for pick in 0..3 {
+            let operation = (n + pick) % 3;
+            let version = ["c8", "c9", "c9-brief"][operation];
+            let folder = if operation == 0 { &old } else { &new };
+            let mut cmd = child(
+                &folder.join("desktop/resources/app/StudioRuntime.exe"),
+                tmp,
+                false,
+            );
+            cmd.args(["usage", "--native", "--days", "2", "--json"]);
+            if operation == 2 {
+                cmd.arg("--brief");
+            }
+            let t = Instant::now();
+            let mut task = cmd.spawn().unwrap();
+            let mut body = Vec::new();
+            task.stdout.take().unwrap().read_to_end(&mut body).unwrap();
+            assert!(task.wait().unwrap().success());
+            let elapsed = ms(t);
+            let (_, peak, cpu) = measure(&task);
+            let data: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(data["总计"]["请求"], ROWS);
+            let counts = [
+                "请求",
+                "输入",
+                "缓存读取",
+                "未命中输入",
+                "输出",
+                "其中推理",
+                "缓存命中率百分比",
+            ]
+            .map(|label| data["总计"][label].clone());
+            assert_eq!(truth.get_or_insert_with(|| counts.clone()), &counts);
+            if operation == 2 {
+                assert!(body.len() < 4096 && data["简报"] == true);
+            }
+            println!(
+                "简报对照 {}",
+                json!({"trial":n,"version":version,"bytes":body.len(),"ms":elapsed,"peakMiB":peak,"cpuMs":cpu})
             );
         }
     }

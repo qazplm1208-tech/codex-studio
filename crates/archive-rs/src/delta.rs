@@ -1,5 +1,6 @@
 //! 同源小更新只替换本次发送的副本。行差异有明确的时间和内存上限，
 //! 原始换行不同即视为不同，并在生成引用前逐字复核。
+mod inline;
 use crate::config::Settings;
 use crate::model::{Candidate, Doc};
 use crate::util::{head, tail, units, valid_sig};
@@ -9,7 +10,9 @@ use std::sync::LazyLock;
 
 const MAX_LINES: usize = 9000;
 const MAX_D: usize = 240;
-const MIN_BLOCK: usize = 8;
+mod index;
+use index::Index;
+pub(crate) use index::LineMap;
 
 static NOTE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
@@ -174,7 +177,7 @@ fn line_delta(doc: &Doc, prior: &Doc) -> Option<Candidate> {
         pinned[e.after.saturating_sub(2)..new.len().min(e.after + e.add + 2)].fill(true);
     }
     for (i, line) in new.iter().enumerate() {
-        if crate::diagnostics::diagnostic(&NOTE, line) {
+        if FORBIDDEN.is_match(line) || crate::diagnostics::diagnostic(&NOTE, line) {
             pinned[i.saturating_sub(1)..new.len().min(i + 2)].fill(true);
         }
     }
@@ -333,130 +336,6 @@ fn repeat(doc: &Doc, prior: &Doc) -> Option<Candidate> {
     (text.len() * 100 <= doc.w.bytes * 72).then(|| Candidate::new(doc, "repeat", text))
 }
 
-struct Index<'a> {
-    hits: HashMap<&'a str, Vec<(usize, usize)>>,
-    blocks: Vec<(&'a Doc, Vec<&'a str>)>,
-    bytes: usize,
-}
-
-impl<'a> Index<'a> {
-    fn new() -> Self {
-        Self {
-            hits: HashMap::new(),
-            blocks: Vec::new(),
-            bytes: 0,
-        }
-    }
-
-    fn extend(&mut self, doc: &'a Doc) {
-        let Some(items) = lines(doc.text()) else {
-            return;
-        };
-        if items.len() < MIN_BLOCK {
-            return;
-        }
-        if self.bytes + doc.w.bytes > 2_400_000 || self.hits.len() > 45_000 {
-            self.hits.clear();
-            self.blocks.clear();
-            self.bytes = 0;
-        }
-        self.bytes += doc.w.bytes;
-        let index = self.blocks.len();
-        for (i, line) in items.iter().enumerate().take(items.len() + 1 - MIN_BLOCK) {
-            if line.len() < 10 || units(line) >= 2048 || units(line) < 10 || units(line.trim()) < 8
-            {
-                continue;
-            }
-            let found = self.hits.entry(line).or_default();
-            if found.len() >= 4 {
-                found.remove(0);
-            }
-            found.push((index, i));
-        }
-        self.blocks.push((doc, items));
-    }
-
-    fn overlap(&self, doc: &Doc) -> Option<Candidate> {
-        if self.hits.is_empty() {
-            return None;
-        }
-        let items = lines(doc.text())?;
-        if items.len() < MIN_BLOCK {
-            return None;
-        }
-        let mut text = String::from("[本次已实际执行。保留不同内容，相同行按位置标注。]\n");
-        let (mut blocks, mut work, mut i) = (0, 0, 0);
-        while i < items.len() {
-            let mut best = 0;
-            let mut source = None;
-            if blocks < 5
-                && let Some(hits) = self.hits.get(items[i])
-            {
-                for &(idx, at) in hits {
-                    let (old, lines) = &self.blocks[idx];
-                    if old.w.name != doc.w.name || old.w.id == doc.w.id {
-                        continue;
-                    }
-                    let mut n = 0;
-                    while i + n < items.len()
-                        && at + n < lines.len()
-                        && work < 30_000
-                        && items[i + n] == lines[at + n]
-                    {
-                        work += 1;
-                        n += 1;
-                    }
-                    if n > best {
-                        best = n;
-                        source = Some((old, at))
-                    }
-                }
-            }
-            if best >= MIN_BLOCK
-                && let Some((old, at)) = source
-            {
-                let left = if i == 0 { 1 } else { 2 };
-                let right = if i + best == items.len() { 1 } else { 2 };
-                let omit = items[i + left..i + best - right].join("");
-                if omit.len() >= 560
-                    && units(&omit) >= 320
-                    && !FORBIDDEN.is_match(&omit)
-                    && !crate::diagnostics::diagnostic(&NOTE, &omit)
-                {
-                    for line in &items[i..i + left] {
-                        text.push_str(line)
-                    }
-                    text.push_str(&format!(
-                        "[L{}–L{} 与上次 {} 的 L{}–L{} 逐字相同，已归档]\n",
-                        i + left + 1,
-                        i + best - right,
-                        old.w.id,
-                        at + left + 1,
-                        at + best - right
-                    ));
-                    for line in &items[i + best - right..i + best] {
-                        text.push_str(line)
-                    }
-                    blocks += 1;
-                    i += best;
-                    continue;
-                }
-            }
-            text.push_str(items[i]);
-            i += 1;
-        }
-        if blocks == 0 {
-            return None;
-        }
-        text.push('\n');
-        text.push_str(&pointer(&doc.reference("overlap")));
-        if text.len() * 100 > doc.w.bytes * 80 || text.len() + 512 > doc.w.bytes {
-            return None;
-        }
-        Some(Candidate::new(doc, "overlap", text))
-    }
-}
-
 pub fn duplicates(docs: &[Doc], cfg: &Settings) -> Vec<Candidate> {
     if !cfg.deduplicate || !cfg.ingress() {
         return Vec::new();
@@ -480,11 +359,21 @@ pub fn duplicates(docs: &[Doc], cfg: &Settings) -> Vec<Candidate> {
     {
         return Vec::new();
     }
-    let mut choices: Vec<_> = docs.iter().rev().filter(eligible).take(192).collect();
+    let mut loaded = 0;
+    let mut choices: Vec<_> = docs
+        .iter()
+        .rev()
+        .filter(eligible)
+        .take(768)
+        .take_while(|d| {
+            loaded += d.w.bytes;
+            loaded <= 8 * 1024 * 1024
+        })
+        .collect();
     choices.reverse();
     let mut exact = HashMap::new();
     let mut latest = HashMap::new();
-    let mut lines = Index::new();
+    let mut lines = Index::new(&choices);
     let mut result = Vec::new();
     for doc in choices {
         let key = (doc.w.name.as_str(), doc.segment.digest.as_str());
@@ -512,7 +401,8 @@ pub fn duplicates(docs: &[Doc], cfg: &Settings) -> Vec<Candidate> {
                         None
                     }
                 })
-                .or_else(|| lines.overlap(doc));
+                .or_else(|| lines.overlap(doc))
+                .or_else(|| inline::compact(doc));
             if let Some(value) = candidate {
                 result.push(value);
                 continue;
@@ -525,7 +415,7 @@ pub fn duplicates(docs: &[Doc], cfg: &Settings) -> Vec<Candidate> {
         if valid_sig(&doc.w.source) {
             latest.insert(doc.w.source.as_str(), doc);
         }
-        if doc.old.is_none() && doc.current.is_none() {
+        if (doc.old.is_none() || doc.old_kind() == "basis") && doc.current.is_none() {
             exact.insert(key, doc);
             lines.extend(doc);
         }

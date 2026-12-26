@@ -206,7 +206,7 @@ impl Options {
     fn version(&self) -> Result<String> {
         let path = self.root.join("desktop/resources/app/package.json");
         if self.dry && !path.exists() {
-            return Ok("0.177.4-c8".into());
+            return Ok("0.177.4-c9".into());
         }
         regular(&path)?;
         let data = fs::read(path).map_err(|_| "读取 Studio 应用清单失败。")?;
@@ -284,7 +284,7 @@ mod tests {
             r"C:\测试 工作\仓库",
         ]);
         assert_eq!(c.engine_target, c.root.join(r"build\target"));
-        let cmd = compile::build_command(&c, "build/official/native-rs", true, "0.177.4-c8", None)
+        let cmd = compile::build_command(&c, "build/official/native-rs", true, "0.177.4-c9", None)
             .unwrap();
         let args = cmd
             .get_args()
@@ -333,12 +333,12 @@ mod tests {
         ]);
         let key = OsStr::new("STUDIO_PAYLOAD_SHA256");
         let first =
-            compile::build_command(&c, "crates/setup-rs", false, "0.177.4-c8", None).unwrap();
+            compile::build_command(&c, "crates/setup-rs", false, "0.177.4-c9", None).unwrap();
         let second = compile::build_command(
             &c,
             "crates/setup-rs",
             false,
-            "0.177.4-c8",
+            "0.177.4-c9",
             Some(&"9".repeat(64)),
         )
         .unwrap();

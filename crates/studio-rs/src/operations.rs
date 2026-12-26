@@ -46,6 +46,7 @@ fn report(ctx: &App, a: &V) -> Res<V> {
         "" | "overview"
             | "issues"
             | "requests"
+            | "uncached"
             | "threads"
             | "turns"
             | "tasks"

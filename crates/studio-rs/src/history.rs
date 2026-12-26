@@ -36,6 +36,9 @@ pub struct Row {
     pub template: String,
     pub input: u64,
     pub cached: u64,
+    // 旧记录没有此标记，沿用已有数值。只有原始响应明确缺字段才单列未知量。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_reported: Option<bool>,
     pub output: u64,
     pub reasoning: u64,
     pub total: u64,
@@ -50,6 +53,12 @@ pub struct Row {
     pub quota: Option<Box<RawValue>>,
 }
 impl Row {
+    pub fn missing_read(&self) -> bool {
+        self.input > 0 && self.cached == 0 && self.cache_reported == Some(false)
+    }
+    pub fn missed(&self) -> Option<u64> {
+        (!self.missing_read()).then(|| self.input.saturating_sub(self.cached))
+    }
     pub fn valid(&self) -> bool {
         self.v == 1
             && self.at > 0
@@ -1303,6 +1312,65 @@ pub fn walk(
             }
         }
     });
+}
+
+// 仅在界面明确选择“显示本机标题”后调用。先匹配匿名前缀，再按 ID 查询至多五个短标题。
+// 不读取聊天正文，不写入计量、历史加速缓存或导出报表。重名或旧索引缺列时显示编号。
+pub(crate) fn display_titles(ctx: &App, prefixes: &[&str]) -> Option<HashMap<String, String>> {
+    if prefixes.is_empty() || prefixes.len() > 5 || !prefixes.iter().all(|s| hex_id(s, 12, 12)) {
+        return None;
+    }
+    let db = open_ro(&ctx.sqlite.join("state_5.sqlite")).ok()?;
+    let cols: HashSet<String> = db
+        .prepare("PRAGMA table_info(threads)")
+        .ok()?
+        .query_map([], |r| r.get(1))
+        .ok()?
+        .flatten()
+        .collect();
+    let title = match (cols.contains("name"), cols.contains("title")) {
+        (true, true) => "COALESCE(NULLIF(name,''),title)",
+        (true, false) => "name",
+        (false, true) => "title",
+        _ => return None,
+    };
+    let mut found = HashMap::<String, Option<String>>::new();
+    let mut ids = db
+        .prepare("SELECT id FROM threads WHERE length(id) BETWEEN 1 AND 128")
+        .ok()?;
+    for value in ids.query_map([], |r| r.get::<_, String>(0)).ok()? {
+        let id = value.ok()?;
+        let id_hash = key("thread", &id);
+        let prefix = &id_hash[..12];
+        if prefixes.contains(&prefix) {
+            found
+                .entry(prefix.to_owned())
+                .and_modify(|k| *k = None)
+                .or_insert(Some(id));
+        }
+    }
+    let mut query = db
+        .prepare(&format!(
+            "SELECT substr({title},1,60) FROM threads WHERE id=?"
+        ))
+        .ok()?;
+    let mut result = HashMap::new();
+    for (p, id) in found {
+        let Some(id) = id else { continue };
+        let Ok(value) = query.query_row([id], |r| r.get::<_, String>(0)) else {
+            continue;
+        };
+        let visible: String = value
+            .chars()
+            .filter(|c| {
+                !c.is_control() && !matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}')
+            })
+            .collect();
+        if !visible.trim().is_empty() {
+            result.insert(p, visible.trim().to_owned());
+        }
+    }
+    Some(result)
 }
 
 #[cfg(test)]

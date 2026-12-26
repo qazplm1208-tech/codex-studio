@@ -1,6 +1,6 @@
 {
   "name": "codex-studio",
-  "version": "0.177.4-c8",
+  "version": "0.177.4-c9",
   "description": "在原版窗口中查看用量、检测路由和响应时间、排查缓存、续接任务、管理更新与备份。",
   "mcpServers": "./.mcp.json",
   "interface": {

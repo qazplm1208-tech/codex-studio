@@ -110,7 +110,7 @@ async function run(){
  assert.ok(!js.includes('require(')&&!js.includes('fetch(')&&!js.includes('WebSocket('))
  const native=await call(spec.readTool)
  assert.equal(native.layout.length,5)
- assert.equal(Object.keys(native.values).length,25)
+ assert.equal(Object.keys(native.values).length,28)
  assert.equal(native.values.dynamicBudget,true);assert.equal(native.values.idleTrim,false)
  assert.equal(native.values.quotaFloor,10);assert.equal(native.values.reduceIdleMemory,true)
  for(const group of native.layout){
@@ -159,7 +159,7 @@ async function run(){
  assert.equal(filtered.report.recent[0].thread,usageThread)
  await assert.rejects(call('studio_route_read',{thread:'编号无效'}))
  assert.equal(fs.readFileSync(path.join(home,'config.toml'),'utf8'),config)
- console.log('原版入口协议通过：真实双目录、5 组 25 项原生设置和被动路由观测、应用资源和内置查询；界面调用模型 0 次，另一次本地回环中未暴露应用工具。')
+ console.log('原版入口协议通过：真实双目录、5 组 28 项原生设置和被动路由观测、应用资源和内置查询；界面调用模型 0 次，另一次本地回环中未暴露应用工具。')
 }
 run().catch(e=>{console.error('应用集成验收失败：',e.message.slice(0,210),e.stack.split('\n').find(l=>l.includes('menu-test.cjs'))?.slice(-85));process.exitCode=1})
  .finally(()=>{bridge?.stop();host.closeAllConnections();host.close()})

@@ -184,7 +184,7 @@ impl Reading {
        "reused":s.reused,"attempts":s.attempts,
        "transport":s.transport,
        "at":x.at,"thread":x.thread[..12],"response":x.response[..12],"role":x.role,"kind":x.kind,
-       "input":x.input,"cached":x.cached,"tokens":x.output,"effort":x.effort,"incomplete":x.incomplete,"finish":self.finish})
+       "input":x.input,"cached":x.missed().map(|_|x.cached),"tokens":x.output,"effort":x.effort,"incomplete":x.incomplete,"finish":self.finish})
     }
 }
 pub fn changed(row: &V, p: &V) -> Option<&'static str> {
@@ -301,6 +301,7 @@ impl Point {
             effort: x.effort.into(),
             input: x.input,
             cached: x.cached,
+            cache_reported: x.cache_reported,
             output: x.output,
             incomplete: x.incomplete,
             ..Default::default()

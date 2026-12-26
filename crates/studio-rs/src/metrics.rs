@@ -43,7 +43,7 @@ pub fn finish(incomplete: bool, state: &str, completed: Option<bool>) -> &'stati
         _ => "untracked",
     }
 }
-fn comparable(c: &V) -> bool {
+pub(crate) fn comparable(c: &V) -> bool {
     matches!(string(&c["change"]), "same" | "append")
         && ![
             "modelChanged",
@@ -68,7 +68,7 @@ struct Difference {
     lost: u64,
 }
 fn split(x: &Row, c: &V) -> Option<Difference> {
-    if c["schema"] != 1 || x.incomplete || !comparable(c) {
+    if c["schema"] != 1 || x.incomplete || x.missing_read() || !comparable(c) {
         return None;
     }
     let previous = c["previousInput"]
@@ -145,6 +145,7 @@ pub struct Health {
     restart: [Bin; 7],
     full: u64,
     missing: u64,
+    context: std::collections::BTreeMap<&'static str, [u64; 2]>,
     growth: u64,
     lost: u64,
     fresh: u64,
@@ -173,7 +174,47 @@ impl Health {
             self.lost += d.lost;
             self.fresh += d.inside
         } else {
-            self.missing += x.input - x.cached
+            let miss = x.missed().unwrap_or_default();
+            self.missing += miss;
+            if miss > 0 {
+                // 每条未能拆分的记录只归入一个观察场景。这些是同时出现的信号，不是服务端归因。
+                let label = if x.incomplete || matches!(status, "interrupted" | "failed") {
+                    "响应未完成"
+                } else if x.kind != "sample" {
+                    "压缩请求"
+                } else if after(c, prev) {
+                    "压缩后首条"
+                } else if c["schema"] != 1 {
+                    "仅有用量记录"
+                } else if flag(&c["first"]) {
+                    "本进程首次观测"
+                } else if string(&c["change"]) == "tool_output" {
+                    "工具结果变化"
+                } else if flag(&c["toolsChanged"]) || string(&c["change"]) == "tools" {
+                    "工具定义变化"
+                } else if flag(&c["windowChanged"]) {
+                    "上下文窗口变化"
+                } else if [
+                    "modelChanged",
+                    "baseChanged",
+                    "tierChanged",
+                    "effortChanged",
+                    "routeChanged",
+                ]
+                .iter()
+                .any(|k| flag(&c[*k]))
+                    || string(&c["change"]) == "format"
+                {
+                    "模型、指令或请求参数变化"
+                } else if c["firstDiff"].is_number() {
+                    "其他历史内容变化"
+                } else {
+                    "缺少可比基线"
+                };
+                let entry = self.context.entry(label).or_default();
+                entry[0] += 1;
+                entry[1] += miss;
+            }
         }
         if let Some((raw, est, on, _, idle)) = budget(c) {
             self.idle += idle;
@@ -185,6 +226,7 @@ impl Health {
             }
         }
         if c["schema"] != 1
+            || x.missing_read()
             || x.role != "main"
             || x.kind != "sample"
             || x.input == 0
@@ -212,7 +254,13 @@ impl Health {
         }
     }
     pub fn result(&self) -> V {
-        json!({"完整前缀":self.full,"原前缀差额":self.lost,"净增长":self.growth,"增长内未命中":self.fresh,"无法拆分":self.missing,
+        let mut parts = self.context.iter().collect::<Vec<_>>();
+        parts.sort_by_key(|(_, v)| std::cmp::Reverse(v[1]));
+        let parts = parts
+            .into_iter()
+            .map(|(label, v)| json!({"场景":label,"响应":v[0],"未命中输入":v[1]}))
+            .collect::<Vec<_>>();
+        json!({"无法拆分明细":parts,"完整前缀":self.full,"原前缀差额":self.lost,"净增长":self.growth,"增长内未命中":self.fresh,"无法拆分":self.missing,
     "新基线":self.unpaired,"切换":self.changed,"已结束":self.statuses[0],"未完成":self.statuses[1],"中断":self.statuses[2],"未确认":self.statuses[3],"未观测":self.statuses[4],
     "稳定样本":self.stable.iter().map(|b|b.n).sum::<u64>(),"沿用":bin_list(&self.stable),"重开":bin_list(&self.restart),"已校准":self.calibrated,
     "原加权误差":percent(self.original_error,self.measured,3),"校准加权误差":percent(self.new_error,self.measured,3),"长间隔整理":self.idle})
@@ -221,6 +269,7 @@ impl Health {
 pub fn issue(x: &Row, c: &V) -> bool {
     let expected = c["expectedRead"].as_u64().unwrap_or(0);
     x.input > 0
+        && !x.missing_read()
         && (x.cached == 0
             || x.kind != "sample" && x.cached * 5 < x.input * 4
             || expected > 4096 && x.cached * 2 < expected)
@@ -321,6 +370,12 @@ pub fn describe(x: &Row, c: &V, prev: Option<&Row>, status: &str) -> V {
         None if actual => "本进程尚无基线".into(),
         None => "只有用量记录".into(),
     };
+    if x.missing_read() {
+        reason = "响应未提供缓存读取明细，不能判定是否命中".into();
+        signs.push("缓存读数缺失");
+    } else if x.input > 0 && x.cached == 0 && x.cache_reported.is_none() {
+        signs.push("旧记录未区分零读取与缺失");
+    }
     if equal && issue(x, c) {
         reason += "；仅凭客户端不能确定未命中的原因"
     }
@@ -328,6 +383,7 @@ pub fn describe(x: &Row, c: &V, prev: Option<&Row>, status: &str) -> V {
     let cal = budget(c).map(
         |(r, e, a, n, i)| json!({"原估算":r,"当前估算":e,"校准":a,"新增估计":n,"长间隔整理":i}),
     );
+    let added = crate::usage::added_detail(x, c, status);
     let sig = |s: &str| c[s].as_str().filter(|v| hex_id(v, 16, 16));
     let source = if c["gapMs"].is_number() {
         "上次响应至请求"
@@ -337,8 +393,8 @@ pub fn describe(x: &Row, c: &V, prev: Option<&Row>, status: &str) -> V {
         "未知"
     };
     json!({"时间":local_time(x.at),"会话":x.thread[..12],"轮次":x.turn[..12],"响应":x.response[..12],"版本":version(x),"类型":kind(x),"模型":x.model,
- "强度":x.effort,"档位":x.tier,"输入":x.input,"缓存读取":x.cached,"未命中输入":x.input-x.cached,"输出":x.output,"合计":x.total,
- "命中率百分比":percent(x.cached,x.input,2),"未命中拆分":delta,"上下文校准":cal,"流状态":status,"已实测前缀":actual,"请求间隔毫秒":gap,"间隔来源":source,
+ "强度":x.effort,"档位":x.tier,"输入":x.input,"缓存读取":x.missed().map(|_|x.cached),"未命中输入":x.missed(),"输出":x.output,"合计":x.total,
+ "命中率百分比":x.missed().map(|_|percent(x.cached,x.input,2)),"未命中拆分":delta,"本次新增":added,"上下文校准":cal,"流状态":status,"已实测前缀":actual,"请求间隔毫秒":gap,"间隔来源":source,
  "基础段指纹":sig("baseSig"),"工具指纹":sig("toolsSig"),"之前项数":c["previousItems"].as_u64(),"连续一致项数":c["matchedItems"].as_u64(),
  "首差项":c["firstDiff"].as_u64(),"首差类别":category,"压缩后首条":first,"预估复用":c["expectedRead"].as_u64(),"判断":reason,"迹象":signs,"异常":issue(x,c)})
 }

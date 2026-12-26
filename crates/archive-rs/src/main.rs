@@ -81,7 +81,7 @@ impl Service {
                 if q.options.get("mode").is_some() {
                     util::sync_disabled(&self.home, next.mode != Mode::Off)?;
                 }
-                if !next.lazyInputs || next.mode == Mode::Off {
+                if !next.lazyInputs || next.mode == Mode::Off || !next.subagentTools {
                     self.projector = Projector::default()
                 }
                 return self.db.status(thread, &next);
@@ -121,7 +121,7 @@ impl Service {
         }
         match q.kind.as_str() {
             "capture" => {
-                if !self.db.paused(thread)? {
+                if (!q.agent || settings.subagentTools) && !self.db.paused(thread)? {
                     self.projector
                         .bank
                         .capture(thread, std::mem::take(&mut q.rows))

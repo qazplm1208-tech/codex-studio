@@ -154,3 +154,7 @@ pub(crate) fn main(){
     let output=result.unwrap_or_else(|code|json!({"ok":false,"reason":code}));
     println!("{output}");
 }
+
+#[cfg(test)]
+#[path = "cache_sample.rs"]
+mod cache_sample;

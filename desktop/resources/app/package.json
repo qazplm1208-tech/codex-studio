@@ -2,6 +2,6 @@
   "name": "codex-studio-local",
   "productName": "Codex Studio",
   "description": "使用固定本地引擎的 Rust 桌面运行时",
-  "version": "0.177.4-c8",
+  "version": "0.177.4-c9",
   "private": true
 }

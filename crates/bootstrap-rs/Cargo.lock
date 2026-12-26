@@ -454,7 +454,7 @@ checksum = "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5"
 
 [[package]]
 name = "studio-installer"
-version = "0.177.4-c8"
+version = "0.177.4-c9"
 dependencies = [
  "serde_json",
  "sha2",

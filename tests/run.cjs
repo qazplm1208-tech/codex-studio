@@ -22,13 +22,16 @@ function main(){
  for(const name of Object.keys(env))if(/^(CODEX_|OPENAI_|CHATGPT_|GH_TOKEN|GITHUB_TOKEN|ELECTRON_|NODE_OPTIONS)/i.test(name))delete env[name]
  Object.assign(env,{LC_RUN_ROOT:config,LC_RUNTIME_EXE:runtime})
  const test=(name,...flags)=>check(process.execPath,['--no-warnings','tests/'+name+'.cjs',...flags],env)
- for(const name of ['studio-test','usage-test','usage-coverage','history-index-test','cache-health','route-state','route-problems','quota-guard','memory-governor'])test(name)
+ for(const name of ['studio-test','usage-test','usage-coverage','history-index-test','cache-health','economy-usage','route-state','route-problems','quota-guard','memory-governor'])test(name)
  if(!full){console.log('独立运行时全部通过。');return}
  if(!fs.existsSync(path.join(config,'engine/bin/codex-studio-native.exe')))throw Error('请先装配完整的隔离样本。')
  for(const [name,...flags] of [
    ['menu-test'],['access-test'],['route-signal'],['route-signal','--ws'],['rust-archive'],['rust-archive-recovery',...(args.includes('--stress')?['--stress']:[])],
-   ['preview-integrity'],['tool-compact'],['budget-test'],['edges'],['verify-context'],['delta-test'],
-   ['wire'],['wire','--stock'],['foldwire'],['foldwire','--custom'],['demand'],['demand','--custom'],
+   ['preview-integrity'],['tool-compact'],['economy'],['budget-test'],['edges'],['verify-context'],['delta-test'],
+   ['workspace-read'],['workspace-read','--custom'],['workspace-read','--code'],['workspace-read','--custom','--code'],
+ ['worker-tools'],['worker-tools','--custom'],['cache-evidence'],['cache-evidence','--custom'],
+ ['transport-join'],['transport-join','--custom'],
+ ['wire'],['wire','--stock'],['foldwire'],['foldwire','--custom'],['demand'],['demand','--custom'],
    ['flow'],['flow','--custom'],['flow','--code'],['flow','--delta'],['flow','--custom','--delta'],
    ['flow','--single-line'],['flow','--custom','--single-line'],['flow','--background'],
    ['flow','--no-budget','--delta'],['flow','--no-stats'],['flow','--no-route'],['flow','--no-diagnostics'],

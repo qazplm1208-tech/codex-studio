@@ -1,0 +1,114 @@
+diff --git a/codex-rs/codex-api/src/studio_signals.rs b/codex-rs/codex-api/src/studio_signals.rs
+--- a/codex-rs/codex-api/src/studio_signals.rs
++++ b/codex-rs/codex-api/src/studio_signals.rs
+@@ -1,4 +1,4 @@
+-//! Studio 本机路由观测。按请求绑定流，只收集模型名、档位和单调时钟。
++//! Studio 本机路由观测。按请求绑定流，只收集模型名、档位、单调时钟及缓存计数字段是否存在。
+ //! 不改请求、重试、协议事件、服务端提示或模型选择；不保存头集合、文本和标识符。
+ use serde_json::{Value, json};
+ use std::future::Future;
+@@ -7,6 +7,8 @@
+
+ #[derive(Default)]
+ struct Signal {
++    usage_only: bool,
++    cache_reported: Option<bool>,
+     epoch: u32,
+     streams: u32,
+     opened: Option<Instant>,
+@@ -79,15 +81,22 @@
+ }
+
+ impl Tracker {
++    // 关闭路由检测后仅区分“未报告缓存计数”和“服务端报告为零”。
++    pub fn usage_only() -> Self {
++        Self(Arc::new(Mutex::new(Signal{usage_only:true,..Default::default()})))
++    }
++
+     pub fn begin(&self, requested: &str, requested_tier: Option<&str>) {
+         if let Ok(mut s) = self.0.lock() {
+             let at = Instant::now();
++            let usage_only=s.usage_only;
+             *s = Signal {
++                usage_only,
+                 epoch: s.epoch.saturating_add(1),
+                 opened: s.opened.or(Some(at)),
+                 sent: Some(at),
+-                model: label(requested),
+-                requested_tier: requested_tier.and_then(tier),
++                model: if usage_only {None}else{label(requested)},
++                requested_tier: if usage_only{None}else{requested_tier.and_then(tier)},
+                 ..Default::default()
+             };
+         }
+@@ -97,7 +106,9 @@
+         let s = self.0.lock().ok()?;
+         let end = s.end.or_else(|| Some(Instant::now()));
+         s.sent?;
++        if s.usage_only {return Some(json!({"cacheReported":s.cache_reported}));}
+         Some(json!({
++            "cacheReported":s.cache_reported,
+             "v": 1,
+             "requested": s.model, "requestedTier": s.requested_tier,
+             "header": s.header, "body": s.body, "reportedTier": s.tier,
+@@ -126,6 +137,7 @@
+         s.visible = None;
+         s.end = None;
+         s.finish = None;
++        s.cache_reported = None;
+         s.header = None;
+         s.connection = None;
+         s.body = None;
+@@ -136,7 +148,9 @@
+     s.reused = reused;
+     s.streams = s.streams.saturating_add(1);
+     // WebSocket 握手可能早于最近一次换模。单独列出，不能当成本条响应的模型证据。
+-    if channel == "ws" {
++    if s.usage_only {
++        s.transport=None;
++    } else if channel == "ws" {
+         s.connection = advertised.and_then(label);
+     } else {
+         s.header = advertised.and_then(label);
+@@ -159,6 +173,13 @@
+         let Some(binding) = entry.as_ref() else { return; };
+         let Ok(mut s) = binding.tracker.0.lock() else { return; };
+         if binding.epoch != s.epoch || binding.stream != s.streams { return; }
++        if matches!(kind,"response.completed"|"response.incomplete") {
++            // 上游 TokenUsage 在 input_tokens_details 为 null 时会用默认值 0。
++            // 在解码之前只看是否有数字，不复制服务端原始响应，也不改变原有 TokenUsage。
++            s.cache_reported=response.and_then(|v|v.get("usage")).filter(|u|u.is_object())
++                .map(|u|u.pointer("/input_tokens_details/cached_tokens").and_then(Value::as_u64).is_some());
++        }
++        if s.usage_only {return;}
+         if !metadata && s.output.is_some() && (!text || s.visible.is_some()) { return; }
+         let now = Instant::now();
+         s.first.get_or_insert(now);
+@@ -196,6 +217,27 @@
+     use super::*;
+
+     #[tokio::test]
++    async fn cache_read_absence_is_not_zero() {
++        let tracker=Tracker::usage_only();
++        tracker.begin("gpt-6.3-astra",None);
++        measure(Some(tracker.clone()), async {
++            let a=attach("http",Some("gpt-6.3-astra"),false);
++            stream(a, async{
++                let data=json!({"usage":{"input_tokens_details":null}});
++                observe("response.completed",false,Some(&data),||panic!("不应采集头部"));
++            }).await;
++            assert_eq!(tracker.snapshot(),Some(json!({"cacheReported":false})));
++            let b=attach("ws",None,true);
++            assert_eq!(tracker.snapshot(),Some(json!({"cacheReported":null})));
++            stream(b, async{
++                let data=json!({"usage":{"input_tokens_details":{"cached_tokens":0}}});
++                observe("response.completed",false,Some(&data),||None);
++            }).await;
++            assert_eq!(tracker.snapshot(),Some(json!({"cacheReported":true})));
++        }).await;
++    }
++
++    #[tokio::test]
+     async fn retry_uses_only_current_stream() {
+         let tracker = Tracker::default();
+         tracker.begin("gpt-6.3-astra", Some("priority"));

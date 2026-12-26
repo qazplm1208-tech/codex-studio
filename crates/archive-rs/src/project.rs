@@ -15,6 +15,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 #[derive(Default)]
 struct Session {
     seen: HashSet<String>,
+    agent_ids: HashSet<String>,
     budget: TurnBudget,
     policy: Policy,
 }
@@ -44,11 +45,16 @@ fn documents(
         if !ids.insert(w.id.clone()) {
             return Err(Error("重复的工具调用编号"));
         }
-        let capture = bank.take(thread, &w.id, &segment.text);
-        let captured = capture.is_some();
+        let capture = bank
+            .take(thread, &w.id, &segment.text)
+            .filter(|_| !w.inline);
+        let captured = (w.inline || capture.is_some()) && (!q.agent || w.group == q.group);
         let key = Doc::new_key(thread, &w.id, &segment.digest);
         let old = segment.previous(db, thread, &w.id)?;
-        let captured_hidden = capture.filter(|s| s.as_str() != segment.text);
+        if q.agent && !captured && old.is_none() && !session.seen.contains(&key) {
+            continue;
+        }
+        let captured_hidden = capture.filter(|s| captured && s.as_str() != segment.text);
         let mismatch = old
             .as_ref()
             .is_some_and(|x| captured && x.raw.as_deref() != captured_hidden.as_deref());
@@ -218,20 +224,37 @@ impl Projector {
         q: &mut Request,
         cfg: &Settings,
     ) -> Result<Value> {
-        if cfg.mode == Mode::Off || db.paused(thread)? {
+        if cfg.mode == Mode::Off
+            || db.paused(thread)?
+            || (q.agent && (!cfg.subagentTools || q.wire != 2))
+        {
             self.discard(thread);
             return Ok(json!({}));
         }
         let count = q.rows.len();
         let rows = std::mem::take(&mut q.rows);
-        let (input, wire, refilled) =
-            match self
-                .bank
+        let packet = if q.agent {
+            let mut owned = self
+                .sessions
+                .iter()
+                .find(|(name, _)| name == thread)
+                .map(|(_, s)| s.agent_ids.clone())
+                .unwrap_or_default();
+            // 子代理重开后，仅补回本线程已入库的调用。数据库查询不读工具正文。
+            let mut stmt=db.db.prepare_cached("SELECT callId FROM archive WHERE thread=? AND length(callId)<=240 ORDER BY ts DESC LIMIT 6000")?;
+            for id in stmt.query_map([thread], |r| r.get::<_, String>(0))? {
+                owned.insert(id?);
+            }
+            self.bank
+                .scoped(thread, q.wire, q.round, rows, cfg.lazyInputs, Some(&owned))?
+        } else {
+            self.bank
                 .hydrate(thread, q.wire, q.round, rows, cfg.lazyInputs)?
-            {
-                Packet::Missing(need) => return Ok(json!({"need":need})),
-                Packet::Ready(input, wire, refilled) => (input, wire, refilled),
-            };
+        };
+        let (input, wire, refilled) = match packet {
+            Packet::Missing(need) => return Ok(json!({"need":need})),
+            Packet::Ready(input, wire, refilled) => (input, wire, refilled),
+        };
         let mut session = self
             .sessions
             .iter()
@@ -298,9 +321,29 @@ impl Projector {
         let plan = Plan::make(q, count, &mut docs, &state, cfg)?;
         let total = plan.estimate;
         let mid = docs.iter().any(|d| d.w.group == q.group);
-        let (idle, resume) = plan.idle(q, &docs, cfg, &state, mid)?;
-        let cut = session.budget.allow(q, cfg, total, mid, state.force);
-        let notify = session.policy.assess(q, &docs, total, window, state.reads);
+        let (idle, resume) = if q.agent {
+            (false, None)
+        } else {
+            plan.idle(q, &docs, cfg, &state, mid)?
+        };
+        let cut = !q.agent && session.budget.allow(q, cfg, total, mid, state.force);
+        // 有可验证的热前缀而空间仍充裕时，只对新结果出手。高压力、手动整理和
+        // 显式启用的长间隔整理仍走各自的收益门槛，不假定服务端缓存永不过期。
+        let warm = cfg.cacheFirst
+            && cfg.protectPrefix
+            && plan.boundary > 0
+            && !state.force
+            && total.saturating_mul(4) < window.saturating_mul(3);
+        let mut protected = 0usize;
+        if plan.boundary > 0 {
+            for d in &mut docs {
+                if d.w.index < plan.boundary {
+                    d.captured = false;
+                    d.fresh = false;
+                }
+            }
+        }
+        let notify = !q.agent && session.policy.assess(q, &docs, total, window, state.reads);
         let mut planned = HashSet::new();
         let mut changes = repeats(&docs, cfg, floor, &mut planned);
         let local = local(q);
@@ -313,6 +356,7 @@ impl Projector {
             if d.fresh
                 && cfg.ingress()
                 && tokens(d.raw()) > 1300
+                && (!d.w.read || tokens(d.raw()) > 12000)
                 && decision_count < 48
                 && let Some(value) = render(d, "ingress", cfg.diagnosticPreview)
                 && session.policy.accepts(d, cfg, total, &value.text)
@@ -326,7 +370,11 @@ impl Projector {
                 && (!local || d.w.group == q.group)
                 && d.w.round as usize + cfg.keepRounds <= q.round as usize
             {
-                eligible.push(d);
+                if warm && d.w.index < plan.boundary {
+                    protected += 1;
+                } else {
+                    eligible.push(d);
+                }
             }
         }
         for d in crate::policy::cut_span(&eligible, cfg) {
@@ -355,14 +403,14 @@ impl Projector {
         if idle && total <= window {
             blocked |= trim_idle(&docs, cfg, q, floor, &planned, &mut changes, total);
         }
-        let mut notice = if cfg.ingress() && notify {
+        let mut notice = if cfg.ingress() && notify && !warm {
             stage(&docs, cfg, q, &mut changes)
         } else {
             None
         };
         let mut stats = json!({
-            "repeat":0,"overlap":0,"delta":0,"span":0,"bodyRepeat":0,"idle":0,"diagnostics":0,
-            "wire":wire,"refill":refilled,"protectedPrefix":blocked,"version":"1.2.1-rust","at":now(),
+            "repeat":0,"overlap":0,"runs":0,"paths":0,"delta":0,"span":0,"bodyRepeat":0,"idle":0,"diagnostics":0,
+            "wire":wire,"refill":refilled,"protectedPrefix":blocked||protected>0,"protected":protected,"version":"1.2.1-rust","at":now(),
             "model":q.model,"route":if local{"local"}else{"cloud"},"window":window,"total":total,
             "projection":plan.local,"round":q.round,"ingress":0,"cut":0,"fold":0,"reused":0,"saved":0,
             "stage":notice.is_some(),"earliest":null,"reason":"本轮没有可缩短的输出"
@@ -416,6 +464,7 @@ impl Projector {
                 }
                 increment(&mut stats, item.kind);
                 match item.variant {
+                    "runs" | "paths" => increment(&mut stats, item.variant),
                     "span" => increment(&mut stats, "span"),
                     "body" => increment(&mut stats, "bodyRepeat"),
                     "idle" => increment(&mut stats, "idle"),
@@ -433,6 +482,10 @@ impl Projector {
         stats["used"] = json!(edits.len());
         stats["earliest"] = json!(edits.keys().min());
         let mut saved = 0;
+        if q.agent {
+            session.agent_ids = docs.iter().map(|d| d.w.id.clone()).collect();
+            session.seen = docs.iter().map(|d| d.key.clone()).collect();
+        }
         for d in &docs {
             if q.wire != 2 {
                 session.seen.insert(d.key.clone());
@@ -455,10 +508,14 @@ impl Projector {
                 "已保留同源长文本的全部变更与原文引用"
             } else if used("delta") {
                 "已发送新增、删除和替换行的差异"
+            } else if used("paths") || used("runs") {
+                "已缩写重复路径或连续相同的行，原文可回读"
             } else if used("repeat") || used("overlap") {
                 "已缩短本次读取中的重复文本"
             } else if used("ingress") || used("cut") {
                 "已完成本地压缩"
+            } else if protected > 0 {
+                "已保护连续请求的相同工具前缀"
             } else if used("reused") {
                 "沿用已验证的归档预览"
             } else if notice.is_some() {

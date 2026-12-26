@@ -1,6 +1,6 @@
 //! 合并口径沿用旧报告；不把预估节省计作账单抵扣。
 use super::*;
-const MODES: [(&str, &str); 14] = [
+const MODES: [(&str, &str); 15] = [
     ("models", "模型与推理强度"),
     ("model", "模型总量"),
     ("speed", "加速与普通"),
@@ -8,6 +8,7 @@ const MODES: [(&str, &str); 14] = [
     ("tool", "工具结果"),
     ("threads", "按会话"),
     ("requests", "逐响应"),
+    ("uncached", "未命中从高到低"),
     ("tasks", "按任务"),
     ("turns", "按轮次"),
     ("agents", "按子代理"),
@@ -79,10 +80,19 @@ fn filters(s: &V, r: &V) -> String {
 }
 fn headline(r: &V) -> String {
     let totals = &r["总计"];
+    let unknown = millis(&totals["缺少缓存读数"]) > 0;
     let rate = &totals["缓存命中率百分比"];
     let filled = rate.as_f64().unwrap_or_default().clamp(0., 100.);
+    let opacity = if filled > 0. { 1 } else { 0 };
+    let caption = if unknown {
+        "读数不全"
+    } else if rate.is_null() {
+        "暂无输入"
+    } else {
+        "按输入加权"
+    };
     let mut out = format!(
-        "<div class=\"card headline\"><div class=\"metric\"><div class=\"ring\"><svg viewBox=\"0 0 88 88\" aria-hidden=\"true\"><g fill=\"none\" stroke-width=\"7\"><circle cx=\"44\" cy=\"44\" r=\"39\" stroke=\"var(--track)\"/><circle cx=\"44\" cy=\"44\" r=\"39\" stroke=\"var(--ring)\" pathLength=\"100\" stroke-dasharray=\"{filled} 100\" stroke-linecap=\"round\"/></g></svg><strong>{}</strong></div><div><b>缓存命中</b><p class=\"caption\">按输入加权</p></div></div>",
+        "<div class=\"card headline\"><div class=\"metric\"><div class=\"ring\"><svg viewBox=\"0 0 88 88\" aria-hidden=\"true\"><g fill=\"none\" stroke-width=\"7\"><circle cx=\"44\" cy=\"44\" r=\"39\" stroke=\"var(--track)\"/><circle cx=\"44\" cy=\"44\" r=\"39\" stroke=\"var(--ring)\" pathLength=\"100\" stroke-opacity=\"{opacity}\" stroke-dasharray=\"{filled} 100\" stroke-linecap=\"round\"/></g></svg><strong>{}</strong></div><div><b>缓存命中</b><p class=\"caption\">{caption}</p></div></div>",
         pct(rate)
     );
     for (k, c) in [
@@ -91,7 +101,11 @@ fn headline(r: &V) -> String {
         ("输出", "请求"),
     ] {
         let detail = if k == "未命中输入" {
-            format!("每次平均 {}", amount(&totals["平均每次未命中输入"]))
+            if unknown {
+                format!("未知 {}", amount(&totals["未知缓存输入"]))
+            } else {
+                format!("每次平均 {}", amount(&totals["平均每次未命中输入"]))
+            }
         } else if k == "输出" {
             format!("含推理 {}", amount(&totals["其中推理"]))
         } else {
@@ -116,6 +130,16 @@ fn headline(r: &V) -> String {
         num(&r["任务轮数"]),
         num(&totals["合计"])
     );
+    if unknown {
+        out += &note(
+            &format!(
+                "{} 条响应没有缓存明细，共 {} 个输入 Token。总输入仍包含这些请求，命中率留空，未命中量和零命中次数不含未知项。",
+                num(&totals["缺少缓存读数"]),
+                num(&totals["未知缓存输入"])
+            ),
+            false,
+        );
+    }
     out
 }
 fn timeline(rows: &[V]) -> String {
@@ -140,30 +164,43 @@ fn timeline(rows: &[V]) -> String {
                     text(&group[group.len() - 1]["日期"])
                 )
             };
-            (date, sum("缓存读取"), sum("未命中输入"), sum("输出"))
+            (
+                date,
+                sum("缓存读取"),
+                sum("未命中输入"),
+                sum("输出"),
+                sum("未知缓存输入"),
+            )
         })
         .collect();
     let peak = points
         .iter()
-        .map(|(_, a, b, _)| a + b)
+        .map(|(_, a, b, _, u)| a + b + u)
         .max()
         .unwrap_or(1)
         .max(1) as f64;
     let mut bars = String::from(
         "<div class=\"card trend\"><div class=\"between\"><b>输入趋势</b><div class=\"line legend\"><span><i class=\"dot\"></i>缓存读取</span><span><i class=\"dot light\"></i>未命中</span></div></div><div class=\"chart\">",
     );
-    for (day, a, b, c) in points {
-        let info = format!(
+    if points.iter().any(|v| v.4 > 0) {
+        bars=bars.replace("</span></div></div>",r#"</span><span><i class="dot" style="background:var(--sub)"></i>未知</span></div></div>"#);
+    }
+    for (day, a, b, c, u) in points {
+        let mut info = format!(
             "{day} · 缓存读取 {} · 未命中 {} · 输出 {}",
             num(&json!(a)),
             num(&json!(b)),
             num(&json!(c))
         );
+        if u > 0 {
+            let _ = write!(info, " · 未知缓存输入 {}", num(&json!(u)));
+        }
         let _ = write!(
             bars,
-            "<span tabindex=\"0\" class=\"bar\" title=\"{info}\" aria-label=\"{info}\"><i><b style=\"height:{:.3}%\"></b><em style=\"height:{:.3}%\"></em></i></span>",
+            "<span tabindex=\"0\" class=\"bar\" title=\"{info}\" aria-label=\"{info}\"><i><b style=\"height:{:.3}%\"></b><em style=\"height:{:.3}%\"></em><span style=\"background:var(--sub);height:{:.3}%\"></span></i></span>",
             a as f64 * 100. / peak,
-            b as f64 * 100. / peak
+            b as f64 * 100. / peak,
+            u as f64 * 100. / peak
         );
     }
     let _ = write!(
@@ -290,7 +327,7 @@ fn details(v: &V) -> String {
         }
     }
     let mut out = pairs(&list);
-    for key in ["未命中拆分", "上下文校准"] {
+    for key in ["未命中拆分", "上下文校准", "本次新增"] {
         if v[key].is_object() {
             out += &format!("<h4>{key}</h4>");
             out += &details(&v[key])
@@ -302,17 +339,7 @@ fn entries(data: &V, detail: &str) -> String {
     let list = &data["records"];
     let rows = array(&list["items"]);
     if detail == "tool" {
-        return table(
-            array(&data["工具输入估算"]),
-            &[
-                ("工具", "工具"),
-                ("请求数", "请求"),
-                ("调用出现次数", "调用"),
-                ("结果出现次数", "结果"),
-                ("输入结果字节", "输入字节"),
-                ("估算Token", "估算 Token"),
-            ],
-        );
+        return savings::tools(data);
     }
     if let Some((key, label)) = match detail {
         "speed" => Some(("按服务档位", "档位")),
@@ -412,13 +439,13 @@ fn entries(data: &V, detail: &str) -> String {
 fn history_id(s: &str) -> bool {
     crate::hex_id(s, 8, 32)
 }
-fn cache(r: &V) -> String {
+fn cache(ctx: &App, s: &V, r: &V) -> String {
     let h = &r["缓存健康"];
     let lost = millis(&r["总计"]["未命中输入"]).max(0) as f64;
     let mut bars = String::new();
     let mut captions = String::new();
     for (key, name, color) in [
-        ("增长内未命中", "新增长内未命中", "var(--ring)"),
+        ("增长内未命中", "新增部分未命中", "var(--ring)"),
         ("原前缀差额", "旧前缀差额", "var(--light)"),
         ("无法拆分", "无法拆分", "var(--track)"),
     ] {
@@ -437,10 +464,12 @@ fn cache(r: &V) -> String {
     let mut out = group(
         "未命中输入拆分",
         &card(&format!(
-            "<div class=\"cache-stack\">{bars}</div><div class=\"cache-parts\">{captions}</div><p class=\"help\">前缀连续时，用前一次的输入作基线。新输入也可能命中缓存；旧前缀差额不等于服务端过期。其余样本不推断原因。</p>"
+            "<div class=\"cache-stack\">{bars}</div><div class=\"cache-parts\">{captions}</div><p class=\"help\">前缀连续时，用前一次的输入作基线。新输入也可能命中缓存；旧前缀差额不等于服务端过期。其余样本不推断原因。</p>{}",
+            savings::context(h)
         )),
         "",
     );
+    out += &savings::hotspots(ctx, s, r);
     out += &group("请求间隔与命中率", &interval::plot(h), "");
     let health = pairs(&[
         ("完整前缀", num(&h["完整前缀"])),
@@ -541,8 +570,8 @@ pub fn view(ctx: &App, s: &V, is_cache: bool) -> Res<String> {
         out += &note(&monitor::warning(&r["allowance"]), true)
     }
     if is_cache {
-        out += &cache(&r)
-    } else {
+        out += &cache(ctx, s, &r)
+    } else if !matches!(detail, "uncached" | "tool") {
         out += &timeline(array(&r["按日期"]));
         out += &quota(&r);
         let m = &r["routeHint"];

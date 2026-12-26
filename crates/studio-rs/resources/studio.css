@@ -282,3 +282,34 @@ input[type=search]{min-width:0;flex:1}
 .gap-plot rect[data-tip]{fill:transparent;outline:none}
 .gap-plot rect[data-tip]:hover,.gap-plot rect[data-tip]:focus{fill:var(--blue);opacity:.08}
 .plot-tip{background:var(--soft);padding:8px 10px;border-radius:8px;font-size:12px;line-height:1.65}
+/* 用量定位沿用宿主的明暗配色。窄栏上下排列，数字和操作始终可见。 */
+.cost-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:32px}
+.cost-grid>div{min-width:0}
+.cost-grid .between{min-height:34px;margin-bottom:5px}
+.cost-grid h3{font-size:14px;margin:0;font-weight:600}
+.cost-grid small,.cost-numbers small{font-size:12px;color:var(--muted)}
+.cost-link,.cost-item{display:grid;align-items:center;grid-template-columns:minmax(0,1fr) auto 46px;gap:5px 9px;width:100%;padding:8px 0;color:var(--ink);font-size:13px;text-align:left}
+.cost-link{background:transparent;border:none;border-radius:7px;cursor:pointer;font-family:inherit;font-variant-numeric:tabular-nums}
+.cost-link:hover,.cost-link:focus-visible{background:var(--soft);box-shadow:0 0 0 5px var(--soft)}
+.cost-link:hover>span:first-child,.cost-link:focus-visible>span:first-child{color:var(--blue)}
+.cost-link b,.cost-item b{font-weight:550}
+.cost-link span small{margin-left:4px;white-space:nowrap}
+.cost-link>small,.cost-item>small{text-align:right}
+.cost-track{grid-column:1/-1;display:block;height:4px;background:var(--track);border-radius:4px;overflow:hidden}
+.cost-track i{display:block;height:100%;background:var(--ring);border-radius:4px}
+.cost-item .cost-track i{background:var(--bar)}
+.cost-measure{margin:5px 0 6px}
+.cost-measure strong{font-size:20px;font-weight:560;margin-right:4px}
+.cost-grid .detail{margin-top:12px}
+.cost-numbers{margin-top:12px}
+.cost-numbers+.help{margin-bottom:16px}
+@media(max-width:775px){.cost-grid{grid-template-columns:1fr;gap:16px}.cost-grid>div+div{border-top:1px solid var(--line);padding-top:12px}}
+@media(max-width:380px){.cost-link,.cost-item{gap:4px}.cost-link span small{display:block;margin:0}.cost-numbers>div{flex-wrap:wrap}}
+.cost-link>span:first-child{min-width:0;text-align:left}
+.cost-name{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted);font-size:12px}
+@media(max-width:550px){
+ .cost-table td,.cost-table th{padding:8px 4px;font-size:12px}
+ .cost-table table{min-width:0;width:100%}
+ .cost-table td:first-child,.cost-table th:first-child{white-space:normal;overflow-wrap:anywhere}
+}
+@media(max-width:360px){.cost-table td,.cost-table th{padding:8px 2px;font-size:11px}}

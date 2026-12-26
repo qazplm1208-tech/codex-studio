@@ -113,6 +113,21 @@
         "title": "缓存异常诊断",
         "description": "记录输入变化类别、请求间隔和短指纹，不记录正文。需要开启后台用量统计。"
       },
+      "cacheFirst": {
+        "type": "boolean",
+        "title": "保护连续请求的前缀",
+        "description": "前缀经核对且使用量低于窗口的 75% 时，自动整理只处理新内容。手动、长间隔整理不受此限制。"
+      },
+      "subagentTools": {
+        "type": "boolean",
+        "title": "优化子代理的工具结果",
+        "description": "普通子代理可缩写自己刚执行的工具结果。不会折叠继承的材料，也不会跟其他会话共享归档。"
+      },
+      "workspaceRead": {
+        "type": "boolean",
+        "title": "启用工作区阅读工具",
+        "description": "让模型按行、按声明或按字面量批量读取文件。沿用现有文件权限，不启动终端。"
+      },
       "usageRetentionDays": {
         "type": "integer",
         "title": "用量保留天数",
@@ -123,7 +138,7 @@
       "deduplicate": {
         "type": "boolean",
         "title": "缩短重复的工具结果",
-        "description": "保留原文供需要时回读。不会跳过工具执行。"
+        "description": "缩写重复路径、重复行或上次已返回的相同片段，保留原文供回读。不会跳过工具执行。"
       },
       "incrementalDiff": {
         "type": "boolean",
@@ -188,6 +203,9 @@
       "probeDailyLimit",
       "usageStats",
       "cacheDiagnostics",
+      "cacheFirst",
+      "subagentTools",
+      "workspaceRead",
       "usageRetentionDays",
       "deduplicate",
       "incrementalDiff",
@@ -289,6 +307,18 @@
         },
         {
           "kind": "property",
+          "property": "cacheFirst"
+        },
+        {
+          "kind": "property",
+          "property": "subagentTools"
+        },
+        {
+          "kind": "property",
+          "property": "workspaceRead"
+        },
+        {
+          "kind": "property",
           "property": "deduplicate"
         },
         {
@@ -373,6 +403,9 @@
     "probeDailyLimit": 3,
     "usageStats": true,
     "cacheDiagnostics": true,
+    "cacheFirst": true,
+    "subagentTools": true,
+    "workspaceRead": true,
     "usageRetentionDays": 60,
     "deduplicate": true,
     "incrementalDiff": true,
