@@ -206,6 +206,32 @@ fn soft_edge_depends_on_glass_but_preserves_independent_preferences() {
 }
 
 #[test]
+fn reading_width_is_independent_of_glass_and_edge() {
+    let (temp, ctx) = lab();
+    let path = temp.path().join("阅读宽度.png");
+    image_file(&path, ImageFormat::Png, 160, 90);
+    let first = choose(&ctx, &path).unwrap();
+    assert_eq!(first["readingWidthEnabled"], true);
+    let saved = save_glass(&ctx, &json!({"transparency":73,"blur":22})).unwrap();
+    let prefs = settings::original(&ctx).unwrap();
+    let off = revisions::sidebar(&ctx, &json!({"id":"F04","enabled":false})).unwrap();
+    assert_eq!(off["readingWidthEnabled"], false);
+    assert_eq!(off["glass"], saved["glass"]);
+    assert_eq!(off["softEdgeEnabled"], true);
+    assert!(off.get("previewUrl").is_none());
+    revisions::change(&ctx, "V02", false).unwrap();
+    assert_eq!(state(&ctx).unwrap()["readingWidthEnabled"], false);
+    let on = revisions::change(&ctx, "F04", true).unwrap();
+    assert_eq!(on["readingWidthEnabled"], true);
+    assert_eq!(on["glassEnabled"], false);
+    revisions::change(&ctx, "V02", true).unwrap();
+    let after = state(&ctx.clone()).unwrap();
+    assert_eq!(after["glass"], saved["glass"]);
+    assert_eq!(picture(&after), picture(&first));
+    assert_eq!(prefs, settings::original(&ctx).unwrap());
+}
+
+#[test]
 fn retained_picture_reopens_and_clears_without_publishing_any_image() {
     let (temp, ctx) = lab();
     let original = settings::original(&ctx).unwrap();

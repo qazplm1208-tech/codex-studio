@@ -97,6 +97,14 @@ const CATALOG: &[Entry] = &[
         description: "在正文与壁纸交界处柔化过渡。关闭后恢复 V02 原交界，不改变透明度或模糊。",
         restart: false,
     },
+    #[cfg(feature = "storage")]
+    Entry {
+        id: "F04",
+        default_on: true,
+        title: "窗口阅读宽度",
+        description: "开启浅色背景后，避免窗口变宽时反而挤压输入框、表格或批准方式。关闭后恢复原来的背景留白。",
+        restart: false,
+    },
 ];
 
 fn entry(id: &str) -> Res<&'static Entry> {
@@ -172,14 +180,14 @@ pub(crate) fn change(ctx: &App, id: &str, on: bool) -> Res<V> {
     let all = parse_json(&bytes)?;
     let mut result = describe(ctx, &all)?;
     #[cfg(feature = "storage")]
-    if matches!(id, "V02" | "V03") {
+    if matches!(id, "V02" | "V03" | "F04") {
         // 已载入的窗口只更新数值和遮罩，不重复读取、发送和解码整张本机显示图。
         result = crate::appearance::controls(&all, result)?;
     }
     let action = if on { "已启用" } else { "已关闭" };
     let effect = if item.restart {
         "完全退出并重新打开 Studio 后生效。"
-    } else if matches!(id, "V01" | "V02" | "V03") {
+    } else if matches!(id, "V01" | "V02" | "V03" | "F04") {
         "仅用于浅色窗口。"
     } else if id == "B03" {
         "从下一次读取生效，已发送的内容不改写。"
