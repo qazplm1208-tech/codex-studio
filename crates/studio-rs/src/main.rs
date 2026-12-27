@@ -203,6 +203,9 @@ fn cli() -> Res<()> {
         return Ok(());
     }
     let app = App::discover()?;
+    if args.len() == 1 && args[0] == "background" {
+        return codex_studio_runtime::background::serve(&app);
+    }
     if args.len() == 1 && args[0] == "mcp" {
         return mcp::serve(&app);
     }

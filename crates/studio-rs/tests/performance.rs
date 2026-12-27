@@ -187,13 +187,17 @@ fn plugin(root: &Path, tmp: &Path, legacy: bool) -> Value {
         call("studio_settings_read", json!({})),
     );
     let settings = ms(nav_start);
-    assert_eq!(
-        model["structuredContent"]["values"]
+    let values = model["structuredContent"]["values"].as_object().unwrap();
+    if legacy {
+        assert_eq!(values.len(), 25);
+    } else {
+        // 新版按随本次构建发布的设置清单逐键核对，不能把旧版选项数量当作性能契约。
+        let defaults = codex_studio_runtime::settings::PREFS["defaults"]
             .as_object()
-            .unwrap()
-            .len(),
-        if legacy { 25 } else { 28 }
-    );
+            .unwrap();
+        assert_eq!(values.len(), defaults.len());
+        assert!(defaults.keys().all(|key| values.contains_key(key)));
+    }
     let mut timings = vec![];
     for _ in 0..4 {
         let t = Instant::now();
@@ -267,7 +271,7 @@ fn verify(root: &Path, gui: &Path, tmp: &Path, legacy: bool) -> Value {
 fn paired_offline() {
     let override_root = env::var_os("STUDIO_BENCH_PLUGIN").map(PathBuf::from);
     let old = base("LC_PREVIOUS_ROOT", "0.177.4-c7");
-    let new = base("LC_RUN_ROOT", "0.177.4-c11");
+    let new = base("LC_RUN_ROOT", "0.177.4-c12");
     let dir = tempfile::tempdir().unwrap();
     let time = now();
     let rounds = env::var("STUDIO_BENCH_ROUNDS")
@@ -294,7 +298,7 @@ fn paired_offline() {
             };
             println!(
                 "本机基准 {}",
-                json!({"round":n,"version":if legacy{"c7"}else if override_root.is_some(){"dev"}else{"c11"},"plugin":p,"verify":v})
+                json!({"round":n,"version":if legacy{"c7"}else if override_root.is_some(){"dev"}else{"c12"},"plugin":p,"verify":v})
             );
         }
     }
@@ -306,7 +310,7 @@ fn paired_offline() {
 fn summary_offline() {
     use std::io::Read;
     let old = base("STUDIO_C8_ROOT", "0.177.4-c8");
-    let new = base("LC_RUN_ROOT", "0.177.4-c11");
+    let new = base("LC_RUN_ROOT", "0.177.4-c12");
     let fixture_dir = tempfile::tempdir().unwrap();
     let tmp = fixture_dir.path();
     fixture(tmp, now());
@@ -315,7 +319,7 @@ fn summary_offline() {
     for n in 0..5 {
         for pick in 0..3 {
             let operation = (n + pick) % 3;
-            let version = ["c8", "c11", "c11-brief"][operation];
+            let version = ["c8", "c12", "c12-brief"][operation];
             let folder = if operation == 0 { &old } else { &new };
             let mut cmd = child(
                 &folder.join("desktop/resources/app/StudioRuntime.exe"),

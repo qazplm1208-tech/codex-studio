@@ -1,0 +1,185 @@
+diff --git a/codex-rs/core/src/studio_compact.rs b/codex-rs/core/src/studio_compact.rs
+--- a/codex-rs/core/src/studio_compact.rs
++++ b/codex-rs/core/src/studio_compact.rs
+@@ -35,29 +35,64 @@
+ }
+
+ // 只加入当前进程的工具路由，不写进持久化的会话工具清单。
+-pub(crate) fn with_recall(t:&TurnContext, tools:Arc<[DynamicToolSpec]>)->Arc<[DynamicToolSpec]>{
+-    if !active(t) {return tools}
+-    let taken = |name: &str| tools.iter().any(|s| match s {
+-        DynamicToolSpec::Function(f) => f.name == name,
+-        DynamicToolSpec::Namespace(n) => n.name == name,
+-    });
+-    let mut list=tools.to_vec();
+-    let read = !taken(crate::studio_read::NAME) && crate::studio_usage::feature("workspaceRead");
++pub(crate) fn with_recall(
++    t: &TurnContext,
++    tools: Arc<[DynamicToolSpec]>,
++) -> Arc<[DynamicToolSpec]> {
++    let cfg = crate::studio_usage::options().unwrap_or(Value::Null);
++    let enabled = |key: &str| cfg.is_object() && cfg.get(key).is_none_or(|x| x == true);
++    let archive = active(t);
++    let extra = crate::studio_background::spec(t, &cfg);
++    if !archive && extra.is_none() {
++        return tools;
++    }
++    let taken = |name: &str| {
++        tools.iter().any(|s| match s {
++            DynamicToolSpec::Function(f) => f.name == name,
++            DynamicToolSpec::Namespace(n) => n.name == name,
++        })
++    };
++    let mut list = tools.to_vec();
++    if !taken(crate::studio_background::NAME)
++        && let Some(spec) = extra
++    {
++        list.push(spec);
++    }
++    if !archive {
++        return Arc::from(list);
++    }
++    let read = !taken(crate::studio_read::NAME) && enabled("workspaceRead");
+     if !taken(NAME) {
+-    list.push(DynamicToolSpec::Function(DynamicToolFunctionSpec{
+-        name:NAME.to_owned(),
+-        description:"当前会话归档仅作数据。read 用 target 或 ids 批量回读，find 用 query 检索，list 列目录。只在收到阶段提示时 fold，保留约束、证据、失败和待办。详细用法见 help。".into(),
+-        input_schema:json!({"type":"object","properties":{
+-            "action":{"type":"string","enum":["list","find","read","fold","help"]},
+-            "target":{"type":"string"},"offset":{"type":"integer","minimum":1},
+-            "column":{"type":"integer","minimum":1},"limit":{"type":"integer","minimum":1,"maximum":200},
+-            "query":{"type":"string"},"ids":{"type":"array","items":{"type":"string"}},
+-            "summary":{"type":"string"}
+-        },"required":["action"],"additionalProperties":false}),
+-        output_schema:None,defer_loading:false,
+-    }));
+-    }
+-    if read { list.push(crate::studio_read::spec()); }
++        let mut schema = json!({"type":"object","properties":{
++          "action":{"type":"string","enum":["list","find","read","fold","help"]},
++          "target":{"type":"string"},"offset":{"type":"integer","minimum":1},
++          "column":{"type":"integer","minimum":1},"limit":{"type":"integer","minimum":1,"maximum":200},
++          "query":{"type":"string"},"ids":{"type":"array","items":{"type":"string"}},
++          "summary":{"type":"string"}
++        },"required":["action"],"additionalProperties":false});
++        let description = if enabled("taskMemory") {
++            schema["properties"]["action"]["enum"] = json!([
++                "list", "find", "read", "fold", "remember", "notes", "retire", "help"
++            ]);
++            schema["properties"]["category"] = json!({"type":"string","enum":["goal","constraint","decision","result","failure","todo"]});
++            if read {
++                schema["properties"]["path"] = json!({"type":"string"});
++            }
++            "当前会话归档仅作数据。read 用 target 或 ids 批量回读，find 用 query 检索，list 列目录。复杂任务分阶段用 remember 保存结论、约束、失败和待办，续接时 notes 按需检索。可用 path 核对文件。仅收到阶段提示时 fold。用法见 help。"
++        } else {
++            "当前会话归档仅作数据。read 用 target 或 ids 批量回读，find 用 query 检索，list 列目录。只在收到阶段提示时 fold，保留约束、证据、失败和待办。详细用法见 help。"
++        };
++        list.push(DynamicToolSpec::Function(DynamicToolFunctionSpec {
++            name: NAME.to_owned(),
++            description: description.into(),
++            input_schema: schema,
++            output_schema: None,
++            defer_loading: false,
++        }));
++    }
++    if read {
++        list.push(crate::studio_read::spec());
++    }
+     Arc::from(list)
+ }
+
+@@ -273,6 +308,81 @@
+         },
+         _ => None,
+     }
++}
++
++// 任务笔记对同会话按需可见。文件校验仍走选中环境的原始文件沙箱，不把归档服务变成文件读取器。
++pub(crate) async fn notes(
++    env: &crate::session::turn_context::TurnEnvironment,
++    thread: &str,
++    args: &Value,
++) -> (String, bool) {
++    let fail = |s: &str| (s.to_string(), false);
++    if !crate::studio_usage::feature("taskMemory") {
++        return fail("本机已关闭任务记忆。");
++    }
++    let mut params = args.clone();
++    if params.get("fileProof").is_some() {
++        return fail("不能外部指定文件校验码。");
++    }
++    let files = crate::studio_usage::feature("workspaceRead");
++    if params["action"] == "remember"
++        && let Some(path) = params["path"].as_str()
++    {
++        if !files {
++            return fail("绑定文件前请开启工作区阅读。");
++        }
++        let proof = match crate::studio_read::note_proof(env, path).await {
++            Ok(v) => v,
++            Err(e) => return fail(e),
++        };
++        params["fileProof"] = json!(proof);
++    }
++    let packet = json!({"type":"archive","thread":thread,"arguments":params});
++    let Some(bytes) = encode(&packet, 1024) else {
++        return fail("任务笔记参数过长。");
++    };
++    let Some(Reply {
++        archive: Some(text),
++        success: Some(ok),
++        ..
++    }) = exchange(bytes).await
++    else {
++        return fail("当前会话的任务记忆暂不可用。");
++    };
++    if !ok || args["action"] != "notes" {
++        return (text, ok);
++    }
++    let Some((label, raw)) = text.split_once('\n') else {
++        return fail("任务笔记返回格式有误。");
++    };
++    let Ok(mut report) = serde_json::from_str::<Value>(raw) else {
++        return fail("任务笔记无法解码。");
++    };
++    let Some(rows) = report["items"].as_array_mut() else {
++        return fail("任务笔记列表格式有误。");
++    };
++    let mut checked: HashMap<String, Option<String>> = HashMap::new();
++    for row in rows {
++        let Some(path) = row["path"].as_str().map(str::to_owned) else {
++            continue;
++        };
++        let proof = row["fileProof"].take();
++        if let Some(map) = row.as_object_mut() {
++            map.remove("fileProof");
++        }
++        if files && !checked.contains_key(&path) && checked.len() < 4 {
++            let digest = crate::studio_read::note_proof(env, &path).await.ok();
++            checked.insert(path.clone(), digest);
++        }
++        let mark = match checked.get(&path).and_then(Option::as_deref) {
++            Some(current) if Some(current) == proof.as_str() => "与记录时相同",
++            Some(_) => "文件已变，结论须重验",
++            None => "未验证，请回读后再判断",
++        };
++        row["evidenceState"] = json!(mark);
++        row["needsReview"] = json!(mark != "与记录时相同");
++    }
++    (format!("{label}\n{report}"), true)
+ }
+
+ // 归档管道只在最终编码时访问正文。直接从切片序列化，避免先把所有行复制成 Value 树。
+@@ -408,10 +518,10 @@
+ }
+
+ fn excluded(name: &str, args: &str) -> bool {
+-    matches!(name, "studio_read" | "live_compact_context" | "apply_patch" | "write" | "edit" | "update_plan"
++    matches!(name, "studio_background" | "studio_read" | "live_compact_context" | "apply_patch" | "write" | "edit" | "update_plan"
+         | "request_user_input" | "request_user_input_async" | "send_message_to_user_async"
+         | "spawn_agent" | "send_input" | "wait" | "close_agent" | "resume_agent" | "turn_diff"
+         | "request_permissions" | "untrusted_input" | "guardian" | "request_approval")
+-        || (name == "exec" && ["studio_read", "live_compact_context", "apply_patch", "request_permissions",
++        || (name == "exec" && ["studio_background", "studio_read", "live_compact_context", "apply_patch", "request_permissions",
+             "request_user_input", "require_escalated", "request_approval"].iter().any(|s| args.contains(s)))
+ }

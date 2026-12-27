@@ -20,6 +20,7 @@ pub fn document() -> String {
         .replace("__STUDIO_HASH__", &hash)
         .replace("/* STUDIO_SCRIPT */", &script)
 }
+mod computer;
 mod interval;
 mod manage;
 mod report;
@@ -295,6 +296,7 @@ fn nav(name: &str) -> (String, String) {
         ("routes", "路由检测", "路由"),
         ("cache", "缓存诊断", "缓存"),
         ("resume", "接续任务", "接续"),
+        ("computer", "电脑操作", "电脑"),
         ("updates", "更新和备份", "更新"),
     ] {
         let _ = write!(
@@ -335,6 +337,7 @@ pub fn render(ctx: &App, view: &str, state: &V) -> Res<V> {
         "home" | "cache" => report::view(ctx, state, view == "cache"),
         "routes" => route::view(ctx, state, &mut refresh),
         "resume" => manage::tasks(ctx, state),
+        "computer" => computer::view(ctx, state, &mut refresh),
         "updates" => manage::updates(ctx, state, &mut refresh),
         "settings" => manage::settings_page(ctx),
         _ => return Err("未提供该页。".into()),

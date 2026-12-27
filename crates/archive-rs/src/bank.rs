@@ -38,6 +38,7 @@ pub fn excluded(name: &str) -> bool {
     matches!(
         name,
         "live_compact_context"
+            | "studio_background"
             | "studio_read"
             | "apply_patch"
             | "write"

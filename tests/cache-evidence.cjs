@@ -9,8 +9,13 @@ function meter(n){
  return {input_tokens:input,output_tokens:20,total_tokens:input+20,
      input_tokens_details:[undefined,null,{cached_tokens:0},{cached_tokens:17408}][n-1]}
 }
+function transformations(n){
+  const removed=reason=>({type:'reasoning',id:'private-test-marker',action:'removed',reason})
+  return [undefined,null,[],[removed('prefix_mismatch'),removed('prefix_mismatch'),removed('turn_boundary'),removed('model_mismatch'),
+    removed('private-other-label'),{type:'message',action:'removed'},{type:'reasoning',action:'changed'},null]][n-1]
+}
 async function check(watch,diagnose){
- const state=await play({variant,prefs:{routeMonitor:watch,cacheDiagnostics:diagnose},meter,
+ const state=await play({variant,prefs:{routeMonitor:watch,cacheDiagnostics:diagnose},meter,transformations,
     prepare(d){fs.writeFileSync(path.join(d.cwd,'text.txt'),'测量无关的合成工具结果。'.repeat(2))}},
    (_,n)=>n<4?{name:'studio_read',args:{paths:['text.txt']}}:null)
  const folder=path.join(state.folder,'live-compact/usage-v1')
@@ -21,10 +26,22 @@ async function check(watch,diagnose){
  assert.deepEqual(events.map(o=>o.cacheReported),[false,false,true,true])
  assert.deepEqual(events.map(o=>o.cached),[0,0,0,17408])
  assert.ok(events.every(o=>!!o.route===watch&&!!o.cache===diagnose),'开关关闭时不得额外记录路由或指纹')
- const t=new Runtime('measure-cache')
+ assert.ok(!JSON.stringify(events).includes('private-'),'未过滤服务端的私有内容')
+assert.ok(!events.some(o=>o.route?.reasoningRemoved),'推理移除不属于路由元数据')
+if(diagnose){
+  assert.deepEqual(events.map(o=>o.cache?.reasoningRemoved),[undefined,undefined,{prefix:0,model:0,boundary:0,other:0},{prefix:2,model:1,boundary:1,other:1}])
+}
+const t=new Runtime('measure-cache')
  t.save(events)
  const report=t.usage('--days','2','--requests')
  const a=report.总计
+const removal=report.缓存健康.推理移除
+assert.equal(removal.未报告请求,diagnose?2:4)
+assert.equal(removal.涉及请求,diagnose?1:null)
+assert.equal(removal.明细?.前缀不符,diagnose?2:undefined)
+assert.equal(removal.明细?.移除条目,diagnose?5:undefined)
+assert.deepEqual(t.usage('--days','2','--brief').推理移除,removal)
+assert.equal(report.逐响应.filter(x=>x.推理移除?.移除条目===0).length,diagnose?1:0)
  assert.equal(a.缓存命中率百分比,null,'缺少字段不得补零，也不能缩小命中率的分母')
  assert.equal(a.缺少缓存读数,2)
  assert.equal(a.未知缓存输入,18200+18400)
@@ -39,7 +56,8 @@ async function check(watch,diagnose){
  assert.equal(t.usage('--days','2','--brief').总计.未知缓存输入,a.未知缓存输入)
  const page=t.call('studio_view',{view:'cache',state:{period:'week'}})
  assert.ok(page.html.includes('2 条响应没有缓存明细')&&page.html.includes('36,600'))
- if(watch){
+ assert.ok(page.html.includes('推理条目移除')&&page.html.includes(diagnose?'前缀不符':'没有可用报告'))
+if(watch){
     const route=t.route({range:'24h',role:'all'}).report
     assert.equal(route.all.total,4)
  }
@@ -48,6 +66,7 @@ async function check(watch,diagnose){
 async function main(){
  await check(true,true)
  await check(false,true)
- await check(false,false)
+ await check(true,false)
+  await check(false,false)
 }
 main().catch(e=>{console.error('缓存计数回环失败',e.message.slice(0,195),e.stack.split('\n').filter(s=>s.includes('cache-evidence')).join('\n').slice(0,210));process.exitCode=1})

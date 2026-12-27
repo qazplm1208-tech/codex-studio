@@ -13,10 +13,11 @@ const custom='测试角色：保留分项记录和完整细节。'
 async function scenario(fork,mode){
  const control=mode==='off',customRole=mode==='role',customDeveloper=mode==='developer'
  const cfg=['[features.multi_agent_v2]','enabled=true']
- if(customRole)cfg.push('subagent_usage_hint_text='+JSON.stringify(custom))
+ if(mode==='root')cfg.push('root_agent_usage_hint_text='+JSON.stringify(custom))
+  if(customRole)cfg.push('subagent_usage_hint_text='+JSON.stringify(custom))
  if(customDeveloper)cfg.push('subagent_developer_instructions='+JSON.stringify(custom))
  const extra=['-c','features.multi_agent_v2_dynamic_tools=true']
- const prefs=control?{briefAgentReports:false}:mode==='separate'?{subagentTools:false,briefAgentReports:true}:{}
+ const prefs=mode==='scope-off'?{scopedAgents:false}:control?{briefAgentReports:false}:mode==='separate'?{subagentTools:false,briefAgentReports:true}:{}
  const wanted=Number(!control&&!customRole&&!customDeveloper)
  let main=0,child=0,parent,finished=false,initial
  await play({variant,prefs,extra,config:cfg},async(q,n,ctx,h)=>{
@@ -44,6 +45,8 @@ async function scenario(fork,mode){
   }
   main++
   assert.equal(count,0,'主会话不应被子代理汇报规则影响')
+  assert.equal(parts.filter(x=>x.includes('When delegation is authorized, prefer fork_turns=none')).length,['scope-off','root'].includes(mode)?0:1,'按需继承建议必须尊重独立开关和自定义角色')
+  if(mode==='root')assert.ok(parts.some(x=>x.includes(custom)))
   if(main===1)return {name:'spawn_agent',namespace:'collaboration',args:{task_name:'brief_case',message:'模拟校验，按指定格式报告。',fork_turns:fork}}
   for(let i=0;!finished&&i<160;i++)await delay(50)
   assert.ok(finished,'未收到子线程的两步响应：'+mode)
@@ -53,7 +56,7 @@ async function scenario(fork,mode){
 }
 async function run(){
  for(const f of ['all','none'])await scenario(f,'default')
- for(const mode of ['off','separate','role','developer'])await scenario('none',mode)
+ for(const mode of ['off','separate','role','developer','scope-off','root'])await scenario('none',mode)
  console.log('普通子代理回环通过：继承/全新、开关独立、自定义角色与开发者覆盖，父线程不受影响，连续请求不重复。',variant)
 }
 run().catch(e=>{console.error('子代理汇报验证失败',e.message.slice(0,185),e.stack.split('\n').find(s=>s.includes('worker-reports'))?.slice(-103));process.exitCode=1})

@@ -53,6 +53,8 @@ const LAYOUT: &[Target] = &[
             "20-desktop-full-access.patch",
             "21-conversation-style.patch",
             "22-context-efficiency.patch",
+            "23-quiet-and-context.patch",
+            "24-official-tools.patch",
         ],
     },
     Target {
@@ -78,6 +80,8 @@ const LAYOUT: &[Target] = &[
             "20-desktop-full-access.patch",
             "21-conversation-style.patch",
             "22-context-efficiency.patch",
+            "23-quiet-and-context.patch",
+            "24-custom-tools.patch",
         ],
     },
     Target {

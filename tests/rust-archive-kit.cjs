@@ -39,10 +39,10 @@ function isolatedConfig(source,folder,variant,settings){
  const target=path.join(trialPath(folder),'runtime'),bin=path.join(target,'engine/bin')
  fs.mkdirSync(bin,{recursive:true})
  fs.mkdirSync(path.dirname(path.join(target,program)),{recursive:true})
- const files=[program,'engine/bin/'+fileFor(variant),'engine/bin/codex-code-mode-host.exe']
+ const files=[program,'desktop/resources/app/StudioRuntime.exe','engine/bin/'+fileFor(variant),'engine/bin/codex-code-mode-host.exe']
  for(const file of files){
    const src=path.join(source,file),dest=path.join(target,file)
-   if(file.endsWith('codex-code-mode-host.exe')&&!fs.existsSync(src))continue
+   if((file.endsWith('codex-code-mode-host.exe')||file.endsWith('StudioRuntime.exe'))&&!fs.existsSync(src))continue
    try{fs.linkSync(src,dest)}
    catch(e){if(e.code!=='EXDEV')throw e;fs.copyFileSync(src,dest,fs.constants.COPYFILE_EXCL)}
    recordTestProgram(dest)

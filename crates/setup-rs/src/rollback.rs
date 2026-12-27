@@ -264,7 +264,12 @@ mod isolated_upgrade {
         let old = active.rollback_version.as_deref().unwrap();
         assert!(matches!(
             old,
-            "0.177.4-c6" | "0.177.4-c7" | "0.177.4-c8" | "0.177.4-c9" | "0.177.4-c10"
+            "0.177.4-c6"
+                | "0.177.4-c7"
+                | "0.177.4-c8"
+                | "0.177.4-c9"
+                | "0.177.4-c10"
+                | "0.177.4-c11"
         ));
         let original_settings = manifest::read_settings(&path).unwrap().unwrap();
         let (prior, _) = active.previous(&path).unwrap();

@@ -1,4 +1,4 @@
-# c11 安装与回退验收。仅向新建的便携测试目录安装，不接受已有用户安装目录。
+# c12 安装与回退验收。仅向新建的便携测试目录安装，不接受已有用户安装目录。
 # smoke 保留可测的独立副本；cleanup 只运行同一份已核验的测试卸载器。
 [CmdletBinding()]
 param(
@@ -53,11 +53,13 @@ if($Mode -ne 'cleanup'){
     if($Mode -eq 'rollback'){
         if(!$Previous){throw '回退验收需要指定上一正式版。'}
         $previousFile=(Resolve-Path -LiteralPath $Previous).Path
-        if((Split-Path -Leaf $previousFile) -cnotmatch '^Codex-Studio-Setup-(0\.177\.4-c(?:[6789]|10))-x64\.exe$'){
-            throw '只接受 c6、c7、c8、c9 或 c10 正式安装器。'
+        if((Split-Path -Leaf $previousFile) -cnotmatch '^Codex-Studio-Setup-(0\.177\.4-c(?:[6789]|1[01]))-x64\.exe$'){
+            throw '只接受 c6、c7、c8、c9、c10 或 c11 正式安装器。'
         }
         $previousVersion=$Matches[1]
-        $previousDigest=if($previousVersion -eq '0.177.4-c10'){
+        $previousDigest=if($previousVersion -eq '0.177.4-c11'){
+            '9e2f9d05241770953e68e50a2b9ba3f980fecc676e9fd110bd3bfbfa6ec1522e'
+        }elseif($previousVersion -eq '0.177.4-c10'){
             'b03913a4b26b153aab1763bc9d7c93d4be2de2dab74d20354bb4ab6d522b2193'
         }elseif($previousVersion -eq '0.177.4-c9'){
             '6b817ead59fd264c0ede2a986b1a2d4f526326813e10e9bc5194e1471cae65be'
@@ -381,7 +383,7 @@ if($Mode -eq 'smoke'){
         throw '回退后的配置、旧版插件清单或启动器不一致。'
     }
     $restored=(Get-Content -LiteralPath "$destination\$pluginFile" -Raw|ConvertFrom-Json).mcpServers.codex_studio_ui
-    if($previousVersion -in '0.177.4-c8','0.177.4-c9','0.177.4-c10'){
+    if($previousVersion -in '0.177.4-c8','0.177.4-c9','0.177.4-c10','0.177.4-c11'){
         if($restored.command -ne "$destination\$appModules\StudioRuntime.exe" -or
            $restored.args.Count -ne 1 -or $restored.args[0] -cne 'mcp' -or
            $restored.cwd -ne "$destination\desktop" -or $restored.env.ELECTRON_RUN_AS_NODE -or

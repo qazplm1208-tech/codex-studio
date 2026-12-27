@@ -23,7 +23,7 @@ const host=http.createServer(async(req,res)=>{
  const buffer=Buffer.concat(parts)
  const data=req.headers['content-encoding']==='zstd'?require('node:zlib').zstdDecompressSync(buffer):buffer
  const body=data.toString('utf8')
- modelTools=/studio_view|studio_release_page|studio_settings_update|studio_settings_read|studio_continue|studio_home|studio_rollback|ui:\/\/codex-studio\//.test(body)
+ modelTools=/studio_view|studio_computer|studio_bind|studio_halt|studio_release_page|studio_settings_update|studio_settings_read|studio_continue|studio_home|studio_rollback|ui:\/\/codex-studio\//.test(body)
  const response={id:'st_usage',model:'gpt-6.3-astra',status:'in_progress',object:'response',created_at:Math.floor(Date.now()/1000),output:[]}
  const send=e=>res.write('event: '+e.type+'\ndata: '+JSON.stringify(e)+'\n\n')
  res.writeHead(200,{'Content-Type':'text/event-stream'})
@@ -109,8 +109,8 @@ async function run(){
  assert.ok(view.html.includes('缓存命中')&&view.nav.includes('缓存诊断')&&view.actions.includes('Studio 设置'))
  assert.ok(!js.includes('require(')&&!js.includes('fetch(')&&!js.includes('WebSocket('))
  const native=await call(spec.readTool)
- assert.equal(native.layout.length,5)
- assert.equal(Object.keys(native.values).length,30)
+ assert.equal(native.layout.length,6)
+ assert.equal(Object.keys(native.values).length,38)
  assert.equal(native.values.dynamicBudget,true);assert.equal(native.values.idleTrim,true)
  assert.equal(native.values.stableCompactPrefix,true);assert.equal(native.values.briefAgentReports,true)
  assert.equal(native.values.quotaFloor,10);assert.equal(native.values.reduceIdleMemory,true)
@@ -160,7 +160,7 @@ async function run(){
  assert.equal(filtered.report.recent[0].thread,usageThread)
  await assert.rejects(call('studio_route_read',{thread:'编号无效'}))
  assert.equal(fs.readFileSync(path.join(home,'config.toml'),'utf8'),config)
- console.log('原版入口协议通过：真实双目录、5 组 30 项原生设置和被动路由观测、应用资源和内置查询；界面调用模型 0 次，另一次本地回环中未暴露应用工具。')
+ console.log('原版入口协议通过：真实双目录、6 组 38 项原生设置和被动路由观测、应用资源和内置查询；界面调用模型 0 次，另一次本地回环中未暴露应用工具。')
 }
 run().catch(e=>{console.error('应用集成验收失败：',e.message.slice(0,210),e.stack.split('\n').find(l=>l.includes('menu-test.cjs'))?.slice(-85));process.exitCode=1})
  .finally(()=>{bridge?.stop();host.closeAllConnections();host.close()})

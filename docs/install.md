@@ -1,6 +1,6 @@
 # Windows x64 安装版
 
-从 [GitHub Releases](https://github.com/qazplm1208-tech/codex-studio/releases) 下载 `Codex-Studio-Setup-0.177.4-c11-x64.exe` 和同版本 `SHA256SUMS.txt`。
+从 [GitHub Releases](https://github.com/qazplm1208-tech/codex-studio/releases) 下载 `Codex-Studio-Setup-0.177.4-c12-x64.exe` 和同版本 `SHA256SUMS.txt`。
 
 本版重点验证从 c6、c7 直接升级。无需清空会话、登录信息或本地归档。更新后，旧会话在后续普通请求中会建立当前窗口使用的预览记录；不会补回已经消耗的用量。
 
@@ -11,13 +11,13 @@
 - 这是非官方安装器，当前发行文件没有代码签名。请从项目发布页获取文件，并在 PowerShell 中核对 SHA-256。摘要应与发布页和校验文件一致。
 
 ```powershell
-Get-FileHash -Algorithm SHA256 -LiteralPath '.\Codex-Studio-Setup-0.177.4-c11-x64.exe'
+Get-FileHash -Algorithm SHA256 -LiteralPath '.\Codex-Studio-Setup-0.177.4-c12-x64.exe'
 ```
 
 可另外使用以下命令独立检查自解压内容。只在新建的临时目录展开并逐项核对当前程序中绑定的摘要，不联网、不运行安装助手、不创建正式安装目录。成功的退出码是 0。这一步不替代从发布渠道独立核对下载文件。
 
 ```powershell
-$setup = (Resolve-Path -LiteralPath '.\Codex-Studio-Setup-0.177.4-c11-x64.exe').Path
+$setup = (Resolve-Path -LiteralPath '.\Codex-Studio-Setup-0.177.4-c12-x64.exe').Path
 $test = Start-Process -FilePath $setup -ArgumentList '/VERIFY' -WindowStyle Hidden -PassThru -Wait
 $test.ExitCode
 ```
@@ -35,9 +35,11 @@ $test.ExitCode
 
 原版聊天、附件与账号仍在原来的用户目录。程序回退不回滚共享数据库；对需要跨设备保存的附件、原始聊天文件，请另做备份。首次打开 Rust 备用窗口时，仅尝试读取旧版应用自己的界面偏好（如主题、置顶顺序、项目折叠、模型和听写方式）。如果旧配置被占用、已删除、损坏或不兼容，保留原件并使用默认值，不改正式聊天和权限。新偏好一旦存在就不会被旧值覆盖。
 
-从 c6、c7、c8、c9 或 c10 覆盖升级时，原有 `live-compact.json` 保持不变。旧配置若没有 c9 的新字段，运行时按默认值启用工作区阅读、普通子代理优化和连续请求前缀保护；原来关闭的总开关仍有效。更新不会自动开启新的定时订阅测试。
+从 c6、c7、c8、c9、c10 或 c11 覆盖升级时，原有 `live-compact.json` 保持不变。旧配置若没有 c9 的新字段，运行时按默认值启用工作区阅读、普通子代理优化和连续请求前缀保护；原来关闭的总开关仍有效。更新不会自动开启新的定时订阅测试。
 
-c11 沿用 c10 的[对话风格](usage.md#默认对话风格)。打开 **插件 → 管理 → Codex Studio**，在“缓存与工具结果”中调整“精简子代理汇报”和“保持压缩后的开头稳定”，在“任务续接”中调整“长间隔后智能续接”。新安装或配置中缺失的开关默认为开。已经写入 `idleTrim: false` 的旧配置仍为关，需要时再开启。升级不覆盖聊天或用户自定义基础指令。
+c12 沿用 c10 的[对话风格](usage.md#默认对话风格)。打开 **插件 → 管理 → Codex Studio**，在“缓存与工具结果”中调整“精简子代理汇报”和“保持压缩后的开头稳定”，在“任务续接”中调整“长间隔后智能续接”。新安装或配置中缺失的开关默认为开。已经写入 `idleTrim: false` 的旧配置仍为关，需要时再开启。升级不覆盖聊天或用户自定义基础指令。
+
+c12 增加“电脑操作”。升级后默认拦截已识别的前台电脑操作调用；想继续用原来的前台工具，可在此关闭“不打扰工作”。后台网页需要本机标准目录安装的 Microsoft Edge，安装器不会替你安装浏览器。后台窗口必须由你选定，安装本身不授予任何窗口权限。[使用示例与限制](usage.md#电脑操作)
 
 ## 插件加载
 

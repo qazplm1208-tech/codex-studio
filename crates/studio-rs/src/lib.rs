@@ -354,6 +354,7 @@ pub fn output(
         std::thread::sleep(Duration::from_millis(12));
     }
 }
+pub mod background;
 pub mod settings;
 
 pub fn file_lock(path: &Path) -> Res<File> {

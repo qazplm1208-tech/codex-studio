@@ -6,6 +6,7 @@ mod budget;
 mod config;
 mod delta;
 mod diagnostics;
+mod memory;
 mod model;
 mod policy;
 mod preview;

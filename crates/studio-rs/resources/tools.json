@@ -19,7 +19,7 @@
         "visibility": [
           "app"
         ],
-        "resourceUri": "ui://codex-studio/0.177.4-c11/workspace"
+        "resourceUri": "ui://codex-studio/0.177.4-c12/workspace"
       },
       "openai/ui": {
         "entrypoints": [
@@ -50,7 +50,7 @@
         "visibility": [
           "app"
         ],
-        "resourceUri": "ui://codex-studio/0.177.4-c11/workspace"
+        "resourceUri": "ui://codex-studio/0.177.4-c12/workspace"
       }
     }
   },
@@ -74,7 +74,7 @@
         "visibility": [
           "app"
         ],
-        "resourceUri": "ui://codex-studio/0.177.4-c11/workspace"
+        "resourceUri": "ui://codex-studio/0.177.4-c12/workspace"
       }
     }
   },
@@ -276,7 +276,7 @@
         "visibility": [
           "app"
         ],
-        "resourceUri": "ui://codex-studio/0.177.4-c11/workspace"
+        "resourceUri": "ui://codex-studio/0.177.4-c12/workspace"
       }
     }
   },
@@ -300,7 +300,7 @@
         "visibility": [
           "app"
         ],
-        "resourceUri": "ui://codex-studio/0.177.4-c11/workspace"
+        "resourceUri": "ui://codex-studio/0.177.4-c12/workspace"
       }
     }
   },
@@ -324,7 +324,7 @@
         "visibility": [
           "app"
         ],
-        "resourceUri": "ui://codex-studio/0.177.4-c11/workspace"
+        "resourceUri": "ui://codex-studio/0.177.4-c12/workspace"
       }
     }
   },
@@ -718,6 +718,113 @@
     },
     "annotations": {
       "title": "取消尚未执行的回退或下载",
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "openWorldHint": false
+    },
+    "_meta": {
+      "ui": {
+        "visibility": [
+          "app"
+        ]
+      }
+    }
+  },
+  {
+    "name": "studio_computer",
+    "title": "管理后台操作",
+    "description": "管理后台操作",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "annotations": {
+      "title": "管理后台操作",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "openWorldHint": false
+    },
+    "_meta": {
+      "ui": {
+        "visibility": [
+          "app"
+        ],
+        "resourceUri": "ui://codex-studio/0.177.4-c12/workspace"
+      }
+    }
+  },
+  {
+    "name": "studio_bind",
+    "title": "授权选定窗口",
+    "description": "授权选定窗口",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string",
+          "maxLength": 8
+        },
+        "target": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "interact": {
+          "type": "boolean"
+        },
+        "accept": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "code",
+        "target",
+        "interact",
+        "accept"
+      ]
+    },
+    "annotations": {
+      "title": "授权选定窗口",
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "openWorldHint": false
+    },
+    "_meta": {
+      "ui": {
+        "visibility": [
+          "app"
+        ]
+      }
+    }
+  },
+  {
+    "name": "studio_halt",
+    "title": "暂停、恢复或撤销",
+    "description": "暂停、恢复或撤销",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": [
+            "pause",
+            "resume",
+            "revoke"
+          ]
+        },
+        "accept": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "mode",
+        "accept"
+      ]
+    },
+    "annotations": {
+      "title": "暂停、恢复或撤销",
       "readOnlyHint": false,
       "destructiveHint": false,
       "openWorldHint": false

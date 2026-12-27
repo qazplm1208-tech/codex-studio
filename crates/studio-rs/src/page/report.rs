@@ -484,6 +484,33 @@ fn cache(ctx: &App, s: &V, r: &V) -> String {
         ("长间隔整理段数", num(&h["长间隔整理"])),
     ]);
     out += &group("请求完成与上下文校准", &card(&health), "");
+    let removal = &h["推理移除"];
+    let reported = millis(&removal["已报告请求"]);
+    let counts = &removal["明细"];
+    let detail = if reported > 0 {
+        let summary = pairs(&[
+            ("报告移除的请求", num(&removal["涉及请求"])),
+            ("移除条目", num(&counts["移除条目"])),
+            ("前缀不符", num(&counts["前缀不符"])),
+            ("模型不符", num(&counts["模型不符"])),
+            ("轮次边界", num(&counts["轮次边界"])),
+            ("其他", num(&counts["其他"])),
+        ]);
+        card(&format!(
+            r#"{summary}<p class="help">只统计服务端报告的条目，不是 Token 数，也不等于缓存未命中。另有 {} 条请求没有可用报告。</p>"#,
+            num(&removal["未报告请求"])
+        ))
+    } else {
+        empty(
+            "没有可用报告",
+            "服务端未返回变换明细，或本次没有记录缓存诊断。无法据此判断是否移除了推理条目。",
+        )
+    };
+    out += &group(
+        "推理条目移除",
+        &detail,
+        &chip(&format!("已报告 {reported} 条请求"), ""),
+    );
     if millis(&h["长间隔评估"]) > 0 {
         let decisions = pairs(&[
             ("评估请求", num(&h["长间隔评估"])),

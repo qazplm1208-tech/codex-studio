@@ -178,6 +178,21 @@ pub fn render(doc: &Doc, kind: &'static str, diagnose: bool) -> Option<Candidate
     Some(Candidate::new(doc, kind, value))
 }
 
+pub fn attention(text: &str) -> bool {
+    ATTENTION.is_match(text) || text.contains("[shadow:")
+}
+
+// 首次精简主要面向大段日志、列表、查询和统计。不提前掐掉中等长度的程序正文。
+// 只匹配行首结构，避免把普通结果里的“function”或“return”当成源码。
+pub fn early_candidate(source: &str) -> bool {
+    static CODE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+        r"(?m)^[ \t]*(?:\d+[ \t]*[|:][ \t]*)?(?:(?:pub(?:\(crate\))?|private|public|protected|export|async|internal|static|unsafe|abstract|final|override|readonly)[ \t]+)*(?:(?:fn|const|var|let|struct|enum|class|interface|trait|impl|def|function|import|use|return|package|namespace|module|using|type|from|func|switch|case)\b|#(?:include|define|if|pragma|!|\[)|(?:if|while|for|catch)[ \t]*\(|[}\]];?[ \t]*\r?$|<(?:script|template|style|html)\b)"
+    ).expect("源码识别规则无效")
+    });
+    !attention(source) && CODE.find_iter(source).take(2).count() < 2
+}
+
 pub fn can_idle(doc: &Doc) -> bool {
     doc.w.read
         && !doc.captured
@@ -199,8 +214,7 @@ pub fn can_idle(doc: &Doc) -> bool {
                 | "shell"
                 | "exec"
         )
-        && !ATTENTION.is_match(doc.text())
-        && !doc.text().contains("[shadow:")
+        && !attention(doc.text())
 }
 
 #[cfg(test)]

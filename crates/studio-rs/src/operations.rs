@@ -115,7 +115,7 @@ pub fn call(ctx: &App, name: &str, a: &V) -> Res<V> {
             Ok(json!({"values":values}))
         }
         "studio_home" | "studio_usage" | "studio_routes" | "studio_cache" | "studio_resume"
-        | "studio_updates" => {
+        | "studio_computer" | "studio_updates" => {
             let v = if name == "studio_usage" {
                 "home"
             } else {
@@ -123,6 +123,8 @@ pub fn call(ctx: &App, name: &str, a: &V) -> Res<V> {
             };
             Ok(json!({"route":v,"version":VERSION}))
         }
+        "studio_halt" => crate::background::authorization::control(ctx, a),
+        "studio_bind" => crate::background::authorization::bind(ctx, a),
         "studio_view" => crate::page::render(ctx, string(&a["view"]), &a["state"]),
         "studio_route_scan" | "studio_route_read" => {
             monitor::scan(ctx, a, name == "studio_route_scan")

@@ -151,8 +151,29 @@ fn matching_head(c: &V) -> Option<bool> {
     )
 }
 
+// 只统计服务端实际返回的变换记录。未披露不能按零移除处理；不借命中率反推移除。
+fn removals(c: &V) -> Option<[u64; 4]> {
+    if c["schema"] != 1 {
+        return None;
+    }
+    let m = c["reasoningRemoved"].as_object()?;
+    let mut values = [0; 4];
+    for (i, key) in ["prefix", "model", "boundary", "other"]
+        .into_iter()
+        .enumerate()
+    {
+        values[i] = m.get(key)?.as_u64().filter(|n| *n <= 1_000_000)?;
+    }
+    Some(values)
+}
+fn breakdown(values: [u64; 4]) -> V {
+    json!({"移除条目":values.iter().sum::<u64>(),"前缀不符":values[0],"模型不符":values[1],"轮次边界":values[2],"其他":values[3]})
+}
 #[derive(Default)]
 pub struct Health {
+    removal_records: [u64; 4],
+    reported: u64,
+    affected: u64,
     stable: [Bin; 7],
     restart: [Bin; 7],
     full: u64,
@@ -177,6 +198,13 @@ pub struct Health {
 }
 impl Health {
     pub fn push(&mut self, x: &Row, c: &V, prev: Option<&Row>, status: &str) {
+        if let Some(counts) = removals(c) {
+            self.reported += 1;
+            self.affected += u64::from(counts.iter().any(|n| *n > 0));
+            for (n, v) in self.removal_records.iter_mut().zip(counts) {
+                *n += v
+            }
+        }
         self.statuses[match status {
             "completed" => 0,
             "failed" => 1,
@@ -297,7 +325,13 @@ impl Health {
             .into_iter()
             .map(|(label, v)| json!({"场景":label,"响应":v[0],"未命中输入":v[1]}))
             .collect::<Vec<_>>();
-        json!({"无法拆分明细":parts,"完整前缀":self.full,"原前缀差额":self.lost,"净增长":self.growth,"增长内未命中":self.fresh,"无法拆分":self.missing,
+        let removed = if self.reported > 0 {
+            breakdown(self.removal_records)
+        } else {
+            V::Null
+        };
+        json!({"推理移除":{"已报告请求":self.reported,"未报告请求":self.statuses.iter().sum::<u64>().saturating_sub(self.reported),
+        "涉及请求":(self.reported>0).then_some(self.affected),"明细":removed},"无法拆分明细":parts,"完整前缀":self.full,"原前缀差额":self.lost,"净增长":self.growth,"增长内未命中":self.fresh,"无法拆分":self.missing,
     "新基线":self.unpaired,"切换":self.changed,"已结束":self.statuses[0],"未完成":self.statuses[1],"中断":self.statuses[2],"未确认":self.statuses[3],"未观测":self.statuses[4],
     "稳定样本":self.stable.iter().map(|b|b.n).sum::<u64>(),"沿用":bin_list(&self.stable),"重开":bin_list(&self.restart),"已校准":self.calibrated,
     "原加权误差":percent(self.original_error,self.measured,3),"校准加权误差":percent(self.new_error,self.measured,3),"长间隔整理":self.idle,
@@ -352,6 +386,14 @@ pub fn describe(x: &Row, c: &V, prev: Option<&Row>, status: &str) -> V {
         .or_else(|| prev.filter(|p| p.at <= x.at).map(|p| x.at - p.at));
     let first = after(c, prev);
     let mut signs = vec![];
+    let removal = removals(c);
+    if let Some(counts) = removal {
+        if counts[0] > 0 {
+            signs.push("服务端报告前缀不符，移除了推理条目")
+        } else if counts.iter().any(|n| *n > 0) {
+            signs.push("服务端报告已移除推理条目")
+        }
+    }
     match status {
         "interrupted" => signs.push("可继续的流中断"),
         "unknown" => signs.push("结束标记未确认"),
@@ -445,7 +487,7 @@ pub fn describe(x: &Row, c: &V, prev: Option<&Row>, status: &str) -> V {
  "强度":x.effort,"档位":x.tier,"输入":x.input,"缓存读取":x.missed().map(|_|x.cached),"未命中输入":x.missed(),"输出":x.output,"合计":x.total,
  "命中率百分比":x.missed().map(|_|percent(x.cached,x.input,2)),"未命中拆分":delta,"上下文校准":cal,"流状态":status,"已实测前缀":actual,"请求间隔毫秒":gap,"间隔来源":source,
  "基础段指纹":sig("baseSig"),"工具指纹":sig("toolsSig"),"之前项数":c["previousItems"].as_u64(),"连续一致项数":c["matchedItems"].as_u64(),
- "首差项":c["firstDiff"].as_u64(),"首差类别":category,"压缩后首条":first,"预估复用":c["expectedRead"].as_u64(),"判断":reason,"迹象":signs,"异常":issue(x,c)});
+ "推理移除":removal.map(breakdown),"首差项":c["firstDiff"].as_u64(),"首差类别":category,"压缩后首条":first,"预估复用":c["expectedRead"].as_u64(),"判断":reason,"迹象":signs,"异常":issue(x,c)});
     if let Some(added) = added {
         item["本次新增"] = added;
     }
@@ -465,6 +507,28 @@ mod tests {
         ] {
             assert_eq!(fixed(s, k), expected)
         }
+    }
+    #[test]
+    fn reported_removal_is_not_cache_loss() {
+        let r = Row::default();
+        let mut h = Health::default();
+        for event in [
+            V::Null,
+            json!({"schema":1}),
+            json!({"schema":1,"reasoningRemoved":{"prefix":999999999999u64}}),
+        ] {
+            h.push(&r, &event, None, "completed");
+        }
+        assert!(h.result()["推理移除"]["明细"].is_null());
+        for v in [[0, 0, 0, 0], [3, 0, 1, 2]] {
+            h.push(&r,&json!({"schema":1,"reasoningRemoved":{"prefix":v[0],"model":v[1],"boundary":v[2],"other":v[3]}}),None,"completed");
+        }
+        let counts = &h.result()["推理移除"];
+        assert_eq!(counts["已报告请求"], 2);
+        assert_eq!(counts["未报告请求"], 3);
+        assert_eq!(counts["涉及请求"], 1);
+        assert_eq!(counts["明细"]["移除条目"], 6);
+        assert_eq!(counts["明细"]["前缀不符"], 3);
     }
     #[test]
     fn decomposition() {

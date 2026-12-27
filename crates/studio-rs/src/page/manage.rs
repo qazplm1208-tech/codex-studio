@@ -314,6 +314,7 @@ pub fn settings_page(ctx: &App) -> Res<String> {
                     "studio_usage" => "home",
                     "studio_routes" => "routes",
                     "studio_resume" => "resume",
+                    "studio_computer" => "computer",
                     "studio_updates" => "updates",
                     "studio_cache" => "cache",
                     _ => continue,

@@ -9,8 +9,9 @@ const style=require('./style-contract.cjs')
 const variant=process.argv.includes('--custom')?'custom':'official'
 const dir=makeTrial('wake-up'),home=path.join(dir,'home'),cwd=path.join(dir,'project')
 for(const d of [home,cwd])fs.mkdirSync(d)
+// 本用例单独测 c11 的长间隔整理。首次预览与跨请求稳定性在 early-wire 中覆盖。
 const runtime=isolatedConfig(root,dir,variant,process.argv.includes('--classic')?{mode:'classic',idleTrim:true,midTurn:false,
- usageStats:true,cacheDiagnostics:true,resumeIdleMinutes:180,resumeMinTokens:160000,keepRounds:3,minTokens:950000,midTokens:950000}:{})
+ usageStats:true,cacheDiagnostics:true,resumeIdleMinutes:180,resumeMinTokens:160000,keepRounds:3,minTokens:950000,midTokens:950000}:{earlyPreview:false})
 const ctl=new Compact(runtime,dir)
 let phase='seed',thread,bridge,n=0,problem
 const tasks=[],snapshots=[],max=28

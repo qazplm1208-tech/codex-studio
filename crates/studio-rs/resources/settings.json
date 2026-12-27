@@ -195,6 +195,48 @@
         "minimum": 1,
         "maximum": 12,
         "description": "仅在成功创建新快照后清理过期备份。"
+      },
+      "earlyPreview": {
+        "type": "boolean",
+        "title": "首次发送前精简",
+        "description": "首次读取较长的工具结果时，先保存可回读的原文，再发送预览。已发前缀优先保持不变。"
+      },
+      "scopedAgents": {
+        "type": "boolean",
+        "title": "按需继承会话",
+        "description": "独立子任务优先只带任务说明和必要证据。共享会话和显式继承仍按原要求执行。"
+      },
+      "taskMemory": {
+        "type": "boolean",
+        "title": "任务记忆",
+        "description": "在本机按会话加密保存目标、约束、决策、结果、失败和待办。按需找回并核对文件是否变化。"
+      },
+      "quietComputer": {
+        "type": "boolean",
+        "title": "不打扰工作",
+        "description": "拦截 Studio 已识别的前台 Computer Use 操作，不自动换用真实键鼠。不会限制其他程序或命令行。"
+      },
+      "backgroundWeb": {
+        "type": "boolean",
+        "title": "独立网页",
+        "description": "使用独立的无界面 Edge。临时浏览数据不与日常浏览器共享，不接入登录会话。"
+      },
+      "backgroundControls": {
+        "type": "boolean",
+        "title": "窗口控件",
+        "description": "仅在完全访问下提供。每次都要由你选定后台窗口，默认只读，不支持时停下。"
+      },
+      "snapshotDelta": {
+        "type": "boolean",
+        "title": "只返回变化",
+        "description": "页面或控件没有变化时只返回版本标记。可随时请求完整状态。"
+      },
+      "backgroundIdleMinutes": {
+        "type": "integer",
+        "title": "空闲释放（分钟）",
+        "description": "连续空闲达到此时长，退出本次后台进程并释放网页和窗口授权。",
+        "minimum": 1,
+        "maximum": 30
       }
     },
     "required": [
@@ -227,7 +269,15 @@
       "resumeMinTokens",
       "checkStudioUpdates",
       "autoBackup",
-      "backupRetention"
+      "backupRetention",
+      "earlyPreview",
+      "scopedAgents",
+      "taskMemory",
+      "quietComputer",
+      "backgroundWeb",
+      "backgroundControls",
+      "snapshotDelta",
+      "backgroundIdleMinutes"
     ]
   },
   "layout": [
@@ -350,6 +400,14 @@
           "property": "lazyInputs"
         },
         {
+          "kind": "property",
+          "property": "earlyPreview"
+        },
+        {
+          "kind": "property",
+          "property": "scopedAgents"
+        },
+        {
           "kind": "tool",
           "tool": "studio_cache",
           "description": "分开查看净增长、旧前缀差额、校准误差和各间隔的实际命中率。"
@@ -377,9 +435,44 @@
           "property": "idleTrim"
         },
         {
+          "kind": "property",
+          "property": "taskMemory"
+        },
+        {
           "kind": "tool",
           "tool": "studio_resume",
           "description": "完整打开原会话，或预览一份精简笔记。"
+        }
+      ]
+    },
+    {
+      "kind": "group",
+      "title": "电脑操作",
+      "items": [
+        {
+          "kind": "property",
+          "property": "quietComputer"
+        },
+        {
+          "kind": "property",
+          "property": "backgroundWeb"
+        },
+        {
+          "kind": "property",
+          "property": "backgroundControls"
+        },
+        {
+          "kind": "property",
+          "property": "snapshotDelta"
+        },
+        {
+          "kind": "property",
+          "property": "backgroundIdleMinutes"
+        },
+        {
+          "kind": "tool",
+          "tool": "studio_computer",
+          "description": "核对请求码、选择窗口，或暂停全部后台操作。"
         }
       ]
     },
@@ -437,6 +530,14 @@
     "resumeMinTokens": 160000,
     "checkStudioUpdates": true,
     "autoBackup": true,
-    "backupRetention": 3
+    "backupRetention": 3,
+    "earlyPreview": true,
+    "scopedAgents": true,
+    "taskMemory": true,
+    "quietComputer": true,
+    "backgroundWeb": true,
+    "backgroundControls": true,
+    "snapshotDelta": true,
+    "backgroundIdleMinutes": 5
   }
 }

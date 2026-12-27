@@ -1,6 +1,6 @@
 [package]
 name = "codex-studio-runtime"
-version = "0.177.4-c11"
+version = "0.177.4-c12"
 edition = "2024"
 publish = false
 default-run = "StudioRuntime"
@@ -39,11 +39,12 @@ windows-sys = { version = "=0.61.2", features = [
  "Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_System_Threading",
  "Win32_System_Diagnostics_ToolHelp","Win32_System_ProcessStatus","Win32_System_RemoteDesktop","Win32_System_SystemInformation",
  "Win32_System_Memory","Win32_System_LibraryLoader","Win32_System_Console","Win32_Storage_FileSystem",
+ "Win32_System_Pipes", "Win32_System_JobObjects", "Win32_System_IO", "Win32_System_StationsAndDesktops",
  "Win32_Graphics_Gdi", "Win32_UI_Controls", "Win32_Security", "Win32_Networking_WinHttp", "Win32_System_WindowsProgramming", "Win32_System_Registry"
 ] }
 
-[dev-dependencies]
 tempfile = "=3.27.0"
+windows = { version = "=0.62.2", features = ["Win32_Foundation", "Win32_System_Com", "Win32_UI_Accessibility", "Win32_System_Ole", "Win32_System_Variant", "Win32_UI_WindowsAndMessaging"] }
 
 [profile.release]
 opt-level = 3

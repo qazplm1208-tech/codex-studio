@@ -6,7 +6,7 @@ const {setTimeout:delay}=require('node:timers/promises')
 const {Bridge}=require('./test-bridge.cjs')
 const {Compact,root,makeTrial,isolatedConfig}=require('./rust-archive-kit.cjs')
 const model='gpt-6.3-astra'
-function reply(res,n,item,meter){
+function reply(res,n,item,meter,transformations){
  const response={id:'local_reader_'+n,object:'response',model,created_at:Math.floor(Date.now()/1000),status:'in_progress',output:[]}
  const write=e=>res.write('event: '+e.type+'\ndata: '+JSON.stringify(e)+'\n\n')
  res.writeHead(200,{'Content-Type':'text/event-stream','Cache-Control':'no-cache'})
@@ -31,7 +31,7 @@ function reply(res,n,item,meter){
  item.status='completed'
  write({type:'response.output_item.done',output_index:0,item})
  const input=22000+n*360
- write({type:'response.completed',response:{...response,status:'completed',output:[item],
+ write({type:'response.completed',response:{...response,status:'completed',output:[item],input_transformations:transformations,
     usage:meter||{input_tokens:input,input_tokens_details:{cached_tokens:12800},output_tokens:36,total_tokens:input+36}}})
  res.end()
 }
@@ -56,7 +56,7 @@ async function play(options,route){
    const n=++data.received
    if(n>50)throw Error('合成回环请求次数超限')
    const next=await route(payload,n,data,req.headers)
-   reply(res,n,next,options.meter?.(n))
+   reply(res,n,next,options.meter?.(n),options.transformations?.(n))
   }catch(e){problem??=e;res.writeHead(500);res.end()}
  })
  try{
@@ -80,7 +80,7 @@ async function play(options,route){
   const started=await bridge.rpc('thread/start',{cwd,historyMode:'paginated',dynamicTools,...options.threadSettings})
   data.thread=started.thread.id
   if(options.started)await options.started(started,bridge)
-  await bridge.rpc('turn/start',{threadId:data.thread,model,effort:'medium',...options.turnSettings,input:[{type:'text',text:'本地阅读验证，禁止联网。',text_elements:[]}]})
+  await bridge.rpc('turn/start',{threadId:data.thread,model,effort:'medium',...options.turnSettings,input:[{type:'text',text:options.prompt||'本地阅读验证，禁止联网。',text_elements:[]}]})
   const end=Date.now()+40000
   while(!problem&&!data.events.some(([id])=>id===data.thread)&&Date.now()<end)await delay(30)
   if(problem)throw problem

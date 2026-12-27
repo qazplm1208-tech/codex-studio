@@ -23,7 +23,8 @@ const first=header+common
 const again=header.replace('0.47','0.25')+common.replace('第366行','本次新增功能点 第366行')
 const full=e=>typeof e?.text==='string'?Buffer.byteLength(e.text):0
 const single=(rows,i,data)=>rows.edits?.find(x=>x.index===i)?.text||data
-const base={mode:'hybrid',ingressMinTokens:0,dynamicBudget:true,protectPrefix:true,deduplicate:true,midTurn:false}
+// 固定 c11 策略验证相同行、重复进度与旧阈值。c12 新策略另测首次发送与高压前缀。
+const base={earlyPreview:false,mode:'hybrid',ingressMinTokens:0,dynamicBudget:true,protectPrefix:true,deduplicate:true,midTurn:false}
 
 async function prefix(p,id,options={}){
   const {window=700000,force=false}=options
@@ -179,7 +180,11 @@ async function main(){
     assert.ok((await prefix(p,'force',{force:true})).rewritten>0)
     p.configure({cacheFirst:false})
     assert.ok((await prefix(p,'compat')).rewritten>0)
-    await isolate(p)
+    p.configure({...base,cacheFirst:true,earlyPreview:true})
+const high=await prefix(p,'protected_at_pressure',{window:148000})
+assert.ok(high.anchored&&high.protected>0&&!high.rewritten,'高压时不得重写已发热前缀')
+assert.ok((await prefix(p,'manual',{force:true})).rewritten>0,'显式手动整理仍需生效')
+await isolate(p)
     await joined(p)
     await recall(p)
     const report={next}

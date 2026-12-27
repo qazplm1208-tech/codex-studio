@@ -286,13 +286,14 @@ impl Projector {
         let mid = docs.iter().any(|d| d.w.group == q.group);
         let resume = Resume::evaluate(q, &docs, cfg, &state, &plan, mid)?;
         let cut = !q.agent && !resume.hold && session.budget.allow(q, cfg, total, mid, state.force);
-        // 有可验证的热前缀而空间仍充裕时，只对新结果出手。高压力、手动整理和
+        // 已确认的热前缀优先保护。首次预览开启时不因窗口压力改写旧段，手动整理和
         // 长间隔恢复仍需独立核对来源和收益，不假定服务端缓存永不过期。
+        let pressure = total.saturating_mul(4) >= window.saturating_mul(3);
         let warm = cfg.cacheFirst
             && cfg.protectPrefix
             && plan.boundary > 0
             && !state.force
-            && total.saturating_mul(4) < window.saturating_mul(3);
+            && (cfg.earlyPreview && cfg.ingress() || !pressure);
         let mut protected = 0usize;
         if plan.boundary > 0 {
             for d in &mut docs {
@@ -312,13 +313,24 @@ impl Projector {
             if d.protected || d.old.is_some() || planned.contains(&d.seq) {
                 continue;
             }
+            // 只在第一次送出前处理已确认来源的长读取，不回改既有的模型历史。
+            let early = cfg.earlyPreview
+                && d.fresh
+                && d.captured
+                && d.w.read
+                && d.hidden.is_none()
+                && d.w.bytes >= 16 * 1024
+                && d.count >= cfg.ingressMinTokens
+                && crate::preview::early_candidate(d.text());
             if d.fresh
                 && cfg.ingress()
                 && tokens(d.raw()) > 1300
-                && (!d.w.read || tokens(d.raw()) > 12000)
+                && (early || !d.w.read || tokens(d.raw()) > 12000)
                 && decision_count < 48
                 && let Some(value) = render(d, "ingress", cfg.diagnosticPreview)
-                && session.policy.accepts(d, cfg, total, &value.text)
+                && (early && tokens(&value.text) * 2 < d.count
+                    || (!d.w.read || tokens(d.raw()) > 12000)
+                        && session.policy.accepts(d, cfg, total, &value.text))
             {
                 changes.push(value);
                 decision_count += 1;
@@ -362,7 +374,17 @@ impl Projector {
         if resume.verified && total <= window {
             changes.extend(crate::resume::select(&docs, cfg, q, floor, &planned, total));
         }
-        let mut notice = if cfg.ingress() && notify && !warm && !resume.hold {
+        // 自动小切会改写既有内容，折叠提示只附在新结果末尾。高压时仍可提示，
+        // 直到收到带有效阶段编号的 fold 调用，旧前缀与原件都要原样保留。
+        let can_offer = !warm
+            || pressure
+                && docs.last().is_some_and(|d| {
+                    d.w.index >= plan.boundary
+                        && d.w.index + 1 == count
+                        && d.w.group == q.group
+                        && !d.protected
+                });
+        let mut notice = if cfg.ingress() && notify && can_offer && !resume.hold {
             stage(&docs, cfg, q, &mut changes)
         } else {
             None

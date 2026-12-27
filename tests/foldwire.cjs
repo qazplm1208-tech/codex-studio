@@ -52,6 +52,11 @@ const service=http.createServer(async(req,res)=>{
     const tip=o.find(i=>i.text.includes('<live_compact_notice>'))
     console.log('工具结尾收到折叠提示',!!tip,'尾项',items.at(-1).type,'可折叠记录',compact.vault.list(threadId).map(x=>x.kind))
     if(tip){
+      const seen=requests.find(v=>v.o.length===3)?.o
+      assert.equal(seen?.length,3)
+      assert.deepEqual(o.slice(0,3),seen,'提示不得提前改写已发的旧阶段')
+      assert.equal(o.filter(x=>x.text.includes('<live_compact_notice>')).length,1)
+      assert.equal(tip.id,o.at(-1).id,'折叠提示只可以跟在本次新增结果末尾')
       const match=tip.text.match(/ids 为 (\[[^\]]+\])/)
       if(!match)throw Error('提示没有可用的折叠编号')
       return emit(res,n,'live_compact_context',{action:'fold',ids:JSON.parse(match[1]),summary:'阶段一的工具已完成；调用返回的 HTTP 503 仍需下一轮验证。原始证据在本地归档。'})

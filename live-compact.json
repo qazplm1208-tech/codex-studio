@@ -44,5 +44,13 @@
   "dynamicBudget": true,
   "idleTrim": true,
   "quotaFloor": 10,
-  "reduceIdleMemory": true
+  "reduceIdleMemory": true,
+  "earlyPreview": true,
+  "scopedAgents": true,
+  "taskMemory": true,
+  "quietComputer": true,
+  "backgroundWeb": true,
+  "backgroundControls": true,
+  "snapshotDelta": true,
+  "backgroundIdleMinutes": 5
 }

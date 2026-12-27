@@ -331,7 +331,7 @@ dependencies = [
 
 [[package]]
 name = "codex-studio-runtime"
-version = "0.177.4-c11"
+version = "0.177.4-c12"
 dependencies = [
  "base64",
  "chrono",
@@ -345,8 +345,10 @@ dependencies = [
  "sha2",
  "studio-archive",
  "studio-release",
+ "tempfile",
  "url",
  "uuid",
+ "windows",
  "windows-sys 0.61.2",
  "wmi",
  "zstd",

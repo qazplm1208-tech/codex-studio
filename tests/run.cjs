@@ -13,7 +13,7 @@ function main(){
  const args=process.argv.slice(2),full=args.includes('--integration')
  assert.ok(Number(process.versions.node.split('.')[0])>=24,'外部协议测试请使用 Node 24 或更高版本')
  const files=fs.readdirSync(__dirname).filter(x=>x.endsWith('.cjs')).map(x=>'tests/'+x)
- files.push('crates/studio-rs/resources/host.js')
+ files.push('crates/studio-rs/resources/host.js','crates/studio-rs/src/background/snapshot.js')
  for(const f of files)check(process.execPath,['--check',f])
  const config=path.resolve(process.env.LC_RUN_ROOT||path.join(root,'dist/Codex-0.177.4'))
  const runtime=path.resolve(process.env.LC_RUNTIME_EXE||path.join(config,'desktop/resources/app/StudioRuntime.exe'))
@@ -28,6 +28,8 @@ function main(){
  for(const [name,...flags] of [
    ['menu-test'],['access-test'],['access-default'],['access-default','--custom'],['route-signal'],['route-signal','--ws'],['rust-archive'],['rust-archive-recovery',...(args.includes('--stress')?['--stress']:[])],
    ['preview-integrity'],['tool-compact'],['economy'],['budget-test'],['resume-policy'],['resume-wire'],['resume-wire','--custom'],['edges'],['verify-context'],['delta-test'],
+   ['early-wire'],['early-wire','--custom'],['task-memory'],['task-memory','--custom'],['task-memory','--code'],['task-memory','--custom','--code'],
+   ['background-lifecycle',...(args.includes('--long-idle')?['--idle']:[])],['quiet-guard'],['quiet-guard','--custom'],['background-wire'],['background-wire','--custom'],['background-wire','--code'],['background-wire','--custom','--code'],
    ['workspace-read'],['workspace-read','--custom'],['workspace-read','--code'],['workspace-read','--custom','--code'],
  ['worker-tools'],['worker-tools','--custom'],['worker-reports'],['worker-reports','--custom'],['cache-evidence'],['cache-evidence','--custom'],
  ['transport-join'],['transport-join','--custom'],
@@ -48,6 +50,10 @@ function main(){
      test('compact-prefix','--history=fresh','--check-head',...flags,...variant)
    }
    test('compact-prefix','--history=upgrade','--check-head','--inline',...variant)
+   if(args.includes('--with-c11')||env.STUDIO_C11_ROOT){
+     assert.ok(env.STUDIO_C11_ROOT,'请为升级场景提供 STUDIO_C11_ROOT')
+     for(const flags of [[],['--changed-context']])test('compact-prefix','--history=c11','--check-head','--inline',...flags,...variant)
+   }
    if(args.includes('--with-c10')||env.STUDIO_C10_ROOT){
      assert.ok(env.STUDIO_C10_ROOT,'请为升级场景提供 STUDIO_C10_ROOT')
      for(const flags of [[],['--changed-context']])test('compact-prefix','--history=c10','--check-head','--inline',...flags,...variant)

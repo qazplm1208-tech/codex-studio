@@ -104,7 +104,11 @@ async function boot(kind){
      customSource??=isolatedConfig(root,trial,variant,{stableCompactPrefix:false})
      source=customSource
    }
-   if(kind==='previous'&&scenario==='c10'){
+   if(kind==='previous'&&scenario==='c11'){
+    assert.ok(process.env.STUDIO_C11_ROOT,'需要独立的 c11 对照载荷')
+    source=path.resolve(process.env.STUDIO_C11_ROOT)
+    assert.equal(JSON.parse(fs.readFileSync(path.join(source,'desktop/resources/app/package.json'),'utf8')).version,'0.177.4-c11')
+  }else if(kind==='previous'&&scenario==='c10'){
     assert.ok(process.env.STUDIO_C10_ROOT,'需要独立的 c10 对照载荷')
     source=path.resolve(process.env.STUDIO_C10_ROOT)
     assert.equal(JSON.parse(fs.readFileSync(path.join(source,'desktop/resources/app/package.json'),'utf8')).version,'0.177.4-c10')
@@ -222,12 +226,18 @@ function compareHead(){
  assert.equal(items.filter(x=>x.type==='compaction').length,1)
  const commonBytes=common?size(items.slice(0,common)):0
  console.log('压缩后首条',JSON.stringify({variant,scenario,trigger,stableOff,replacement,common,commonBytes}))
+ if(['c10','c11'].includes(scenario)){
+   assert.equal(common,0,'新工具契约不能用旧声明盖掉')
+   assert.notEqual(digest(items[0].tools),digest(before.input[0].tools),'未覆盖真实的工具变化')
+   assert.ok(JSON.stringify(items[0].tools).includes('remember'),'新窗口缺少任务记忆')
+   assert.ok(!JSON.stringify(before.input[0].tools).includes('"remember"'),'旧工具声明异常')
+ }
  if(stableOff){
    assert.equal(common,0,'关闭后应由上游重新生成窗口头')
  }else if(replacement){
    assert.ok(common<=2,'发生变化的开发者段不能复用旧版')
    assert.equal(items.filter(x=>x.role==='developer'&&x.content?.some(c=>c.text.includes(contextMark))).length,1,'新上下文缺失或重复')
- }else if(scenario==='upgrade'){
+ }else if(['upgrade','c10','c11'].includes(scenario)){
    assert.equal(common,0,'原版与 Studio 的工具声明不同，不可强行沿用')
    assert.notEqual(digest(items[0].tools),digest(before.input[0].tools),'未覆盖实际工具变化')
  }else{
@@ -252,7 +262,7 @@ function checkUsage(){
 }
 async function run(){
  await new Promise(ok=>server.listen(0,'127.0.0.1',ok))
- const initial=(scenario==='c10'||(fromC9&&scenario!=='c9-cross'))?'previous':scenario==='fresh'?'current':scenario==='first'?'first':['catalog','cross'].includes(scenario)?'catalog':'stock'
+ const initial=(scenario==='c11'||scenario==='c10'||(fromC9&&scenario!=='c9-cross'))?'previous':scenario==='fresh'?'current':scenario==='first'?'first':['catalog','cross'].includes(scenario)?'catalog':'stock'
  await boot(initial)
  const opt={cwd,historyMode:'paginated',model,dynamicTools:[{type:'function',name:'read_file',description:'读取固定合成样例',deferLoading:false,inputSchema:{type:'object',properties:{n:{type:'integer'}},additionalProperties:false,required:['n']}}]}
  if(scenario==='custom')opt.baseInstructions=custom

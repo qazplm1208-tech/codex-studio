@@ -193,7 +193,11 @@ impl Vault {
                 bytes INTEGER NOT NULL, beforeCount INTEGER NOT NULL, afterCount INTEGER NOT NULL, payload BLOB NOT NULL,
                 foldId TEXT, ts INTEGER NOT NULL, PRIMARY KEY(thread,ref), UNIQUE(thread,callId,visibleHash));
              CREATE INDEX IF NOT EXISTS archive_time ON archive(thread,ts DESC);
-             CREATE TABLE IF NOT EXISTS folds (
+             CREATE TABLE IF NOT EXISTS task_cards (
+           thread TEXT NOT NULL, id TEXT NOT NULL, body BLOB NOT NULL, stamp TEXT NOT NULL,
+           ts INTEGER NOT NULL, PRIMARY KEY(thread,id), UNIQUE(thread,stamp));
+         CREATE INDEX IF NOT EXISTS task_cards_time ON task_cards(thread,ts DESC);
+         CREATE TABLE IF NOT EXISTS folds (
                 thread TEXT NOT NULL, ref TEXT NOT NULL, members TEXT NOT NULL, summary BLOB NOT NULL,
                 ts INTEGER NOT NULL, PRIMARY KEY(thread,ref));"
         )?;
@@ -385,7 +389,7 @@ impl Vault {
     pub fn total_bytes(&self) -> Result<usize> {
         Ok(self
             .db
-            .prepare_cached("SELECT COALESCE(SUM(bytes),0) FROM archive")?
+            .prepare_cached("SELECT (SELECT COALESCE(SUM(bytes),0) FROM archive) + (SELECT COALESCE(SUM(length(body)),0) FROM task_cards)")?
             .query_row([], |r| r.get::<_, i64>(0))?
             .max(0) as usize)
     }

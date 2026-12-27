@@ -418,6 +418,10 @@ pub fn duplicates(docs: &[Doc], cfg: &Settings) -> Vec<Candidate> {
         if (doc.old.is_none() || doc.old_kind() == "basis") && doc.current.is_none() {
             exact.insert(key, doc);
             lines.extend(doc);
+        } else if doc.old_kind() == "ingress" && doc.current.is_some() {
+            // 预览有已核对的完整原件。只允许逐字相同的新结果复用它；
+            // 不把预览隐藏的中段当作模型见过的行，也不改写已发送的预览。
+            exact.entry(key).or_insert(doc);
         }
     }
     result

@@ -2,7 +2,7 @@
 // 宿主只提供浏览器消息和 DOM。本桥不统计数据、不决定图表和操作参数、不访问网络或文件。
 ;(()=>{
 const $=id=>document.getElementById(id),pending=new Map(),main=$('main'),parentWindow=window.parent
-let serial=0,origin='',ready=false,closed=false,route='',state={},generation=0,locked=false,poll,timer,observer
+let computerPage='',serial=0,origin='',ready=false,closed=false,route='',state={},generation=0,locked=false,poll,timer,observer
 const send=fields=>parentWindow.postMessage({jsonrpc:'2.0',...fields},origin&&origin!=='null'?origin:'*')
 function rpc(method,params,ms=240000){
  return new Promise((resolve,reject)=>{
@@ -73,9 +73,16 @@ async function render(view,next,silent=false,reuse=false){
  try{
    const data=await call('studio_view',{view,state:{...next,reuse}})
    if(id!==generation||closed)return
-   const focus=document.activeElement?.id
-   $('nav').innerHTML=data.nav;$('actions').innerHTML=data.actions;main.innerHTML=data.html
-   if(focus&&$(focus))$(focus).focus({preventScroll:true})
+   // 后台状态没变时不重排整个视图，保留键盘焦点和展开的说明。选窗清单不缓存。
+   const monitor=view==='computer'&&data.refreshMs>0
+   if(!(silent&&monitor&&route===view&&computerPage===data.html)){
+     const openHelp=route==='computer'&&view==='computer'&&main.querySelector('.quiet-view details[open]')
+     const focus=document.activeElement?.id
+     $('nav').innerHTML=data.nav;$('actions').innerHTML=data.actions;main.innerHTML=data.html
+     if(focus&&$(focus))$(focus).focus({preventScroll:true})
+     if(openHelp){const detail=main.querySelector('.quiet-view details');if(detail)detail.open=true}
+   }
+   computerPage=monitor?data.html:''
    if(route!==view&&!silent)window.scrollTo(0,0)
    route=view;state=next
    if(data.refreshMs)poll=setTimeout(function resume(){

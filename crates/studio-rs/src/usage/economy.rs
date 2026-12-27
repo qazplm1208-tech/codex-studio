@@ -206,7 +206,7 @@ pub(super) fn brief(
         "缓存异常数":s.errors,"忽略重复":s.dup,"忽略异常":errors.malformed,"无法读取的文件":errors.unreadable,
         "有前缀诊断的请求":coverage["有前缀诊断的请求"],"增长内未命中":health["增长内未命中"],
         "原前缀差额":health["原前缀差额"],"无法拆分":health["无法拆分"],
-        "新增输入":fresh,"未命中会话排行":hot(s)});
+        "推理移除":health["推理移除"],"新增输入":fresh,"未命中会话排行":hot(s)});
     if let Some(threads) = out["未命中会话排行"].as_array_mut() {
         threads.truncate(s.top);
     }

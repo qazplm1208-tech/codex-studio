@@ -39,7 +39,7 @@ async function one(root,round){
  for(const p of [home,cwd,lc])fs.mkdirSync(p)
  const version=JSON.parse(fs.readFileSync(path.join(root,'desktop/resources/app/package.json'),'utf8')).version
  assert.notEqual(JSON.parse(fs.readFileSync(path.join(root,'live-compact.json'),'utf8')).autoProbe,true)
- let turn,calls=0,toolCalls=0,previews=0,problems=[],lastSize=0
+ let turn,calls=0,toolCalls=0,previews=0,problems=[],lastSize=0,finalInputs=[]
  const server=http.createServer(async(req,res)=>{
    if(!req.url.endsWith('/responses')){res.writeHead(404);res.end();return}
    const chunks=[];for await(const bytes of req)chunks.push(bytes)
@@ -50,6 +50,7 @@ async function one(root,round){
    const body=req.headers['content-encoding']==='zstd'?zlib.zstdDecompressSync(raw):raw
    if(body.includes('[shadow:repeat:'))previews++
    lastSize=body.length
+  if(calls===69)finalInputs=JSON.parse(body).input
    const callTool=turn.tool&&turn.arrivals.length<=2
    answer(res,++calls,callTool)
  })
@@ -101,7 +102,14 @@ async function one(root,round){
    const seed=await send(true,22)
    for(let i=0;i<15;i++)withTool.push(await send(true,i+23))
    assert.deepEqual(problems,[]);assert.equal(toolCalls,32);assert.equal(calls,70);assert.ok(previews>0,'未观察到真实归档预览')
-   const measure=data=>Object.fromEntries(['submit','first','done'].map(k=>[k,stats(data.map(x=>x[k]))]))
+   if(version==='0.177.4-c12'){
+   const last=finalInputs.filter(x=>x.type==='function_call_output').map(x=>JSON.stringify(x.output))
+   assert.equal(last.length,32)
+   assert.ok(last[0].includes('[shadow:ingress:'),'首次读取应有可回读预览')
+   assert.equal(last.filter(x=>x.includes('[shadow:repeat:')).length,31,'完全相同的读取不应反复发同一份预览')
+   assert.equal(new Set(last.map(t=>t.match(/\[shadow:([^\]]+)\]/)?.[1])).size,32,'每次执行都应有独立的原文引用')
+  }
+  const measure=data=>Object.fromEntries(['submit','first','done'].map(k=>[k,stats(data.map(x=>x[k]))]))
    console.log(JSON.stringify({version,round,setup:+setup.toFixed(2),cold,seed,text:measure(text),withTool:measure(withTool),
      toolBytes:Buffer.byteLength(content),calls,toolCalls,previews,lastSize}))
  }finally{
