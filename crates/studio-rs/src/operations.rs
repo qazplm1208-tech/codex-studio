@@ -105,6 +105,22 @@ pub fn query(ctx: &App, a: &V) -> Res<V> {
         _ => Err("不支持该视图。".into()),
     }
 }
+/// 只有本进程原版主框架可请求导航。不接收真实 UUID，不启动第二个窗口。
+pub fn sidebar_call(ctx: &App, name: &str, a: &V) -> Res<V> {
+    #[cfg(feature = "storage")]
+    if matches!(name, "studio_open" | "studio_continue") {
+        settings::validate(name, a)?;
+        let copy = name == "studio_continue";
+        let id =
+            studio_storage::sidebar_target(&ctx.root, &ctx.home, &ctx.sqlite, &ctx.store, a, copy)?;
+        return Ok(json!({
+            "created":copy, "opened":false,
+            "thread":&crate::key("thread",&id)[..12], "localThreadId":id
+        }));
+    }
+    call(ctx, name, a)
+}
+
 pub fn call(ctx: &App, name: &str, a: &V) -> Res<V> {
     settings::validate(name, a)?;
     match name {
@@ -152,8 +168,8 @@ pub fn call(ctx: &App, name: &str, a: &V) -> Res<V> {
             let mut value = storage(ctx, name, a)?;
             value["notice"] = json!(match name {
                 "studio_export" => format!("已核验并导出至 {}", string(&value["target"])),
-                "studio_open" if flag(&value["opened"]) => "已请求打开原会话。".into(),
-                "studio_continue" if flag(&value["opened"]) => "已创建并打开新会话。".into(),
+                "studio_open" if flag(&value["requested"]) => "已请求打开原会话。".into(),
+                "studio_continue" if flag(&value["requested"]) => "已创建新会话并请求打开。".into(),
                 "studio_continue" => "笔记已写入新会话，请在历史记录中打开。".into(),
                 _ => "请从历史记录中打开原会话。".into(),
             });

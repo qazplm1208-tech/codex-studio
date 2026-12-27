@@ -265,19 +265,19 @@ fn open(root: &Path, home: &Path, sqlite: &Path, thread: &str) -> Result<()> {
         .map_err(|_| OPEN)?;
     Ok(())
 }
-pub(crate) fn reopen(
+pub(crate) fn resolve(
     root: &Path,
     home: &Path,
     sqlite: &Path,
     context: &Path,
     args: &Value,
     copy: bool,
-) -> Result<Value> {
+) -> Result<String> {
     if copy && args["accept"] != true {
         return Err("请先预览并确认精简笔记。");
     }
     let record = tasks::select(sqlite, args)?;
-    let id = if copy {
+    if copy {
         let preview = tasks::preview(root, home, context, &record, args)?;
         if args["digest"] != preview["digest"] {
             return Err("原会话有新进度，请重新预览笔记。");
@@ -289,13 +289,24 @@ pub(crate) fn reopen(
             context,
             &record,
             preview["note"].as_str().ok_or(CREATE)?,
-        )?
+        )
     } else {
-        record.id
-    };
-    let opened = open(root, home, sqlite, &id).is_ok();
-    if !opened && !copy {
+        Ok(record.id)
+    }
+}
+pub(crate) fn reopen(
+    root: &Path,
+    home: &Path,
+    sqlite: &Path,
+    context: &Path,
+    args: &Value,
+    copy: bool,
+) -> Result<Value> {
+    let id = resolve(root, home, sqlite, context, args, copy)?;
+    // 发出启动请求不代表现有窗口已经切换。只有主框架能确认实际选中的会话。
+    let requested = open(root, home, sqlite, &id).is_ok();
+    if !requested && !copy {
         return Err(OPEN);
     }
-    Ok(json!({"created":copy,"opened":opened,"thread":&tasks::sid(&id)[..12]}))
+    Ok(json!({"created":copy,"requested":requested,"opened":false,"thread":&tasks::sid(&id)[..12]}))
 }

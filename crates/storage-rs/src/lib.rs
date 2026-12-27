@@ -18,6 +18,22 @@ pub fn upgrade(old_root: &Path, directory: &Path, version: &str) -> Result<(), S
     backup::upgrade(old_root, directory, version).map_err(String::from)
 }
 
+/// 仅供本机主框架切换到用户点选的行。不要把原始标识加入通用查询、工具应答或日志。
+pub fn sidebar_target(
+    root: &Path,
+    home: &Path,
+    sqlite: &Path,
+    store: &Path,
+    args: &Value,
+    copy: bool,
+) -> Result<String, String> {
+    if !args["thread"].as_str().is_some_and(|id| id.len() == 12) {
+        return Err("请从接续任务列表选择会话。".into());
+    }
+    bridge::resolve(root, home, sqlite, &store.join("live-compact"), args, copy)
+        .map_err(String::from)
+}
+
 /// 与宿主的 MCP 应用操作同名，不提供任意路径、导入文本或模型请求能力。
 pub fn execute(
     root: &Path,

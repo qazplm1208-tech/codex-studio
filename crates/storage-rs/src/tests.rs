@@ -154,6 +154,42 @@ impl Lab {
 }
 
 #[test]
+fn sidebar_navigation_is_private_and_does_not_launch() {
+    let lab = Lab::new();
+    let (tid, _, _) = lab.setup_history();
+    let resolve = |args: Value, copy: bool| {
+        sidebar_target(&lab.root, &lab.home, &lab.sqlite, &lab.store, &args, copy)
+    };
+    let id = resolve(json!({"thread":&tid[..12]}), false).unwrap();
+    assert!(tasks::valid(&id));
+    assert_eq!(tasks::sid(&id), tid);
+    let list = lab.query(json!({"view":"tasks"})).unwrap();
+    assert!(!list.to_string().contains(&id));
+    assert!(resolve(json!({"thread":id}), false).is_err());
+    assert!(resolve(json!({"thread":&tid[..8]}), false).is_err());
+    assert!(resolve(json!({"thread":&tid[..12],"accept":false}), true).is_err());
+    assert!(
+        resolve(
+            json!({"thread":&tid[..12],"accept":true,"digest":"过期"}),
+            true
+        )
+        .is_err()
+    );
+    let db = Connection::open(lab.sqlite.join("state_5.sqlite")).unwrap();
+    let child: String = db
+        .query_row("SELECT child_thread_id FROM thread_spawn_edges", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert!(resolve(json!({"thread":&tasks::sid(&child)[..12]}), false).is_err());
+    // 夹具没有可启动程序；旧入口不能把一次解析当作用户已切换。
+    assert!(
+        lab.call("studio_open", json!({"thread":&tid[..12]}))
+            .is_err()
+    );
+}
+
+#[test]
 fn wal_incremental_export_and_integrity() {
     let lab = Lab::new();
     let config = lab.home.join("config.toml");
