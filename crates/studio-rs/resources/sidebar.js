@@ -21,7 +21,9 @@
     '#app-shell-sidebar button['+link+'][aria-expanded=false]:not(:hover){background-color:transparent!important}',
     '#app-shell-sidebar button['+link+']:hover{background-color:var(--color-background-secondary-ghost-hover,color-mix(in srgb,currentColor 5%,transparent))}',
     '#app-shell-sidebar button['+link+'][aria-current="page"]{background-color:color-mix(in srgb,currentColor 6.4%,transparent)}',
-    '#app-shell-sidebar button['+link+'] svg{flex:none;display:block}'
+    '#app-shell-sidebar button['+link+'] svg{flex:none;display:block}',
+    '[role=menu] button[data-codex-studio-feedback-item]{width:100%;text-align:start;-webkit-app-region:no-drag}',
+    '[role=menu] button[data-codex-studio-feedback-item]:is(:hover,:focus-visible){background:var(--color-background-secondary-ghost-hover)}'
   ].join('\n'))
   document.adoptedStyleSheets = [...document.adoptedStyleSheets, shellStyle]
   let entry, place, host, root, main, anchor, lastFocus, attached = false
@@ -74,6 +76,10 @@
     send:action=>call('studio_appearance',{action}),
     mark:applied=>host?.toggleAttribute('data-studio-glass',applied)
   })
+  const feedback = (
+    __STUDIO_FEEDBACK__
+  )({get:$,request:args=>call('studio_feedback',args),ask,toast:(...args)=>toast(...args)})
+  let feedbackEnabled=pack.feedbackEnabled, feedbackOrigin=false, priorPage
   function registerAppearance() {
     if (!attached || suspended || !pack.backgroundCss) return
     // 官方 Windows 主壳标识为 electron。登记还要求已经挂载原版导航，启动器排除 Dot 与 Skydive。
@@ -102,6 +108,49 @@
       registerAppearance()
     }
     visibility()
+  }
+  // 只响应用户在原版“最终回答”操作栏中打开的菜单。通过 aria-controls 精确关联；
+  // 不读取或复制回答、标题、用户输入，也不观察聊天内容的变化。
+  function replyMenu(event) {
+    if (!event.isTrusted || !feedbackEnabled || !appearanceReady || suspended || active()) return
+    if (event.type==='pointerdown' ? event.button!==0 : event.repeat || !['Enter',' ','ArrowDown'].includes(event.key)) return
+    const trigger=event.target.closest?.('#root main [data-local-conversation-final-assistant] .turn-action-controls[data-markdown-copy] button[aria-haspopup="menu"]')
+    if (!trigger) return
+    let frames=0
+    function attach(){
+      if (!trigger.isConnected || !feedbackEnabled || !appearanceReady || suspended || active()) return
+      const id=trigger.getAttribute('aria-controls')
+      const menu=id && document.getElementById(id)
+      if (trigger.getAttribute('aria-expanded')!=='true' || !menu?.matches?.('[role=menu][data-radix-menu-content][data-state=open]')) {
+        if (++frames<8) requestAnimationFrame(attach)
+        return
+      }
+      const sample=menu.querySelector('[role=menuitem]')
+      if (!sample || menu.querySelector('[data-codex-studio-feedback-item]'))return
+      const button=document.createElement('button')
+      button.type='button'
+      button.className=sample.className
+      button.setAttribute('role','menuitem')
+      button.setAttribute('data-codex-studio-feedback-item','')
+      button.setAttribute('aria-label','反馈给 Studio')
+      button.title='只打开反馈页，不附带回答内容。'
+      button.innerHTML='<span class="flex min-w-0 items-center gap-2 text-base"><svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5.5 3h9a3 3 0 0 1 3 3v6a3 3 0 0 1-3 3H9l-4 2.5V15a3 3 0 0 1-2.5-3V6a3 3 0 0 1 3-3Z"/><path d="M6.5 7.3h7m-7 3.5h4.5"/></svg>反馈给 Studio</span>'
+      button.addEventListener('click',e=>{
+        if(!e.isTrusted || !button.isConnected || !feedbackEnabled || !appearanceReady ||
+          suspended || active() || trigger.getAttribute('aria-controls')!==id) return
+        e.preventDefault();e.stopPropagation()
+        // 原版会在焦点归还给触发按钮时收起菜单，不模拟点击其余项目。
+        trigger.focus({preventScroll:true})
+        requestAnimationFrame(()=>{
+          if (suspended || active() || !feedbackEnabled || !appearanceReady)return
+          pointerFocus=trigger
+          feedbackOrigin=true
+          enter('feedback')
+        })
+      })
+      menu.append(button)
+    }
+    requestAnimationFrame(attach)
   }
   const toast = text => {
     if (!text || !active()) return
@@ -244,7 +293,12 @@
     return top
   }
   function back() {
-    if (enhanced && route === 'resume' && state.thread && !locked) {
+    if (route==='feedback' && feedback.back()) return
+    if (route==='feedback' && priorPage && !locked) {
+      const previous=priorPage
+      priorPage=null
+      void render(previous.route,previous.state,false,false,previous)
+    } else if (enhanced && route === 'resume' && state.thread && !locked) {
       void render('resume', {...state, thread:'', confirmed:false})
     } else leave(true)
   }
@@ -270,6 +324,8 @@
       const data = await readView(seq, {view,state:{...next,reuse}})
       if (!active() || seq !== generation) return
       enhanced = data.enhanced === true
+      const feedbackChanged=feedbackEnabled!==data.feedbackEnabled
+      feedbackEnabled=data.feedbackEnabled===true
       if (!enhanced) { tabPlaces.clear(); listPlace = null }
       const changed = route !== view
       if (changed || !silent || data.html !== lastMarkup) {
@@ -282,12 +338,17 @@
         const fromPreview = enhanced && !changed && view === 'resume' && state.thread && !next.thread
         const toPreview = enhanced && !changed && view === 'resume' && next.thread && !state.thread
         const paging = enhanced && !changed && view === 'resume' && focused?.closest('.pager,.task-pages')
-        if (changed || !$('nav').childElementCount) {
+        if (changed || feedbackChanged || !$('nav').childElementCount) {
           layout($('nav'),data.nav);layout($('actions'),data.actions)
+          if(!feedbackEnabled || !appearanceReady)$('feedback-entry')?.remove()
           revealTab()
         }
+        if (route==='feedback')feedback.detach()
+        if (view==='feedback' && changed && route)priorPage={route,state,top:scroll.scrollTop}
+        if (changed && view!=='feedback')priorPage=null
         layout(main,data.html)
-        const backLabel = enhanced && view === 'resume' && next.thread ? '返回接续任务列表' : '返回原页面'
+        if (view==='feedback' && feedbackEnabled && appearanceReady)feedback.mount(feedbackOrigin)
+        const backLabel = view==='feedback' && priorPage ? '返回上一个 Studio 页面' : enhanced && view === 'resume' && next.thread ? '返回接续任务列表' : '返回原页面'
         $('return').setAttribute('aria-label',backLabel)
         $('return').title = backLabel + ' (Esc)'
         if (view === 'settings' && data.revisions) {
@@ -298,7 +359,7 @@
           appearance.render()
         }
         let target = key ? $(key) : null
-        if (enhanced && navFocused && changed) target = $('nav').querySelector('[aria-current=page]') || $('actions').querySelector('.current')
+        if (enhanced && navFocused && changed) target = $('nav').querySelector('[aria-current=page]') || $('actions').querySelector('.current,[aria-current=page]')
         if (toPreview) target = main.querySelector('.taskbar button')
         if (paging) {
           const buttons = main.querySelectorAll('.task-pages button')
@@ -490,7 +551,8 @@
     if (!host) return
     generation++; clearTimeout(poll);clearTimeout(toastTimer);paused=false
     cancelDialog?.();flush();clearProgress();themeWatch.disconnect();abort?.abort()
-    retryAction=reading=listPlace=pointerFocus=null;tabPlaces.clear();enhanced=false
+    feedback.detach()
+    retryAction=reading=listPlace=pointerFocus=priorPage=null;tabPlaces.clear();enhanced=feedbackOrigin=false
     if (anchor) anchor.removeAttribute(on)
     document.getElementById('root')?.removeAttribute('data-studio-open')
     if (entry) {entry.removeAttribute('aria-current');entry.setAttribute('aria-expanded','false')}
@@ -502,11 +564,11 @@
     }
     lastFocus=null
   }
-  function enter() {
+  function enter(first='home') {
     if (active()) return leave(true)
     if (host) leave(false)
     const slot = document.querySelector('#root main')
-    if (!slot || !entry?.isConnected) return
+    if (!slot || (!entry?.isConnected && first!=='feedback')) return
     lastFocus=pointerFocus?.isConnected ? pointerFocus : document.activeElement
     pointerFocus=null
     anchor=slot;host=document.createElement('section')
@@ -519,7 +581,7 @@
     main=$('main')
     slot.append(host);slot.setAttribute(on,'')
     document.getElementById('root')?.setAttribute('data-studio-open','')
-    entry.setAttribute('aria-current','page');entry.setAttribute('aria-expanded','true')
+    entry?.setAttribute('aria-current','page');entry?.setAttribute('aria-expanded','true')
     setTheme();appearance.render();themeWatch.observe(document.documentElement,{attributes:true,attributeFilter:['class','style','data-theme']})
     abort=new AbortController()
     const signal=abort.signal
@@ -530,21 +592,33 @@
     root.addEventListener('click',e=>{
       e.stopPropagation()
       if (!e.isTrusted) return
+      const feedbackButton=e.target.closest?.('button[data-feedback]')
+      if (feedbackButton && route==='feedback') {void feedback.perform(feedbackButton);return}
       if (e.target.closest?.('#appearance-locate')) { appearance.locate(); return }
       const n=e.target.closest?.('button[data-bind],#copy-swarm')
       if(n) void act(n)
     },{signal})
     root.addEventListener('input',e=>{
       if (!e.isTrusted) return
+      if (route==='feedback'){feedback.input(e.target);return}
       if (['swarm-size','swarm-nested'].includes(e.target.id)) updateOrder()
       if (e.target.hasAttribute('data-thread-format')) {
         e.target.removeAttribute('aria-invalid')
         $('thread-error').hidden=true
       }
     },{signal})
-    root.addEventListener('change',e=>{if(e.isTrusted&&e.target.matches('[data-bind]'))void act(e.target)},{signal})
+    root.addEventListener('change',e=>{
+      if (!e.isTrusted)return
+      if (route==='feedback'){feedback.input(e.target);return}
+      if(e.target.matches('[data-bind]'))void act(e.target)
+    },{signal})
     root.addEventListener('keydown',e=>{
       if (!e.isTrusted || e.isComposing) return
+      if(route==='feedback' && e.key==='Enter' && e.target.id==='feedback-code'){
+        e.preventDefault();e.stopPropagation()
+        if(!e.repeat)void feedback.perform($('feedback-query'))
+        return
+      }
       if (e.key==='Escape' && !$('confirm')?.open) {e.preventDefault();e.stopPropagation();back();return}
       if (e.key==='Enter' && e.target.dataset.enter) {e.preventDefault();void act($(e.target.dataset.enter))}
       const pt=e.target.closest?.('[data-tip]')
@@ -572,7 +646,7 @@
     window.addEventListener('popstate',onNavigate,{signal})
     window.addEventListener('hashchange',onNavigate,{signal})
     $('return').focus({preventScroll:true})
-    void render('home',{})
+    void render(first,{})
   }
   // 仅观察导航的结构变化。消息流和命令输出不在观察范围内。
   let scheduled=false
@@ -647,9 +721,11 @@
   }
   if (document.documentElement) mount()
   else document.addEventListener('DOMContentLoaded',mount,{once:true})
+  document.addEventListener('pointerdown',replyMenu,{capture:true,passive:true})
+  document.addEventListener('keydown',replyMenu,{capture:true,passive:true})
   window.addEventListener('pagehide',()=>{
     suspended=true; appearanceReady=false
-    leave(false);appearance.stop();flush('all');navWatch.disconnect();windowType.disconnect()
+    leave(false);feedback.detach(true);appearance.stop();flush('all');navWatch.disconnect();windowType.disconnect()
     if (attached) emit(JSON.stringify({id:0,name:'suspended',args:{}}))
   })
   window.addEventListener('pageshow',e=>{

@@ -73,14 +73,16 @@ const MAX_RESULT: usize = 640 * 1024;
 const MAX_PICTURE_RESULT: usize = 4 * 1024 * 1024;
 const MAX_PAGES: usize = 8;
 const SIDEBAR: &str = include_str!("../../resources/sidebar.js");
-fn script(binding: &str, reply: &str, allow_appearance: bool) -> String {
+fn script(binding: &str, reply: &str, allow_appearance: bool, feedback_enabled: bool) -> String {
     // 原版可折叠左右栏，视口不等于主内容宽度。只将宽度断点改成以 Studio 容器为准。
     let css = include_str!("../../resources/studio.css")
         .replace(":root[data-theme=\"dark\"]", ":host([data-theme=\"dark\"])")
         .replace(":root", ":host")
         .replace("@media(max-width:", "@container(max-width:")
         + "\n"
-        + include_str!("../../resources/sidebar.css");
+        + include_str!("../../resources/sidebar.css")
+        + "\n"
+        + include_str!("../../resources/sidebar-feedback.css");
     let html = include_str!("../../resources/sidebar.html").replace("__STUDIO_VERSION__", VERSION);
     let background = if allow_appearance {
         include_str!("../../resources/sidebar-appearance.css")
@@ -88,9 +90,14 @@ fn script(binding: &str, reply: &str, allow_appearance: bool) -> String {
         ""
     };
     let payload = json!({
-        "binding":binding, "reply":reply, "css":css, "html":html, "backgroundCss":background
+        "binding":binding, "reply":reply, "css":css, "html":html, "backgroundCss":background,
+        "feedbackEnabled":allow_appearance && feedback_enabled
     });
     SIDEBAR
+        .replace(
+            "__STUDIO_FEEDBACK__",
+            include_str!("../../resources/sidebar-feedback.js"),
+        )
         .replace(
             "__STUDIO_APPEARANCE__",
             include_str!("../../resources/sidebar-appearance.js"),
@@ -104,6 +111,47 @@ struct Request {
     id: u64,
     name: String,
     args: V,
+}
+// 参数结构在独立通道和服务操作各检查一次。界面不能传递路径、任意目标地址或请求头。
+fn permitted_feedback(args: &V) -> bool {
+    let Some(map) = args.as_object() else {
+        return false;
+    };
+    let fields = |allowed: &[&str]| {
+        map.keys()
+            .all(|k| k == "action" || allowed.contains(&k.as_str()))
+    };
+    let accepted = args["accept"] == true;
+    match args["action"].as_str() {
+        Some("status" | "draft") => map.len() == 1,
+        Some("clear") => accepted && fields(&["accept"]),
+        Some("save" | "preview") => args["body"].is_string() && fields(&["kind", "title", "body"]),
+        Some("send" | "export") => {
+            accepted
+                && args["digest"].is_string()
+                && args["body"].is_string()
+                && fields(&["kind", "title", "body", "digest", "accept"])
+        }
+        Some("diagnostics") => {
+            map.len() == 2
+                && args["items"].as_array().is_some_and(|list| {
+                    (1..=3).contains(&list.len())
+                        && list.iter().all(|item| {
+                            matches!(item.as_str(), Some("version" | "performance" | "usage"))
+                        })
+                })
+        }
+        Some("lookup") => map.len() == 2 && args["code"].is_string(),
+        Some("reveal") => map.len() == 2 && args["id"].is_string(),
+        Some("forget") => map.len() == 3 && args["id"].is_string() && accepted,
+        Some("result") => {
+            map.len() == 4
+                && accepted
+                && args["code"].is_string()
+                && matches!(args["result"].as_str(), Some("resolved" | "open"))
+        }
+        _ => false,
+    }
 }
 fn decode(text: &str) -> Option<Request> {
     if text.len() > MAX_REQUEST {
@@ -122,6 +170,9 @@ fn decode(text: &str) -> Option<Request> {
                 && req.args["hidden"].is_boolean()
                 && req.args.as_object()?.len() == 1);
         return ok.then_some(req);
+    }
+    if req.name == "studio_feedback" {
+        return (cfg!(feature = "storage") && permitted_feedback(&req.args)).then_some(req);
     }
     if req.name == "studio_appearance" {
         let allowed = cfg!(feature = "storage")
@@ -168,10 +219,12 @@ enum Scope {
     Ordinary,
     AppearanceRead,
     AppearanceEdit,
+    Feedback,
 }
 impl Request {
     fn scope(&self) -> Scope {
         match self.name.as_str() {
+            "studio_feedback" => Scope::Feedback,
             "studio_appearance" if self.args["action"] == "state" => Scope::AppearanceRead,
             "studio_appearance" => Scope::AppearanceEdit,
             "studio_revision" if self.args["id"] == "V01" => Scope::AppearanceEdit,
@@ -190,8 +243,16 @@ enum Signal {
 }
 fn dispatch(ctx: &App, req: &Request) -> Res<V> {
     let mut value = operations::sidebar_call(ctx, &req.name, &req.args)?;
-    if req.name == "studio_view" && req.args["view"] == "settings" {
-        value["revisions"] = json!(crate::page::revision_controls(ctx));
+    if req.name == "studio_view" {
+        let enabled = crate::revisions::enabled(ctx, "F03");
+        value["feedbackEnabled"] = json!(enabled);
+        if enabled {
+            let entry = crate::page::feedback_entry(req.args["view"] == "feedback");
+            value["actions"] = json!(entry + crate::string(&value["actions"]));
+        }
+        if req.args["view"] == "settings" {
+            value["revisions"] = json!(crate::page::revision_controls(ctx));
+        }
     }
     Ok(value)
 }

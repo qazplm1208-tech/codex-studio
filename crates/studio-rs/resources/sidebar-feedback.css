@@ -1,0 +1,32 @@
+/* 沿用原版窗口中的组件、字号和状态色；不改变聊天区。 */
+.feedback-entry{display:inline-flex;align-items:center;gap:6px;padding:0 10px;min-height:33px;border-radius:8px;color:var(--muted);font-size:var(--body)}
+.feedback-entry:is(:hover,[aria-current=page]){color:var(--ink);background:var(--soft)}
+#feedback-panel .btn.primary:not(:disabled):hover,#confirm .btn.primary:not(:disabled):hover{background:var(--key);color:var(--onkey)}
+.feedback-pane{margin-top:22px}
+#feedback-service{margin:0 0 18px}
+#feedback-body{display:block;resize:vertical;width:100%;min-height:124px;max-height:45vh;line-height:1.65;margin:10px 0 7px;padding:12px 14px;background:var(--card);border:1px solid var(--stroke);border-radius:12px;color:var(--ink);font:inherit}
+#feedback-body:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+#feedback-input-help{flex:1;min-width:min(100%,220px)}
+#feedback-count{font-variant-numeric:tabular-nums;white-space:nowrap}
+.feedback-diagnostics{margin:22px 0 0;padding:0;min-width:0;border:none}
+.feedback-diagnostics legend{font-weight:600;padding:0;margin-bottom:10px}
+.feedback-diagnostics .line{gap:10px 24px}
+.feedback-diagnostics .checkbox{font-size:inherit}
+.feedback-actions{margin-top:16px}
+#feedback-markdown{margin-bottom:8px;max-height:42vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}
+.feedback-lookup-line{margin-top:14px}
+#feedback-code{flex:1;min-width:min(190px,100%);font-family:var(--font-mono,monospace)}
+#feedback-receipt,#feedback-list-title{margin-top:18px}
+#feedback-message{margin-top:10px;white-space:pre-wrap;overflow-wrap:anywhere}
+#feedback-notice{white-space:pre-wrap;user-select:text}
+#feedback-receipts .row{padding-inline:0;flex-wrap:wrap}
+#feedback-receipts .muted{min-width:150px}
+@container(max-width:400px){
+  .feedback-entry{padding-inline:6px;font-size:13px}
+  .feedback-entry svg{display:none}
+  .feedback-actions>.btn.primary{width:100%;justify-content:center}
+  #feedback-code{flex-basis:100%}
+}
+@container(max-width:285px){
+  .studio-top:has(.feedback-entry) #progress{position:absolute;inset-inline-start:12px;top:38px;z-index:10;padding:5px 8px;background:var(--bg);max-width:92%;margin:0}
+}

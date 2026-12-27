@@ -21,6 +21,7 @@ pub fn document() -> String {
         .replace("/* STUDIO_SCRIPT */", &script)
 }
 mod computer;
+mod feedback;
 mod interval;
 mod manage;
 mod performance;
@@ -29,6 +30,9 @@ mod route;
 mod savings;
 mod swarm;
 pub(crate) use manage::revision_controls;
+pub(crate) fn feedback_entry(active: bool) -> String {
+    feedback::entry(active)
+}
 fn esc(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
@@ -357,6 +361,7 @@ pub fn render(ctx: &App, view: &str, state: &V) -> Res<V> {
         "updates" => manage::updates(ctx, state, &mut refresh),
         "swarm" => swarm::view(ctx),
         "settings" => manage::settings_page(ctx),
+        "feedback" if crate::revisions::enabled(ctx, "F03") => Ok(feedback::page()),
         _ => return Err("未提供该页。".into()),
     };
     let html = match result {

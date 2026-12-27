@@ -249,7 +249,12 @@ impl<W: Write> Controller<W> {
                 if !data["error"].is_null() {
                     return self.unlink(&sid, true);
                 }
-                let source = script(&self.binding, &self.reply, self.allow_appearance);
+                let source = script(
+                    &self.binding,
+                    &self.reply,
+                    self.allow_appearance,
+                    crate::revisions::enabled(&self.app, "F03"),
+                );
                 self.send(
                     "Runtime.evaluate",
                     json!({"expression":source,"contextId":p.context,

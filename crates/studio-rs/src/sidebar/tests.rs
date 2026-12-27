@@ -34,13 +34,14 @@ fn skips_oversize_frame_and_recovers() {
 }
 #[test]
 fn only_compiled_assets_in_isolated_world() {
-    let js = script("__one", "__two", true);
+    let js = script("__one", "__two", true, true);
     assert!(js.contains("attachShadow({mode:'closed'})"));
     assert!(js.contains("isTrusted") && js.contains("data-codex-studio-entry"));
     for text in [
         "__STUDIO_PAYLOAD__",
         "__STUDIO_VERSION__",
         "__STUDIO_APPEARANCE__",
+        "__STUDIO_FEEDBACK__",
         "http://127.0.0.1",
         "postMessage(",
         "document.cookie",
@@ -65,7 +66,7 @@ fn dot_and_skydive_never_receive_the_glass_sheet() {
     let mut dot = Command::new("ChatGPT.exe");
     dot.args(["--single-argument", "codex://dots"]);
     assert!(!appearance_supported(&dot));
-    let source = script("__one", "__two", false);
+    let source = script("__one", "__two", false, false);
     assert!(!source.contains("--studio-art-side:"));
 }
 
@@ -87,4 +88,30 @@ fn appearance_accepts_only_fixed_local_actions() {
     }
     assert_eq!(MAX_RESULT, 640 * 1024);
     assert_eq!(MAX_REQUEST, 32 * 1024);
+}
+#[test]
+fn feedback_is_limited_to_the_named_private_operations() {
+    let valid = |args: V| {
+        let packet = json!({"id":4,"name":"studio_feedback","args":args});
+        decode(&packet.to_string()).is_some()
+    };
+    for sample in [
+        json!({"action":"status"}),
+        json!({"action":"preview","kind":"feature","body":"本机合成反馈"}),
+        json!({"action":"diagnostics","items":["version","performance","usage"]}),
+        json!({"action":"export","body":"合成","digest":"演练","accept":true}),
+    ] {
+        assert_eq!(valid(sample), cfg!(feature = "storage"));
+    }
+    for sample in [
+        json!({"action":"send","body":"合成","digest":"演练"}),
+        json!({"action":"export","body":"合成","digest":"演练","accept":true,"path":"untrusted"}),
+        json!({"action":"preview","body":"合成","url":"untrusted"}),
+        json!({"action":"diagnostics","items":["chat"]}),
+        json!({"action":"result","code":"合成","result":"open","accept":false}),
+        json!({"action":"status","header":"untrusted"}),
+        json!({"action":"publish"}),
+    ] {
+        assert!(!valid(sample))
+    }
 }
