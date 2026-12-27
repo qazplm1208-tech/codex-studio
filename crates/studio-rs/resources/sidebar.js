@@ -389,6 +389,7 @@
         if (view==='feedback' && changed && route)priorPage={route,state,top:scroll.scrollTop}
         if (changed && view!=='feedback')priorPage=null
         layout(main,data.html)
+        if(enhanced && view==='cache')cacheAmounts(main)
         // 回答菜单发起的整次访问不记落点；期间从其他页手动再进反馈，仍按普通表单提示。
         if (view==='feedback' && feedbackEnabled && appearanceReady)feedback.mount(feedbackOrigin && !priorPage)
         const backLabel = view==='feedback' && priorPage ? '返回上一个 Studio 页面' : enhanced && view === 'resume' && next.thread ? '返回接续任务列表' : '返回原页面'
@@ -432,6 +433,17 @@
   }
   function value(node) {
     return node.type==='checkbox' ? node.checked : node.type==='number' ? node.valueAsNumber : node.value.trim()
+  }
+  function cacheAmounts(container){
+    const parts=container.querySelector('.cache-parts')
+    if(!parts)return
+    parts.classList.add('cache-amounts')
+    // 只量 Studio 自己生成的数字长度；较长的完整数值优先独占一行。
+    for(const amount of parts.querySelectorAll('strong')){
+      const length=amount.textContent.length
+      if(length>14)amount.style.setProperty('--amount-chars',String(length))
+      if(length>20)parts.classList.add('long-total')
+    }
   }
   function validThread(field) {
     const id = field.value.trim().toLowerCase()

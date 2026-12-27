@@ -105,6 +105,13 @@ button[aria-pressed=true]{color:var(--ink)}
  .headline .stat strong{font-size:18px}
 }
 @container (max-width:355px){
+ .cache-amounts{grid-template-columns:minmax(0,1fr);gap:12px;container-type:inline-size}
+ .cache-amounts.long-total{margin-inline:-10px}
+ .cache-amounts>div{min-width:0;display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 8px}
+ .cache-amounts>div>span{flex:0 0 100%;min-width:0}
+ .cache-amounts :is(strong,small){flex:none;max-width:100%;overflow-wrap:normal;word-break:normal;white-space:nowrap;font-variant-numeric:tabular-nums}
+ .cache-amounts strong{font-size:clamp(11px,calc(162cqi / var(--amount-chars,1)),15px);overflow:auto;scrollbar-width:thin}
+ .cache-amounts small{margin-inline-start:auto;text-align:end}
  .filters>.segment{display:flex;flex-wrap:wrap;overflow:visible;width:100%}
  .filters>.segment button{flex:1 0 28%;padding-inline:3px}
  .filters input[type=text],.filters input[type=date]{min-width:0;width:100%;flex-basis:100%}

@@ -207,6 +207,23 @@ test('F05 只记住当前窗口四个允许的页签及整数滚动位置，不�
   c.returnEnabled=false
   assert.equal(remember(),undefined)
 })
+test('F02 窄窗缓存拆分按整串数字布局，不改读数或百分比',()=>{
+  const arrange=controller('cacheAmounts',{})
+  assert.match(source,/if\(enhanced && view==='cache'\)cacheAmounts\(main\)/)
+  for(const value of ['0','222,178','123,456,789,012,345','9,223,372,036,854,775,807','18,446,744,073,709,551,615']){
+    const classes=new Set(),styles=new Map()
+    const item={textContent:value,style:{setProperty:(k,v)=>styles.set(k,v)}}
+    const parts={classList:{add:name=>classes.add(name)},querySelectorAll:selector=>{
+      assert.equal(selector,'strong')
+      return [item]
+    }}
+    arrange({querySelector:selector=>selector==='.cache-parts'?parts:null})
+    assert.equal(item.textContent,value)
+    assert.ok(classes.has('cache-amounts'))
+    assert.equal(classes.has('long-total'),value.length>20)
+    assert.equal(styles.get('--amount-chars'),value.length>14?String(value.length):undefined)
+  }
+})
 test('F05 与页内导航分开；无论 F02 开关，冷启归顶，同窗重开仅复用滚动位置',()=>{
   for(const enhanced of [false,true]){
     const c={enhanced,route:'',tabPlaces:new Map()}
@@ -299,7 +316,7 @@ function simulatedWindow(){
         enhanced:true,refreshMs:args.view==='performance'?3000:0}
     }
   }
-  for(const name of ['returnPreference','lastPlace','readView','position','render','enter','leave','back','schedule','ask','act','replyMenu']){
+  for(const name of ['returnPreference','lastPlace','readView','position','cacheAmounts','render','enter','leave','back','schedule','ask','act','replyMenu']){
     c[name]=controller(name,c)
   }
   return c
