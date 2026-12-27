@@ -88,6 +88,11 @@ fn parse(raw: &[u8]) -> Res<(V, V)> {
     let m = all.as_object().ok_or("设置格式无效。")?;
     let mut val = PREFS["defaults"].clone();
     for (k, v) in m {
+        // 旧轻量档沿用脚本内存策略，不再限制 GPU 预算。读取时不回写用户配置。
+        if k == "performanceMode" && v == "light" {
+            val[k] = json!("balanced");
+            continue;
+        }
         if let Some(spec) = PREFS["schema"]["properties"].get(k)
             && matches(spec, v)
         {
@@ -144,6 +149,17 @@ mod tests {
     #[test]
     fn validate_fields() {
         let m = &PREFS["defaults"];
+        assert_eq!(m["performanceMode"], "full");
+        let (raw, values) = parse(br#"{"performanceMode":"light"}"#).unwrap();
+        assert_eq!(raw["performanceMode"], "light");
+        assert_eq!(values["performanceMode"], "balanced");
+        assert!(
+            validate(
+                "studio_settings_update",
+                &json!({"set":{"performanceMode":"light"}})
+            )
+            .is_err()
+        );
         assert_eq!(m.as_object().unwrap().len(), 41);
         for option in [
             "briefAgentReports",

@@ -10,6 +10,8 @@ fs.copyFileSync(path.join(root,'desktop','Codex Studio.exe'),launcher,fs.constan
 recordTestProgram(launcher)
 const pref=()=>JSON.parse(fs.readFileSync(ctx.prefs,'utf8'))
 const initial=pref()
+assert.equal(ctx.settings().performanceMode,'balanced')
+assert.throws(()=>ctx.settings({performanceMode:'light'}))
 function run(args,success=true){
  const p=cp.spawnSync(launcher,['--revision',...args],{env:ctx.env,cwd:ctx.root,windowsHide:true,timeout:6000,encoding:'utf8'})
  assert.ifError(p.error)

@@ -241,11 +241,10 @@
       "performanceMode": {
         "type": "string",
         "title": "桌面性能模式",
-        "description": "均衡：减少脚本堆的空闲占用；轻量：同时缩减图形缓存预算；原样：使用官方默认参数。退出所有 Studio 窗口及托盘后重新打开生效。",
+        "description": "原样：使用官方默认参数。省内存：降低脚本引擎的内存占用，可能增加启动等待和 CPU 用时。完全退出 Studio 和托盘后重开生效。",
         "enum": [
-          "balanced",
-          "light",
-          "full"
+          "full",
+          "balanced"
         ]
       },
       "performanceHistory": {
@@ -585,7 +584,7 @@
     "backgroundControls": true,
     "snapshotDelta": true,
     "backgroundIdleMinutes": 5,
-    "performanceMode": "balanced",
+    "performanceMode": "full",
     "performanceHistory": true,
     "agentSwarm": true
   }

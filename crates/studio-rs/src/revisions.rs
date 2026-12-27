@@ -26,7 +26,7 @@ const CATALOG: &[Entry] = &[
         id: "B01",
         default_on: true,
         title: "原版窗口调优",
-        description: "关闭后使用原版的内存与图形缓存预算，保留已选模式。",
+        description: "关闭后使用官方默认参数，保留你选择的窗口模式。",
         restart: true,
     },
     Entry {

@@ -53,7 +53,7 @@
   "backgroundControls": true,
   "snapshotDelta": true,
   "backgroundIdleMinutes": 5,
-  "performanceMode": "balanced",
+  "performanceMode": "full",
   "performanceHistory": true,
   "agentSwarm": true
 }

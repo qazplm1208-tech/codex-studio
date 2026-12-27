@@ -536,20 +536,13 @@ pub fn launch_plan_with_profile(
         mkdir(&data)?;
         cmd.env("CODEX_ELECTRON_USER_DATA_PATH", &data)
             .arg(format!("--user-data-dir={}", data.display()));
-        // 只调整原版的缓存预算；不降低纹理精度、不改字体或缩放，不禁用 GPU。
-        if tune && !stock && crate::revisions::enabled(ctx, "B01") {
-            match string(&ctx.config()?["performanceMode"]) {
-                "balanced" => {
-                    cmd.arg("--js-flags=--optimize-for-size");
-                }
-                "light" => {
-                    cmd.args([
-                        "--js-flags=--optimize-for-size",
-                        "--force-gpu-mem-available-mb=128",
-                    ]);
-                }
-                _ => {}
-            }
+        // 只有用户选择省内存时才传脚本参数。不降低纹理精度或改变 GPU 预算。
+        if tune
+            && !stock
+            && crate::revisions::enabled(ctx, "B01")
+            && string(&ctx.config()?["performanceMode"]) == "balanced"
+        {
+            cmd.arg("--js-flags=--optimize-for-size");
         }
         if mode == "skydive" {
             cmd.arg("--open-skydive");

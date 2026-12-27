@@ -126,7 +126,7 @@ async function run(){
     else assert.ok(Object.hasOwn(native.values,item.property))
   }
  }
- assert.equal(native.values.performanceMode,'balanced')
+ assert.equal(native.values.performanceMode,'full')
  assert.equal(native.values.agentSwarm,true)
  for(const view of ['performance','swarm']){
    const part=await call('studio_view',{view,state:{}})
