@@ -450,10 +450,19 @@ fn render_revisions(data: &V) -> String {
             );
             continue;
         }
-        let when = if flag(&item["restart"]) {
-            "重启应用后生效。"
+        // 即时应用的外观与联网开关，不应再标作“下次进入页面”。引擎项依各自的处理时机说明。
+        let fallback = match id.as_str() {
+            "V02" | "V03" | "F04" | "N01" => "",
+            "B03" => "从下一次读取生效。",
+            "B04" => "下一次压缩、新会话或重新打开会话后生效。",
+            "B05" => "下一次任务生效。",
+            _ if flag(&item["restart"]) => "重启应用后生效。",
+            _ => "下次进入页面生效。",
+        };
+        let when = if fallback.is_empty() {
+            String::new()
         } else {
-            "下次进入页面生效。"
+            format!(" {}", esc(label(&item["effect"], fallback)))
         };
         let mut action =
             json!({"call":"studio_revision","args":{"id":item["id"],"enabled":!enabled}});
@@ -471,7 +480,7 @@ fn render_revisions(data: &V) -> String {
         let binding = bind(&action);
         let _ = write!(
             body,
-            r#"<div class="row"><div><h3><label for="revision-{id}">{id} · {title}</label></h3><p id="revision-tip-{id}">{desc} {when}</p></div><label class="switch"><input id="revision-{id}" type="checkbox" role="switch" aria-label="{title}" aria-describedby="revision-tip-{id}" {binding} {checked}></label></div>"#
+            r#"<div class="row"><div><h3><label for="revision-{id}">{id} · {title}</label></h3><p id="revision-tip-{id}">{desc}{when}</p></div><label class="switch"><input id="revision-{id}" type="checkbox" role="switch" aria-label="{title}" aria-describedby="revision-tip-{id}" {binding} {checked}></label></div>"#
         );
     }
     body += "</div>";
@@ -497,6 +506,28 @@ fn one_appearance_switch_with_a_shortcut_in_revisions() {
     assert!(!after.contains("glass-reset"));
     assert!(after.contains("V01 · 浅色背景") && after.contains("前往外观"));
     assert!(!after.contains("studio_appearance"));
+}
+#[cfg(test)]
+#[test]
+fn timing_does_not_mislabel_the_active_switch() {
+    let html = render_revisions(&json!({"items":[
+        {"id":"B01","description":"启动参数。","restart":true},
+        {"id":"B02","description":"按需统计。"},
+        {"id":"B03","description":"按页复用。","effect":"下一次读取生效，保留 <旧内容>。"},
+        {"id":"B04","description":"长任务风格。"},
+        {"id":"B05","description":"回查原话。"},
+        {"id":"V02","description":"浅色背景衔接。"},
+        {"id":"V03","description":"局部柔和过渡。","effect":"仅用于浅色窗口。"},
+        {"id":"F04","description":"阅读宽度。"},
+        {"id":"N01","description":"暂停收发。"}
+    ]}));
+    assert_eq!(html.matches("下次进入页面生效。").count(), 1);
+    assert!(html.contains("启动参数。 重启应用后生效。"));
+    assert!(html.contains("按需统计。 下次进入页面生效。"));
+    assert!(html.contains("按页复用。 下一次读取生效，保留 &lt;旧内容&gt;。"));
+    assert!(html.contains("长任务风格。 下一次压缩、新会话或重新打开会话后生效。"));
+    assert!(html.contains("回查原话。 下一次任务生效。"));
+    assert!(html.contains("局部柔和过渡。</p>"));
 }
 pub fn settings_page(ctx: &App) -> Res<String> {
     let data = operations::preferences(ctx)?;
