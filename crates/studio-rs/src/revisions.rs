@@ -50,6 +50,13 @@ const CATALOG: &[Entry] = &[
         description: "每次仍按原权限重新读取。同一轮内已有完整相同页面时，用标记代替重复正文。显式要求全文仍可重发。",
         restart: false,
     },
+    Entry {
+        id: "B04",
+        default_on: false,
+        title: "长任务答复风格（实验）",
+        description: "仅对默认风格的长任务或压缩检查点加短提示，不修改引文。样本每次触发多 19 个输入 Token，效果尚未证实。默认关闭。",
+        restart: false,
+    },
     #[cfg(feature = "storage")]
     Entry {
         id: "F03",
@@ -176,6 +183,8 @@ pub(crate) fn change(ctx: &App, id: &str, on: bool) -> Res<V> {
         "仅用于浅色窗口。"
     } else if id == "B03" {
         "从下一次读取生效，已发送的内容不改写。"
+    } else if id == "B04" {
+        "下一次任务生效。"
     } else {
         "下次打开相关页面时生效。"
     };

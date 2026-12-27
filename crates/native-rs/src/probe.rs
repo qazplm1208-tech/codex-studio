@@ -163,3 +163,7 @@ pub(crate) fn main(){
 #[cfg(test)]
 #[path = "cache_sample.rs"]
 mod cache_sample;
+
+#[cfg(test)]
+#[path = "style_sample.rs"]
+mod style_sample;

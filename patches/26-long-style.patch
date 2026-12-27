@@ -1,0 +1,170 @@
+diff --git a/codex-rs/core/src/lib.rs b/codex-rs/core/src/lib.rs
+--- a/codex-rs/core/src/lib.rs
++++ b/codex-rs/core/src/lib.rs
+@@ -11,6 +11,7 @@
+ mod studio_background;
+ mod studio_efficiency;
+ mod studio_read;
++mod studio_style;
+ mod studio_usage;
+ mod studio_diagnostics;
+ mod studio_budget;
+diff --git a/codex-rs/core/src/session/turn.rs b/codex-rs/core/src/session/turn.rs
+--- a/codex-rs/core/src/session/turn.rs
++++ b/codex-rs/core/src/session/turn.rs
+@@ -2181,6 +2181,7 @@
+     if incremental_tools {
+         refresh_studio_base(&mut input, &base_instructions, &step_context.settings.model_info.slug);
+     }
++    crate::studio_style::insert(&mut input, &base_instructions, step_context, &step_context.settings.model_info.slug);
+     Prompt {
+         input,
+         tools: if incremental_tools {
+diff --git a/codex-rs/core/src/compact_remote_v2_attempt.rs b/codex-rs/core/src/compact_remote_v2_attempt.rs
+--- a/codex-rs/core/src/compact_remote_v2_attempt.rs
++++ b/codex-rs/core/src/compact_remote_v2_attempt.rs
+@@ -92,7 +92,9 @@
+         context: &StepContext,
+         model: &str,
+     ) -> Arc<Prompt> {
+-        if self.incremental_base.is_none() && self.tools.is_none() {
++        if self.incremental_base.is_none() && self.tools.is_none()
++            && !crate::studio_style::opted(context)
++        {
+             return Arc::clone(source);
+         }
+         let mut wire = Arc::clone(source);
+@@ -104,6 +106,8 @@
+         if let Some(base) = &self.incremental_base {
+             crate::session::turn::refresh_studio_base(items, base, model);
+         }
++        let base=self.incremental_base.as_ref().unwrap_or(&source.base_instructions);
++        crate::studio_style::insert(items,base,context,model);
+         wire
+     }
+ }
+diff --git a/codex-rs/core/src/studio_style.rs b/codex-rs/core/src/studio_style.rs
+new file mode 100644
+--- /dev/null
++++ b/codex-rs/core/src/studio_style.rs
+@@ -0,0 +1,120 @@
++//! 只处理发给模型的副本。按本次输入中已经完整出现的边界定位，不依赖未来长度、轮次或时间。
++//! 不改用户、工具、系统或压缩正文，也不向聊天、历史库写入新的消息。
++use crate::session::step_context::StepContext;
++use codex_protocol::models::{
++    BaseInstructions, BaseInstructionsProvenance, ContentItem, ResponseItem,
++};
++use codex_protocol::protocol::SessionSource;
++use std::collections::HashSet;
++
++pub(crate) const NEAR: &str =
++    "Lead with the result the user cares about. State a necessary limitation once.";
++const DISTANCE: i64 = 48_000;
++
++fn message() -> ResponseItem {
++    ResponseItem::Message {
++        id: None,
++        status: None,
++        encrypted_content: None,
++        role: "developer".to_owned(),
++        content: vec![ContentItem::InputText { text: NEAR.into() }],
++        phase: None,
++        internal_chat_message_metadata_passthrough: None,
++    }
++}
++// 拨动开关从下一条任务生效；本轮工具回传、重试和压缩使用同一个决定。
++struct Choice(bool);
++pub(crate) fn opted(context: &StepContext) -> bool {
++    context
++        .turn
++        .extension_data
++        .get_or_init(|| {
++            Choice(
++                crate::studio_usage::options().is_some_and(|v| v["studioRevisions"]["B04"] == true),
++            )
++        })
++        .0
++}
++fn allowed(base: &BaseInstructions, context: &StepContext, model: &str) -> bool {
++    let source = &context.turn.session_source;
++    if matches!(&base.provenance, Some(BaseInstructionsProvenance::Custom))
++        || !matches!(
++            source,
++            SessionSource::VSCode
++                | SessionSource::Cli
++                | SessionSource::Exec
++                | SessionSource::SubAgent(
++                    codex_protocol::protocol::SubAgentSource::ThreadSpawn { .. }
++                )
++        )
++        || crate::guardian::is_basic_session_source(source)
++        || matches!(
++            &context.native_realtime_origin,
++            codex_extension_api::NativeRealtimeOrigin::Voice { .. }
++        )
++        || !codex_models_manager::studio_instructions::is_local_base(model, &base.text)
++    {
++        return false;
++    }
++    true
++}
++fn position(items: &[ResponseItem]) -> Option<usize> {
++    let mut distance = 0i64;
++    let mut pending = HashSet::new();
++    // 旧用户段可能在压缩后重新排列或截断。只处理有效检查点及其后面的实际消息，
++    // 不对检查点前重新带入的历史摘录重复插入，也不重新计算上个窗口的旧标记。
++    let checkpoint = items
++        .iter()
++        .rposition(|item| matches!(item, ResponseItem::Compaction { .. }));
++    let after = checkpoint.map_or(0, |n| n + 1);
++    if items[after..].iter().any(|item|matches!(item,ResponseItem::Message{role,content,..}
++        if role=="developer" && matches!(content.as_slice(),[ContentItem::InputText{text}] if text==NEAR))){
++        return None;
++    }
++    if checkpoint.is_some() {
++        return Some(after);
++    }
++    for (i, item) in items.iter().enumerate() {
++        let safe = match item {
++            ResponseItem::Message { role, .. }
++                if role == "user" && crate::context_manager::is_user_turn_boundary(item) =>
++            {
++                pending.clear();
++                true
++            }
++            ResponseItem::Message { role, .. } if role == "assistant" => false,
++            ResponseItem::FunctionCall { call_id, .. }
++            | ResponseItem::CustomToolCall { call_id, .. } => {
++                pending.insert(call_id.as_str());
++                false
++            }
++            ResponseItem::FunctionCallOutput {
++                call_id: Some(id), ..
++            }
++            | ResponseItem::CustomToolCallOutput { call_id: id, .. } => {
++                pending.remove(id.as_str()) && pending.is_empty()
++            }
++            _ => continue,
++        };
++        distance = distance.saturating_add(crate::context_manager::estimate_item_token_count(item));
++        if safe && distance >= DISTANCE {
++            // 把独立的提醒放在已经完成的整项之后，绝不插入一条消息或一组并发工具调用之间。
++            // 在本窗口只选择首次达标的位置，长历史追加期间不把提示往后移，也不再增加。
++            return Some(i + 1);
++        }
++    }
++    None
++}
++pub(crate) fn insert(
++    items: &mut Vec<ResponseItem>,
++    base: &BaseInstructions,
++    context: &StepContext,
++    model: &str,
++) {
++    if !opted(context) || !allowed(base, context, model) {
++        return;
++    }
++    if let Some(i) = position(items) {
++        items.insert(i, message());
++    }
++}
