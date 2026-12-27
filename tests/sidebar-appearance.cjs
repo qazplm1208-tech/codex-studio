@@ -162,6 +162,37 @@ test('V02 较早的读取不能覆盖另一主窗口保存的新读数',async()=
   assert.equal(controls['glass-blur'].value,'6')
   assert.equal(f.made.length,1)
 })
+test('V03 不切换图片，紧邻默认读数仍有过渡，完全透明且无模糊时不额外加雾', async()=>{
+  const controls=sliders()
+  controls['revision-V03']={dataset:{bind:JSON.stringify({call:'studio_revision',args:{id:'V03',enabled:false}})}}
+  const soft=(t,b)=>({...tuned(t,b),softEdgeEnabled:true})
+  const f=fixture(soft(42,13),controls)
+  f.ui.start();await idle()
+  const style=f.document.adoptedStyleSheets[1].cssRules[0].style
+  const amount=()=>Number(style.getPropertyValue('--studio-edge-strength'))
+  assert.ok(f.mark.has('data-studio-soft-edge')&&!f.mark.has('data-reading-custom'))
+  for(const [t,b] of [[43,13],[42,14],[41,13],[42,12]]){
+    f.ui.glassChanged(soft(t,b))
+    assert.equal(amount(),1)
+    assert.ok(f.mark.has('data-studio-soft-edge') && f.mark.has('data-reading-custom'))
+  }
+  f.ui.glassChanged(soft(75,6))
+  assert.ok(amount()>0 && amount()<1)
+  f.ui.glassChanged(soft(100,0))
+  assert.ok(!f.mark.has('data-studio-soft-edge'))
+  assert.equal(controls['revision-V03'].checked,true)
+  f.ui.glassChanged({...tuned(75,6),softEdgeEnabled:false})
+  assert.ok(f.mark.has('data-studio-reading')&&!f.mark.has('data-studio-soft-edge'))
+  assert.equal(controls['revision-V03'].checked,false)
+  assert.equal(controls['glass-transparency'].value,'75')
+  assert.equal(controls['glass-blur'].value,'6')
+  f.ui.glassChanged(soft(75,6))
+  f.ui.glassChanged({...tuned(42,13,false),softEdgeEnabled:false})
+  assert.equal(controls['revision-V03'].checked,true)
+  assert.ok(!f.mark.has('data-studio-reading')&&!f.mark.has('data-studio-soft-edge'))
+  assert.equal(f.made.length,1)
+  assert.deepEqual(f.sent,['state'])
+})
 test('V02 快速调节时合并后续保存，保存失败回到最近一次实际存值',async()=>{
   const controls=sliders(),f=fixture(tuned(),controls)
   f.ui.start();await idle()

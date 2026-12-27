@@ -8,7 +8,7 @@
   const defaults = Object.freeze({transparency:42,blur:13})
   const opaqueHint='背景完全不透明，调高透明度后才能看到模糊效果。'
   const normalHint='只调整聊天正文底色，左右方向键可微调。'
-  let values = {...defaults}, saved = {...defaults}, glassEnabled = false
+  let values = {...defaults}, saved = {...defaults}, glassEnabled = false, softEdgeEnabled = false
   let pendingSave, dirty=false, saveTimer, version=0, glassEpoch=0
   let observedFooter, footerWatcher, adjusted=false
   function measureFooter() {
@@ -36,7 +36,7 @@
     if (!adjusted) return
     footerWatcher?.disconnect()
     observedFooter=footerWatcher=null
-    for (const key of ['data-studio-reading','data-reading-custom','data-reading-shield'])document.documentElement.removeAttribute(key)
+    for (const key of ['data-studio-reading','data-reading-custom','data-reading-shield','data-studio-soft-edge'])document.documentElement.removeAttribute(key)
     adjusted=false
   }
   function reflect(){
@@ -47,6 +47,11 @@
       const style=current.sheet.cssRules[0].style
       document.documentElement.toggleAttribute('data-studio-reading',true)
       document.documentElement.toggleAttribute('data-reading-custom',!fallback)
+      // 以较强的雾色或模糊为准；完全透明、无模糊时不额外铺一层。
+      const edge=Math.min(1,Math.max((100-values.transparency)/(100-defaults.transparency),values.blur/defaults.blur))
+      document.documentElement.toggleAttribute('data-studio-soft-edge',softEdgeEnabled && edge>0)
+      if(softEdgeEnabled && !fallback)style.setProperty('--studio-edge-strength',String(edge))
+      else style.removeProperty('--studio-edge-strength')
       watchFooter()
       style.setProperty('--studio-veil',String((100-values.transparency)/100))
       style.setProperty('--studio-reading-blur',values.blur+'px')
@@ -80,6 +85,7 @@
        typeof data.glassEnabled!=='boolean')return false
     glassEpoch++
     glassEnabled=data.glassEnabled
+    softEdgeEnabled=glassEnabled && data.softEdgeEnabled===true
     if(!glassEnabled){
       clearTimeout(saveTimer)
       version++
@@ -129,15 +135,20 @@
     clearTimeout(saveTimer)
     saveTimer=setTimeout(saveGlass,180)
   }
-  function glassChanged(data){
-    if (!active || !readGlass(data))return
-    const input=get('revision-V02')
+  function showRevision(id,enabled){
+    const input=get('revision-'+id)
     if (input?.dataset.bind) {
       const action=JSON.parse(input.dataset.bind)
-      action.args.enabled=!glassEnabled
+      action.args.enabled=!enabled
       input.dataset.bind=JSON.stringify(action)
-      input.checked=input.defaultChecked=glassEnabled
+      input.checked=input.defaultChecked=enabled
     }
+  }
+  function glassChanged(data){
+    if (!active || !readGlass(data))return
+    showRevision('V02',glassEnabled)
+    // V02 关闭时 V03 的生效值是 false，不能用它覆盖用户保存的独立偏好。
+    if(glassEnabled)showRevision('V03',softEdgeEnabled)
   }
   const render = () => {
     // 原版默认状态无需监听主题；有已选背景、正在换图或尚待恢复时才观察根节点。

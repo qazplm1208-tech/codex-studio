@@ -105,17 +105,24 @@
   z-index:-1;
   background:rgb(var(--studio-silver) / .58);
   backdrop-filter:blur(13px);
-  mask-image:linear-gradient(90deg,black 0,black calc(100% - var(--studio-art-side) - 1vw),transparent calc(100% - var(--studio-art-side) + clamp(2.8vw,20vw - 160px,5.5vw)));
+  --read-right:linear-gradient(90deg,black 0,black calc(100% - var(--studio-art-side) - 1vw),transparent calc(100% - var(--studio-art-side) + clamp(2.8vw,20vw - 160px,5.5vw)));
+  mask-image:var(--read-right);
+}
+/* V03 只柔化阅读栏右侧的局部交界，不再创建第二张全窗背景。 */
+:root[data-codex-studio-glass][data-studio-soft-edge] #root main:has([data-thread-user-message-navigation-content]):not([data-codex-studio-active])::before{
+  mask-image:var(--read-right),
+    radial-gradient(ellipse min(8vw,90px) 27% at calc(100% - var(--studio-art-side) - 1vw) 61%,black 0%,rgba(0,0,0,.96) 14%,rgba(0,0,0,.80) 31%,rgba(0,0,0,.52) 49%,rgba(0,0,0,.23) 68%,rgba(0,0,0,.05) 86%,transparent 100%);
+  mask-composite:add;
 }
 /* 固定标题栏、右侧插画、输入框各自保留原背衬，参数只改中间阅读区。 */
 :root[data-codex-studio-glass][data-reading-custom] #root main:has([data-thread-user-message-navigation-content]):not([data-codex-studio-active]){
-  --read-right:linear-gradient(90deg,black 0,black calc(100% - var(--studio-art-side) - 1vw),transparent calc(100% - var(--studio-art-side) + clamp(2.8vw,20vw - 160px,5.5vw)));
   --read-column:linear-gradient(90deg,black 0,black calc(100% - var(--studio-art-side) - 18px),transparent calc(100% - var(--studio-art-side)));
   --read-top:calc(var(--app-shell-header-height,46px) + 1px);
   --read-bottom:calc(100% - var(--studio-reading-footer,114px) - 40px);
+  --read-band:linear-gradient(transparent 0,transparent var(--read-top),black calc(var(--read-top) + 16px),black calc(var(--read-bottom) - 22px),transparent var(--read-bottom));
 }
 :root[data-codex-studio-glass][data-reading-custom] #root main:has([data-thread-user-message-navigation-content]):not([data-codex-studio-active])::before{
-  mask-image:var(--read-right),var(--read-column),linear-gradient(transparent 0,transparent var(--read-top),black calc(var(--read-top) + 16px),black calc(var(--read-bottom) - 22px),transparent var(--read-bottom));
+  mask-image:var(--read-right),var(--read-column),var(--read-band);
   mask-composite:subtract,intersect;
 }
 :root[data-codex-studio-glass][data-reading-custom] #root main:has([data-thread-user-message-navigation-content]):not([data-codex-studio-active])::after{
@@ -126,8 +133,29 @@
   z-index:-1;
   background:rgb(var(--studio-silver)/var(--studio-veil));
   backdrop-filter:blur(var(--studio-reading-blur));
-  mask-image:var(--read-column),linear-gradient(transparent 0,transparent var(--read-top),black calc(var(--read-top) + 16px),black calc(var(--read-bottom) - 22px),transparent var(--read-bottom));
+  mask-image:var(--read-column),var(--read-band);
   mask-composite:intersect;
+}
+/* 自定义读数下，两层共用同一处过渡。下层按 58% 原背衬反算让出的覆盖率
+   (0.42 × a)/(1 - 0.58 × a)，避免透明度或模糊刚偏离默认值就露出一道亮边。 */
+:root[data-codex-studio-glass][data-studio-soft-edge][data-reading-custom] #root main:has([data-thread-user-message-navigation-content]):not([data-codex-studio-active]){
+  --read-ellipse:ellipse min(8vw,90px) 27% at calc(100% - var(--studio-art-side) - 1vw) 61%;
+  --read-edge:radial-gradient(var(--read-ellipse),rgb(0 0 0 / var(--studio-edge-strength)) 0%,
+    rgb(0 0 0 / calc(.96*var(--studio-edge-strength))) 14%,rgb(0 0 0 / calc(.80*var(--studio-edge-strength))) 31%,
+    rgb(0 0 0 / calc(.52*var(--studio-edge-strength))) 49%,rgb(0 0 0 / calc(.23*var(--studio-edge-strength))) 68%,
+    rgb(0 0 0 / calc(.05*var(--studio-edge-strength))) 86%,transparent 100%);
+  --read-cut:radial-gradient(var(--read-ellipse),rgb(0 0 0 / var(--studio-edge-strength)) 0%,
+    rgb(0 0 0 / calc(.910*var(--studio-edge-strength))) 14%,rgb(0 0 0 / calc(.627*var(--studio-edge-strength))) 31%,
+    rgb(0 0 0 / calc(.313*var(--studio-edge-strength))) 49%,rgb(0 0 0 / calc(.111*var(--studio-edge-strength))) 68%,
+    rgb(0 0 0 / calc(.022*var(--studio-edge-strength))) 86%,transparent 100%);
+}
+:root[data-codex-studio-glass][data-studio-soft-edge][data-reading-custom] #root main:has([data-thread-user-message-navigation-content]):not([data-codex-studio-active])::before{
+  mask-image:var(--read-right),var(--read-band),var(--read-column),var(--read-cut);
+  mask-composite:subtract,intersect,add;
+}
+:root[data-codex-studio-glass][data-studio-soft-edge][data-reading-custom] #root main:has([data-thread-user-message-navigation-content]):not([data-codex-studio-active])::after{
+  mask-image:var(--read-band),var(--read-column),var(--read-edge);
+  mask-composite:intersect,add;
 }
 :root[data-codex-studio-glass][data-reading-shield] #root main [data-thread-user-message-navigation-content] :is(p,h1,h2,h3,h4,li,td,th,blockquote){
   text-shadow:var(--studio-reading-shadow);

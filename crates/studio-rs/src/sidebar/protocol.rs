@@ -29,10 +29,12 @@ fn appearance_notice(scope: Scope, reply: &V) -> Option<V> {
         Scope::GlassEdit => {
             let glass = &data["glass"];
             let enabled = data["glassEnabled"].as_bool()?;
+            let soft_edge = enabled && data["softEdgeEnabled"] == true;
             let transparency = glass["transparency"].as_u64().filter(|n| *n <= 100)?;
             let blur = glass["blur"].as_u64().filter(|n| *n <= 36)?;
             Some(
-                json!({"id":0,"glassEnabled":enabled,"glass":{"enabled":enabled,"transparency":transparency,"blur":blur}}),
+                json!({"id":0,"glassEnabled":enabled,"softEdgeEnabled":soft_edge,
+                    "glass":{"enabled":enabled,"transparency":transparency,"blur":blur}}),
             )
         }
         _ => None,
@@ -573,7 +575,7 @@ mod tests {
         let (mut ui, _) = appearance_fixture();
         let mut ticket = change_ticket(&ui);
         ticket.scope = Scope::GlassEdit;
-        let data = json!({"glass":{"enabled":true,"transparency":75,"blur":6,"debug":"不转发"},"glassEnabled":true,
+        let data = json!({"glass":{"enabled":true,"transparency":75,"blur":6,"debug":"不转发"},"glassEnabled":true,"softEdgeEnabled":true,
             "notice":"不转发","previewUrl":"不可传入","items":[{"id":"F02"}]});
         ui.pages.get_mut("source").unwrap().suspend();
         ui.deliver(&ticket, json!({"id":7,"ok":true,"data":data}))
@@ -583,7 +585,7 @@ mod tests {
         assert_eq!(packets[0]["sessionId"], "other");
         assert_eq!(
             packets[0]["params"]["arguments"][1]["value"],
-            json!({"id":0,"glassEnabled":true,"glass":{"enabled":true,"transparency":75,"blur":6}})
+            json!({"id":0,"glassEnabled":true,"softEdgeEnabled":true,"glass":{"enabled":true,"transparency":75,"blur":6}})
         );
         let mut invalid = data;
         invalid["glass"]["blur"] = json!(37);

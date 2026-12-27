@@ -113,9 +113,13 @@ fn glass_accepts_exactly_two_bounded_integers() {
     ] {
         assert_eq!(scope(args), None)
     }
-    let r =
-        decode(r#"{"id":5,"name":"studio_revision","args":{"id":"V02","enabled":false}}"#).unwrap();
-    assert_eq!(r.scope(), Scope::GlassEdit);
+    for id in ["V02", "V03"] {
+        let message = json!({"id":5,"name":"studio_revision","args":{"id":id,"enabled":false}});
+        assert_eq!(
+            decode(&message.to_string()).unwrap().scope(),
+            Scope::GlassEdit
+        )
+    }
 }
 #[test]
 fn feedback_is_limited_to_the_named_private_operations() {
