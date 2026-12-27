@@ -17,19 +17,19 @@ const CATALOG: &[Entry] = &[
     Entry {
         id: "F01",
         title: "原版窗口内 Studio",
-        description: "关闭后，下次启动不再挂载左侧 Studio 入口。不重新登记旧插件。",
+        description: "在官方窗口左侧显示 Studio。关闭后，用下方命令恢复。",
         restart: true,
     },
     Entry {
         id: "B01",
         title: "原版窗口调优",
-        description: "关闭后，下次启动使用原版的内存与图形缓存预算，保留已选的资源模式。",
+        description: "关闭后使用原版的内存与图形缓存预算，保留已选模式。",
         restart: true,
     },
     Entry {
         id: "F02",
         title: "接续与用量易用性",
-        description: "显示会话编号填写说明、标明笔记摘录删节，并为性能曲线标出时间与单位。",
+        description: "提示如何填写会话编号，保留笔记摘录换行并标明删节，为性能图标注时间与单位。",
         restart: false,
     },
 ];

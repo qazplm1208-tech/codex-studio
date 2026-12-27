@@ -97,6 +97,13 @@ fn storage(_: &App, _: &str, _: &V) -> Res<V> {
 
 pub fn query(ctx: &App, a: &V) -> Res<V> {
     settings::validate("studio_query", a)?;
+    #[cfg(feature = "storage")]
+    if a["view"] == "preview" && crate::revisions::enabled(ctx, "F02") {
+        let mut data =
+            studio_storage::preview_page(&ctx.root, &ctx.home, &ctx.sqlite, &ctx.store, a)?;
+        data["allowance"] = monitor::quota(ctx, &ctx.config()?, now());
+        return Ok(data);
+    }
     match string(&a["view"]) {
         "usage" => report(ctx, a),
         "status" => jobs::status(ctx),
@@ -166,6 +173,7 @@ pub fn call(ctx: &App, name: &str, a: &V) -> Res<V> {
             }
             history::clear(ctx)
         }
+        "studio_query" if a["view"] == "preview" => storage(ctx, name, a),
         "studio_query" => query(ctx, a),
         "studio_open" | "studio_continue" | "studio_export" => {
             let mut value = storage(ctx, name, a)?;

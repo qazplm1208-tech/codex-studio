@@ -9,6 +9,8 @@ use std::sync::LazyLock;
 use studio_archive::util::{head, units};
 
 pub(crate) const MARKER: &str = "【Codex Studio 本机续接记录】\n";
+const FOOTER: &str =
+    "需要核对细节时，从“接续任务”选择原编号并打开完整会话。旧记录中的附件和工具结果未复制。";
 fn pattern(text: &str) -> Regex {
     Regex::new(text).expect("本地笔记规则固定")
 }
@@ -71,14 +73,63 @@ static REST: LazyLock<Regex> =
 static FINISHED: LazyLock<Regex> =
     LazyLock::new(|| pattern("已完成|已验证|已安装|已经|已生成|已修复|已发布|已通过|测试通过"));
 
-pub(crate) fn clean(s: &str, max: usize) -> String {
-    let mut txt = head(s, 65536).to_owned();
-    for (rule, value) in PRIVACY.iter() {
+fn redact(mut txt: String, rules: &[(Regex, &'static str)]) -> String {
+    for (rule, value) in rules {
         if let std::borrow::Cow::Owned(new) = rule.replace_all(&txt, *value) {
             txt = new;
         }
     }
+    txt
+}
+pub(crate) fn clean(s: &str, max: usize) -> String {
+    let txt = redact(head(s, 65536).to_owned(), &PRIVACY);
     head(txt.trim(), max).to_owned()
+}
+
+/// 只在用户打开预览时记录段落位置；绝不保存未脱敏正文或把换行提示写入接续笔记。
+#[derive(Default, Clone)]
+struct Span {
+    breaks: Vec<usize>,
+    clipped: bool,
+}
+#[derive(Default, Clone)]
+struct Layout {
+    first: Span,
+    goal: Span,
+    progress: Span,
+    conclusions: Vec<Span>,
+}
+fn excerpt(raw: &str, max: usize, preview: bool) -> (String, Span) {
+    if !preview {
+        return (clean(raw, max), Span::default());
+    }
+    let cleaned = clean(raw, max + 2);
+    let value = head(&cleaned, max);
+    let input = head(raw, 65536);
+    let mut span = Span {
+        clipped: value.len() < cleaned.len() || input.len() < raw.len(),
+        ..Default::default()
+    };
+    if input.contains(['\n', '\r']) {
+        // 标记只参与定位；使用相同脱敏规则，并逐字比对实际笔记，不能由定位结果添加文字。
+        let marked = redact(
+            input.replace(['\n', '\r'], "\u{2028}"),
+            &PRIVACY[..PRIVACY.len() - 1],
+        );
+        let formatted =
+            PRIVACY
+                .last()
+                .unwrap()
+                .0
+                .replace_all(marked.trim(), |s: &regex::Captures| {
+                    if s[0].contains('\u{2028}') { "\n" } else { " " }
+                });
+        let visible = head(&formatted, max);
+        if visible.replace('\n', " ") == value {
+            span.breaks = visible.match_indices('\n').map(|(at, _)| at).collect();
+        }
+    }
+    (value.to_owned(), span)
 }
 fn clock(ms: u64) -> String {
     DateTime::from_timestamp_millis(ms as i64)
@@ -116,6 +167,8 @@ fn push(list: &mut Vec<String>, s: String, limit: usize) {
 #[derive(Serialize, Deserialize, Default, Clone)]
 #[serde(rename_all = "camelCase", default)]
 pub(crate) struct State {
+    #[serde(skip)]
+    layout: Option<Layout>,
     v: u32,
     pub thread: String,
     first: String,
@@ -148,14 +201,40 @@ impl State {
         if s.trim_start().starts_with(MARKER) || EXCLUDE.is_match(s.trim()) {
             return;
         }
-        let goal = clean(s, 800);
+        let (goal, span) = excerpt(s, 800, self.layout.is_some());
         if goal.is_empty() {
             return;
         }
         if self.first.is_empty() {
             self.first = goal.clone();
+            if let Some(layout) = &mut self.layout {
+                layout.first = span.clone();
+            }
         }
         self.goal = goal;
+        if let Some(layout) = &mut self.layout {
+            layout.goal = span;
+        }
+    }
+    fn conclusion(&mut self, s: &str) {
+        let (text, span) = excerpt(s, 950, self.layout.is_some());
+        if text.is_empty() || self.conclusions.last() == Some(&text) {
+            return;
+        }
+        push(&mut self.conclusions, text, 3);
+        if let Some(layout) = &mut self.layout {
+            if layout.conclusions.len() == 3 {
+                layout.conclusions.remove(0);
+            }
+            layout.conclusions.push(span);
+        }
+    }
+    fn progress(&mut self, s: &str, limit: usize) {
+        let (text, span) = excerpt(s, limit, self.layout.is_some());
+        self.last_progress = text;
+        if let Some(layout) = &mut self.layout {
+            layout.progress = span;
+        }
     }
     fn changed(&mut self, name: &str, cwd: &Path) {
         if name.is_empty() || units(name) > 1024 {
@@ -242,8 +321,9 @@ pub(crate) struct Reader {
     pub readable: bool,
 }
 impl Reader {
-    pub fn new(tid: &str) -> Self {
+    pub fn new(tid: &str, preview: bool) -> Self {
         let mut x = Self::default();
+        x.snapshot.state.layout = preview.then(Layout::default);
         x.snapshot.state.v = 1;
         x.snapshot.state.thread = tid.into();
         x
@@ -342,20 +422,14 @@ impl Reader {
                     state.interrupted =
                         !v["error"].is_null() && v["error"] != false && v["error"] != "";
                     if !state.interrupted {
-                        push(
-                            &mut state.conclusions,
-                            clean(v["last_agent_message"].as_str().unwrap_or_default(), 950),
-                            3,
-                        );
+                        state.conclusion(v["last_agent_message"].as_str().unwrap_or_default());
                         state.finished = at;
                         self.snapshot.last_confirmed = Some(state.clone());
                     }
                 }
                 "turn_aborted" | "task_aborted" => state.interrupted = true,
                 "user_message" => state.message(v["message"].as_str().unwrap_or_default()),
-                "agent_message" => {
-                    state.last_progress = clean(v["message"].as_str().unwrap_or_default(), 420)
-                }
+                "agent_message" => state.progress(v["message"].as_str().unwrap_or_default(), 420),
                 "exec_command_end" => state.outcome(v),
                 "plan_update" => state.planned(&v["plan"]),
                 "patch_apply_end" if v["success"] == true => {
@@ -372,9 +446,9 @@ impl Reader {
                         "AgentMessage" => {
                             let text = text_of(&obj["content"]);
                             if obj["phase"] == "final_answer" {
-                                push(&mut state.conclusions, clean(&text, 950), 3);
+                                state.conclusion(&text);
                             } else if !text.is_empty() {
-                                state.last_progress = clean(&text, 360);
+                                state.progress(&text, 360);
                             }
                         }
                         "CommandExecution" => state.outcome(obj),
@@ -471,9 +545,56 @@ pub(crate) fn render(snapshot: &Snapshot, confirmed: bool) -> Result<String> {
     if snapshot.invalid > 0 {
         lines.push("部分记录未完整写入，已忽略不完整行。".into());
     }
-    lines.push(
-        "需要核对细节时，从“接续任务”选择原编号并打开完整会话。旧记录中的附件和工具结果未复制。"
-            .into(),
-    );
+    lines.push(FOOTER.into());
     Ok(format!("{MARKER}{}", head(&lines.join("\n"), 11500)))
+}
+
+/// 展示只允许把实际笔记中的单个空格换成换行。旧快照没有排版信息，原样显示。
+pub(crate) fn preview_layout(snapshot: &Snapshot, confirmed: bool, note: &str, result: &mut Value) {
+    let state = if confirmed {
+        snapshot.last_confirmed.as_ref().unwrap_or(&snapshot.state)
+    } else {
+        &snapshot.state
+    };
+    let Some(layout) = &state.layout else { return };
+    let mut output = note.as_bytes().to_vec();
+    let mut offset = 0;
+    let mut conclusions = state.conclusions.iter().zip(&layout.conclusions);
+    let mut in_conclusions = false;
+    let mut clipped = !note.ends_with(FOOTER);
+    for row in note.split_inclusive('\n') {
+        let line = row.trim_end_matches('\n');
+        let part = if line == "最近结论摘录：" {
+            in_conclusions = true;
+            None
+        } else if line.starts_with("最初目标：") {
+            Some((&state.first, &layout.first))
+        } else if line.starts_with("最近要求：") {
+            Some((&state.goal, &layout.goal))
+        } else if line.starts_with("未确认进度：") {
+            Some((&state.last_progress, &layout.progress))
+        } else if in_conclusions && line.starts_with("- ") {
+            conclusions.next()
+        } else {
+            None
+        };
+        if let Some((text, span)) = part
+            && line.ends_with(text)
+        {
+            clipped |= span.clipped;
+            let start = offset + line.len() - text.len();
+            for &i in &span.breaks {
+                if text.as_bytes().get(i) == Some(&b' ') {
+                    output[start + i] = b'\n';
+                }
+            }
+        }
+        offset += row.len();
+    }
+    if output != note.as_bytes()
+        && let Ok(value) = String::from_utf8(output)
+    {
+        result["notePreview"] = Value::String(value);
+    }
+    result["previewClipped"] = Value::Bool(clipped);
 }

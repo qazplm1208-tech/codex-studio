@@ -190,6 +190,54 @@ fn sidebar_navigation_is_private_and_does_not_launch() {
 }
 
 #[test]
+fn preview_preserves_only_confirmed_whitespace_without_copying_more_text() {
+    let lab = Lab::new();
+    let (tid, file, packed) = lab.setup_history();
+    let body = String::from_utf8(zstd::decode_all(&packed[..]).unwrap()).unwrap();
+    let text = body
+        .replace("本机验收 https:", r"本机验收\r\n第二行 https:")
+        .replace(
+            "已完成本机验收。下一步复核。",
+            r"已完成本机验收。\n下一步复核。",
+        )
+        .replace(
+            "尚未结束的新要求",
+            &format!("第一行😊\\n第二行{}保密尾部", "长".repeat(900)),
+        );
+    fs::write(&file, zstd::encode_all(text.as_bytes(), 1).unwrap()).unwrap();
+    for confirmed in [false, true] {
+        let args = json!({"view":"preview","thread":&tid[..12],"confirmed":confirmed});
+        let normal = lab.query(args.clone()).unwrap();
+        assert!(normal.get("notePreview").is_none());
+        let page = preview_page(&lab.root, &lab.home, &lab.sqlite, &lab.store, &args).unwrap();
+        for key in ["digest", "note", "noteBytes"] {
+            assert_eq!(page[key], normal[key]);
+        }
+        let note = normal["note"].as_str().unwrap();
+        let rendered = page["notePreview"].as_str().unwrap();
+        assert_eq!(note.len(), rendered.len());
+        assert!(
+            note.bytes()
+                .zip(rendered.bytes())
+                .all(|(a, b)| a == b || a == b' ' && b == b'\n')
+        );
+        assert!(rendered.contains("本机验收\n第二行"));
+        assert!(rendered.contains("已完成本机验收。\n下一步复核。"));
+        assert!(
+            !rendered.contains("保密尾部")
+                && !rendered.contains("不应显示")
+                && !rendered.contains("example.invalid")
+        );
+        assert_eq!(page["previewClipped"], !confirmed);
+    }
+    fs::rename(&file, file.with_extension("moved")).unwrap();
+    let args = json!({"view":"preview","thread":&tid[..12]});
+    let cached = preview_page(&lab.root, &lab.home, &lab.sqlite, &lab.store, &args).unwrap();
+    assert_eq!(cached["cached"], true);
+    assert!(cached.get("notePreview").is_none());
+}
+
+#[test]
 fn wal_incremental_export_and_integrity() {
     let lab = Lab::new();
     let config = lab.home.join("config.toml");

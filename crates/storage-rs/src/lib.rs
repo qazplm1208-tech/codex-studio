@@ -34,6 +34,25 @@ pub fn sidebar_target(
         .map_err(String::from)
 }
 
+/// 用户主动打开预览时提供显示用段落信息，常规工具和笔记导入不申请此信息。
+pub fn preview_page(
+    root: &Path,
+    home: &Path,
+    sqlite: &Path,
+    store: &Path,
+    args: &Value,
+) -> Result<Value, String> {
+    tasks::preview(
+        root,
+        home,
+        &store.join("live-compact"),
+        &tasks::select(sqlite, args)?,
+        args,
+        true,
+    )
+    .map_err(String::from)
+}
+
 /// 与宿主的 MCP 应用操作同名，不提供任意路径、导入文本或模型请求能力。
 pub fn execute(
     root: &Path,
@@ -53,7 +72,14 @@ pub fn execute(
         "studio_query" => match view {
             "snapshots" | "verify" => backup::inspect(&location(root, local), view, args),
             "tasks" => tasks::tasks(root, sqlite, &context, args),
-            "preview" => tasks::preview(root, home, &context, &tasks::select(sqlite, args)?, args),
+            "preview" => tasks::preview(
+                root,
+                home,
+                &context,
+                &tasks::select(sqlite, args)?,
+                args,
+                false,
+            ),
             _ => Err("存储组件不支持这一视图。"),
         },
         "studio_open" | "studio_continue" => bridge::reopen(

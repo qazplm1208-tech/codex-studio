@@ -348,7 +348,7 @@ fn stream_lines(
     Ok(())
 }
 
-fn history(home: &Path, record: &Record) -> Result<Snapshot> {
+fn history(home: &Path, record: &Record, layout: bool) -> Result<Snapshot> {
     let home = home.canonicalize().map_err(|_| HISTORY)?;
     let mut roots = Vec::new();
     for d in ["sessions", "archived_sessions"] {
@@ -393,7 +393,7 @@ fn history(home: &Path, record: &Record) -> Result<Snapshot> {
             } else {
                 Box::new(file)
             };
-            let mut reader = Reader::new(&record.tid);
+            let mut reader = Reader::new(&record.tid, layout);
             let ok = stream_lines(input, LIMIT, |line| {
                 if let Some(raw) = line {
                     reader.accept(raw, &record.id, &record.cwd)?;
@@ -453,12 +453,13 @@ pub(crate) fn preview(
     context: &Path,
     record: &Record,
     args: &Value,
+    layout: bool,
 ) -> Result<Value> {
     let cfg = safe::config(root)?;
     if cfg["checkpointResume"] == false {
         return Err("精简续接已关闭，仍可完整打开原会话。");
     }
-    let (snapshot, persisted) = match history(home, record) {
+    let (snapshot, persisted) = match history(home, record, layout) {
         Ok(data) => {
             let saved = store(context, record, Some(&data)).is_ok();
             (data, saved)
@@ -483,5 +484,8 @@ pub(crate) fn preview(
     v["cached"] = json!(snapshot.cached);
     v["persisted"] = json!(persisted);
     v["allowance"] = Value::Null;
+    if layout {
+        notes::preview_layout(&snapshot, confirmed, &note, &mut v);
+    }
     Ok(v)
 }

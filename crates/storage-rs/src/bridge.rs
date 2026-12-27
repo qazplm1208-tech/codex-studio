@@ -278,7 +278,7 @@ pub(crate) fn resolve(
     }
     let record = tasks::select(sqlite, args)?;
     if copy {
-        let preview = tasks::preview(root, home, context, &record, args)?;
+        let preview = tasks::preview(root, home, context, &record, args, false)?;
         if args["digest"] != preview["digest"] {
             return Err("原会话有新进度，请重新预览笔记。");
         }
