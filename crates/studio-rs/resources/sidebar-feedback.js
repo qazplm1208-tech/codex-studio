@@ -137,9 +137,21 @@
     const id=button?.dataset.receipt
     const call=async args=>{
       if (!live(here)) throw Error('反馈页已关闭。')
-      const data=await request(args)
-      if (!live(here))throw Error('反馈页已关闭。')
-      return data
+      // 锁住重复点击和向用户显示“正在提交”是两件事。只有确认后进入真实请求才提示忙碌。
+      const progress=args.action==='send'?'正在提交反馈…':'正在处理，请稍候…'
+      const timer=setTimeout(()=>{if(live(here))note(progress)},args.action==='send'?0:550)
+      here.setAttribute('aria-busy','true')
+      try {
+        const data=await request(args)
+        if (!live(here))throw Error('反馈页已关闭。')
+        return data
+      } finally {
+        clearTimeout(timer)
+        if(live(here)){
+          here.setAttribute('aria-busy','false')
+          if(by('notice').textContent===progress)note('')
+        }
+      }
     }
     const confirm=async details=>await ask(details) && live(here)
     const refresh=async()=>{
@@ -153,10 +165,7 @@
     }
     if (view==='edit')readForm()
     busy=true;controls();note('')
-    panel.setAttribute('aria-busy','true')
-    let waiting
     try {
-      waiting=setTimeout(()=>{if(live(here))note('正在处理，请稍候…')},550)
       switch(action) {
         case 'status':
           await refresh()
@@ -294,9 +303,7 @@
         note(error.message||'反馈操作未完成。',true)
       }
     } finally {
-      clearTimeout(waiting)
       if(live(here)){
-        if(by('notice').textContent==='正在处理，请稍候…')note('')
         busy=false;panel.setAttribute('aria-busy','false');controls()
       }
     }

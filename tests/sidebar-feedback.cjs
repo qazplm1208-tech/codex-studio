@@ -1,0 +1,140 @@
+// 封闭表单的离线单元测试。只使用内存响应，不打开选择框、不访问剪贴板和网络。
+'use strict'
+const test=require('node:test')
+const assert=require('node:assert/strict')
+const fs=require('node:fs')
+const path=require('node:path')
+const vm=require('node:vm')
+const resources=path.join(__dirname,'../crates/studio-rs/resources')
+const source=fs.readFileSync(path.join(resources,'sidebar-feedback.js'),'utf8')
+const controller=new vm.Script('('+source+'\n)')
+const code='FB1-'+'X'.repeat(43)
+const idle=()=>new Promise(resolve=>setImmediate(resolve))
+const plain=x=>JSON.parse(JSON.stringify(x))
+
+function form({connected=true,blocked=false,pending=false}={}){
+  const nodes=new Map(),calls=[],timers=new Set()
+  function item(){
+    return {
+      dataset:{},value:'',textContent:'',disabled:false,checked:false,hidden:false,children:[],isConnected:true,
+      classList:{toggle(){}},focus(){},setAttribute(name,val){this[name]=val},
+      append(...children){this.children.push(...children)},replaceChildren(){this.children=[]},
+      get childElementCount(){return this.children.length}
+    }
+  }
+  const get=id=>{
+    if(!nodes.has(id))nodes.set(id,item())
+    return nodes.get(id)
+  }
+  const field=id=>get('feedback-'+id)
+  const buttons={}
+  for(const [action,id] of Object.entries({
+    'lookup-page':'switch',save:'save',draft:'restore',clear:'clear',preview:'preview',edit:'edit',
+    copy:'copy',export:'export',send:'send','show-code':'show-code',lookup:'query',resolved:'resolved',
+    open:'open','copy-code':'copy-code'
+  })){
+    const control=field(id)
+    control.dataset.feedback=action
+    buttons[action]=control
+  }
+  const panel=field('panel')
+  panel.closest=()=>({scrollTop:0})
+  panel.querySelectorAll=q=>q==='[data-feedback]'?Object.values(buttons):[]
+  panel.querySelector=q=>buttons[q.match(/"([^"]+)"/)[1]]
+  const mock={confirm:async()=>true}
+  const requests=async input=>{
+    calls.push(plain(input))
+    switch(input.action){
+      case 'status':return {enabled:true,configured:connected,networkDisabled:!connected,serviceLabel:'本机演练',hasDraft:false,receipts:[]}
+      case 'diagnostics':return {text:'版本：本机演练'}
+      case 'preview':return {configured:connected,networkDisabled:!connected,serviceLabel:'本机演练',kind:input.kind,title:'已脱敏标题',body:'已脱敏正文',digest:'已核对',markdown:'合成预览',blocked}
+      case 'save':return {saved:true,notice:'本机草稿已保存。'}
+      case 'export':return {exported:true}
+      case 'send':return pending ? {sent:false,pending:true} : {sent:true,id:'CS-synthetic',code,status:'received'}
+      case 'lookup':return {id:'CS-synthetic',status:'working',message:'正在处理。'}
+      case 'result':return {id:'CS-synthetic',status:input.result}
+      default:throw Error('未声明的测试动作。')
+    }
+  }
+  const control=controller.runInNewContext({
+    document:{createElement:item},setTimeout(fn){timers.add(fn);return fn},clearTimeout(fn){timers.delete(fn)}
+  })({get,request:requests,ask:(...args)=>mock.confirm(...args),toast(){}})
+  return {field,control,calls,buttons,mock,timers,press:key=>control.perform(buttons[key])}
+}
+async function prepare(opt={}){
+  const f=form(opt)
+  f.control.mount(false);await idle()
+  f.field('body').value='这是一句手工输入的测试内容。'
+  f.control.input(f.field('body'))
+  return f
+}
+test('默认仅本机状态与文字，只有主动勾选才按项读取一次诊断',async()=>{
+  const f=await prepare()
+  await f.press('preview')
+  assert.deepEqual(f.calls.map(x=>x.action),['status','preview'])
+  await f.press('edit')
+  f.field('version').checked=true
+  f.control.input(f.field('version'))
+  await f.press('preview')
+  assert.deepEqual(f.calls[2],{action:'diagnostics',items:['version']})
+  assert.equal(f.calls[3].body,'这是一句手工输入的测试内容。\n\n版本：本机演练')
+  await f.press('export')
+  assert.deepEqual(f.calls[4],{action:'export',kind:'other',title:'已脱敏标题',body:'已脱敏正文',digest:'已核对',accept:true})
+  assert.equal(f.calls.filter(v=>v.action==='diagnostics').length,1)
+})
+test('等待确认不是正在发送，重复点击只能确认一次，取消后可继续修改',async()=>{
+  const f=await prepare()
+  await f.press('preview')
+  let finish, confirms=0
+  f.mock.confirm=()=>new Promise(r=>{finish=r;confirms++})
+  const attempt=f.press('send')
+  await idle()
+  await f.press('send')
+  assert.equal(confirms,1)
+  assert.equal(f.timers.size,0)
+  assert.notEqual(f.field('panel')['aria-busy'],'true')
+  assert.ok(f.field('notice').hidden)
+  finish(false);await attempt
+  assert.equal(f.calls.filter(v=>v.action==='send').length,0)
+  await f.press('edit')
+  assert.match(f.field('body').value,/手工输入/)
+})
+test('成功提交严格使用预览后的内容，凭码默认掩码，查询和结果更新各自显式触发',async()=>{
+  const f=await prepare()
+  await f.press('preview');await f.press('send')
+  assert.deepEqual(f.calls.find(v=>v.action==='send'),{action:'send',kind:'other',title:'已脱敏标题',body:'已脱敏正文',digest:'已核对',accept:true})
+  assert.equal(f.field('code').type,'password')
+  assert.equal(f.calls.filter(v=>v.action==='lookup').length,0)
+  await f.press('lookup')
+  assert.match(f.field('message').textContent,/正在处理/)
+  f.mock.confirm=async()=>false
+  await f.press('resolved')
+  assert.equal(f.calls.filter(v=>v.action==='result').length,0)
+  f.mock.confirm=async()=>true
+  await f.press('resolved')
+  assert.equal(f.calls.filter(v=>v.action==='result').length,1)
+})
+test('N01 关闭时保留草稿和导出，不发送、不查询；没有收件确认时不报成功',async()=>{
+  const f=await prepare({connected:false})
+  await f.press('save');await f.press('preview')
+  assert.match(f.field('service').textContent,/反馈联网已关闭/)
+  await f.press('send');await f.press('export');await f.press('lookup-page');await f.press('lookup')
+  assert.deepEqual(f.calls.map(v=>v.action),['status','save','preview','export'])
+  const g=await prepare({pending:true})
+  await g.press('preview');await g.press('send')
+  assert.match(g.field('notice').textContent,/尚未收到提交确认/)
+  assert.equal(g.calls.filter(v=>v.action==='send').length,1)
+  assert.equal(g.calls.filter(v=>v.action==='lookup').length,0)
+})
+test('被本机拦下的内容不可导出、复制或发送；回答入口不会代读回答',async()=>{
+  const f=await prepare({blocked:true})
+  await f.press('preview')
+  assert.equal(f.buttons.copy.disabled,true)
+  assert.equal(f.buttons.export.disabled,true)
+  assert.equal(f.buttons.send.disabled,true)
+  f.control.detach(true);f.control.mount(true);await idle()
+  assert.equal(f.field('kind').value,'style')
+  assert.equal(f.field('body').value,'')
+  assert.match(f.field('input-help').textContent,/未附带回答原文/)
+  assert.doesNotMatch(source,/clipboard\.read|localStorage|sessionStorage|document\.querySelector|fetch\(|XMLHttpRequest|window\.open/)
+})
