@@ -75,6 +75,14 @@ const CATALOG: &[Entry] = &[
         description: "仅在已开启 V01 时生效。关闭后恢复 V01 原样与 42% / 13 px，保留图片和已调数值。",
         restart: false,
     },
+    #[cfg(feature = "storage")]
+    Entry {
+        id: "V03",
+        default_on: true,
+        title: "浅色背景柔和过渡",
+        description: "在正文与壁纸交界处柔化过渡。关闭后恢复 V02 原交界，不改变透明度或模糊。",
+        restart: false,
+    },
 ];
 
 fn entry(id: &str) -> Res<&'static Entry> {
@@ -151,7 +159,7 @@ pub(crate) fn change(ctx: &App, id: &str, on: bool) -> Res<V> {
     let action = if on { "已启用" } else { "已关闭" };
     let effect = if item.restart {
         "完全退出并重新打开 Studio 后生效。"
-    } else if matches!(id, "V01" | "V02") {
+    } else if matches!(id, "V01" | "V02" | "V03") {
         "仅用于浅色窗口。"
     } else {
         "下次打开相关页面时生效。"

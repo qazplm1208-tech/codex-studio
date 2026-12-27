@@ -170,6 +170,33 @@ fn glass_rollback_preserves_the_picture_and_can_restore_adjustments() {
 }
 
 #[test]
+fn soft_edge_depends_on_glass_but_preserves_independent_preferences() {
+    let (temp, ctx) = lab();
+    let source = temp.path().join("合成交界.png");
+    image_file(&source, ImageFormat::Png, 173, 143);
+    let initial = choose(&ctx, &source).unwrap();
+    assert_eq!(initial["softEdgeEnabled"], true);
+    let saved = save_glass(&ctx, &json!({"transparency":61,"blur":16})).unwrap();
+    assert_eq!(saved["softEdgeEnabled"], true);
+    let prefs = settings::original(&ctx).unwrap();
+    revisions::change(&ctx, "V03", false).unwrap();
+    let off = state(&ctx.clone()).unwrap();
+    assert_eq!(off["softEdgeEnabled"], false);
+    assert_eq!(off["glass"], saved["glass"]);
+    assert_eq!(picture(&initial), picture(&off));
+    revisions::change(&ctx, "V02", false).unwrap();
+    revisions::change(&ctx, "V03", true).unwrap();
+    assert!(revisions::enabled(&ctx, "V03"));
+    assert_eq!(state(&ctx).unwrap()["softEdgeEnabled"], false);
+    revisions::change(&ctx, "V02", true).unwrap();
+    assert_eq!(state(&ctx).unwrap()["softEdgeEnabled"], true);
+    assert_eq!(settings::original(&ctx).unwrap(), prefs);
+    let hidden = action(&ctx, "disable").unwrap();
+    assert_eq!(hidden["enabled"], false);
+    assert!(hidden.get("previewUrl").is_none());
+}
+
+#[test]
 fn retained_picture_reopens_and_clears_without_publishing_any_image() {
     let (temp, ctx) = lab();
     let original = settings::original(&ctx).unwrap();

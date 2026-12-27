@@ -72,6 +72,14 @@ fn glass_values(all: &V) -> Res<V> {
         json!({"enabled":active,"transparency":parameter("transparency",100,DEFAULT_TRANSPARENCY),"blur":parameter("blur",36,DEFAULT_BLUR)}),
     )
 }
+fn controls(all: &V, mut response: V) -> Res<V> {
+    let glass = glass_values(all)?;
+    response["glassEnabled"] = glass["enabled"].clone();
+    response["softEdgeEnabled"] =
+        json!(glass["enabled"] == true && revisions::configured(all, "V03")?);
+    response["glass"] = glass;
+    Ok(response)
+}
 pub(crate) fn save_glass(ctx: &App, args: &V) -> Res<V> {
     let transparency = args["transparency"].as_u64().filter(|v| *v <= 100);
     let blur = args["blur"].as_u64().filter(|v| *v <= 36);
@@ -92,16 +100,18 @@ pub(crate) fn save_glass(ctx: &App, args: &V) -> Res<V> {
         all[GLASS]["blur"] = json!(blur);
         Ok(())
     })?;
-    let glass = glass_values(&crate::parse_json(&data)?)?;
-    Ok(
-        json!({"saved":true,"glassEnabled":glass["enabled"],"glass":glass,"notice":"浅色背景参数已保存在本机。"}),
+    controls(
+        &crate::parse_json(&data)?,
+        json!({"saved":true,"notice":"浅色背景参数已保存在本机。"}),
     )
 }
 
 fn state(ctx: &App) -> Res<V> {
     let all = settings::original(ctx)?;
-    let glass = glass_values(&all)?;
-    let mut answer = json!({"enabled":false,"available":false,"hasImage":all.get(MARKER).is_some(),"kind":"image/jpeg","bytes":0,"width":0,"height":0,"glassEnabled":glass["enabled"],"glass":glass});
+    let mut answer = controls(
+        &all,
+        json!({"enabled":false,"available":false,"hasImage":all.get(MARKER).is_some(),"kind":"image/jpeg","bytes":0,"width":0,"height":0}),
+    )?;
     if !revisions::configured(&all, "V01")? {
         // 原版状态不解密、不解码、不向页面发送任何图片。
         answer["available"] = V::Bool(available(ctx, &all));
@@ -114,9 +124,13 @@ fn state(ctx: &App) -> Res<V> {
     let (width, height) = picture::dimensions(&photo)?;
     let mut url = String::from("data:image/jpeg;base64,");
     STANDARD.encode_string(&photo, &mut url);
-    Ok(
-        json!({"enabled":true,"available":true,"hasImage":true,"kind":"image/jpeg","bytes":photo.len(),"width":width,"height":height,"previewUrl":url,"glassEnabled":glass["enabled"],"glass":glass}),
-    )
+    answer["enabled"] = V::Bool(true);
+    answer["available"] = V::Bool(true);
+    answer["bytes"] = json!(photo.len());
+    answer["width"] = json!(width);
+    answer["height"] = json!(height);
+    answer["previewUrl"] = V::String(url);
+    Ok(answer)
 }
 fn discard(ctx: &App, name: &str) -> Res<()> {
     if !hex_id(name, 32, 32) {
