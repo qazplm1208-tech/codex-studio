@@ -12,6 +12,9 @@ mod picture;
 mod tests;
 
 const MARKER: &str = "studioWallpaper";
+const GLASS: &str = "studioGlass";
+const DEFAULT_TRANSPARENCY: u64 = 42;
+const DEFAULT_BLUR: u64 = 13;
 const UNAVAILABLE: &str = "未找到可用的本机背景。请先选择一张图片。";
 const WRITE: &str = "无法保存本机显示图，仍保留原有外观。";
 const CHOOSE: &str = "请选择有效的背景操作。";
@@ -53,9 +56,52 @@ pub(crate) fn validate(ctx: &App, all: &V) -> Res<()> {
     read(ctx, all).map(drop)
 }
 
+fn glass_values(all: &V) -> Res<V> {
+    let active = revisions::configured(all, "V02")?;
+    let parameter = |name: &str, ceiling: u64, base: u64| {
+        if active {
+            all[GLASS][name]
+                .as_u64()
+                .filter(|v| *v <= ceiling)
+                .unwrap_or(base)
+        } else {
+            base
+        }
+    };
+    Ok(
+        json!({"enabled":active,"transparency":parameter("transparency",100,DEFAULT_TRANSPARENCY),"blur":parameter("blur",36,DEFAULT_BLUR)}),
+    )
+}
+pub(crate) fn save_glass(ctx: &App, args: &V) -> Res<V> {
+    let transparency = args["transparency"].as_u64().filter(|v| *v <= 100);
+    let blur = args["blur"].as_u64().filter(|v| *v <= 36);
+    if transparency.is_none() || blur.is_none() || args.as_object().is_none_or(|v| v.len() != 2) {
+        return Err("透明度须为 0 至 100 的整数，模糊半径须为 0 至 36 的整数。".into());
+    }
+    let data = settings::edit(ctx, |all| {
+        if !revisions::configured(all, "V01")? || !available(ctx, all) {
+            return Err("请先选择并开启浅色背景。".into());
+        }
+        if !revisions::configured(all, "V02")? {
+            return Err("请先在分项回退中开启 V02。".into());
+        }
+        if all.get(GLASS).is_some_and(|v| !v.is_object()) {
+            return Err("已有外观设置格式不匹配，未覆盖原设置。".into());
+        }
+        all[GLASS]["transparency"] = json!(transparency);
+        all[GLASS]["blur"] = json!(blur);
+        Ok(())
+    })?;
+    let glass = glass_values(&crate::parse_json(&data)?)?;
+    Ok(
+        json!({"saved":true,"glassEnabled":glass["enabled"],"glass":glass,"notice":"浅色背景参数已保存在本机。"}),
+    )
+}
+
 fn state(ctx: &App) -> Res<V> {
     let all = settings::original(ctx)?;
-    let mut answer = json!({"enabled":false,"available":false,"hasImage":all.get(MARKER).is_some(),"kind":"image/jpeg","bytes":0,"width":0,"height":0});
+    let glass = glass_values(&all)?;
+    let mut answer = json!({"enabled":false,"available":false,"hasImage":all.get(MARKER).is_some(),"kind":"image/jpeg","bytes":0,"width":0,"height":0,"glassEnabled":glass["enabled"],"glass":glass});
     if !revisions::configured(&all, "V01")? {
         // 原版状态不解密、不解码、不向页面发送任何图片。
         answer["available"] = V::Bool(available(ctx, &all));
@@ -69,7 +115,7 @@ fn state(ctx: &App) -> Res<V> {
     let mut url = String::from("data:image/jpeg;base64,");
     STANDARD.encode_string(&photo, &mut url);
     Ok(
-        json!({"enabled":true,"available":true,"hasImage":true,"kind":"image/jpeg","bytes":photo.len(),"width":width,"height":height,"previewUrl":url}),
+        json!({"enabled":true,"available":true,"hasImage":true,"kind":"image/jpeg","bytes":photo.len(),"width":width,"height":height,"previewUrl":url,"glassEnabled":glass["enabled"],"glass":glass}),
     )
 }
 fn discard(ctx: &App, name: &str) -> Res<()> {

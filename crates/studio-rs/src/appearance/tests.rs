@@ -81,6 +81,95 @@ fn no_image_or_extra_fields_cannot_trigger_a_read() {
 }
 
 #[test]
+fn glass_requires_a_local_choice_and_only_accepts_two_bounded_integers() {
+    let (temp, ctx) = lab();
+    let unchanged = fs::read(ctx.prefs()).unwrap();
+    let baseline = json!({"enabled":true,"transparency":42,"blur":13});
+    assert_eq!(state(&ctx).unwrap()["glass"], baseline);
+    assert!(save_glass(&ctx, &json!({"transparency":72,"blur":15})).is_err());
+    assert_eq!(fs::read(ctx.prefs()).unwrap(), unchanged);
+    assert!(!folder(&ctx).exists());
+    let source = temp.path().join("合成玻璃.png");
+    image_file(&source, ImageFormat::Png, 94, 55);
+    assert_eq!(choose(&ctx, &source).unwrap()["glass"], baseline);
+    let before = fs::read(ctx.prefs()).unwrap();
+    for invalid in [
+        json!({}),
+        json!({"transparency":12}),
+        json!({"transparency":-1,"blur":13}),
+        json!({"transparency":101,"blur":13}),
+        json!({"transparency":42,"blur":37}),
+        json!({"transparency":42,"blur":-1}),
+        json!({"transparency":42.5,"blur":13}),
+        json!({"transparency":42,"blur":"13"}),
+        json!({"transparency":42,"blur":13,"path":"示例.png"}),
+        json!([42, 13]),
+    ] {
+        assert!(save_glass(&ctx, &invalid).is_err());
+    }
+    let ok = json!({"transparency":0,"blur":0});
+    assert!(crate::operations::call(&ctx, "studio_glass", &ok).is_err());
+    let lock = crate::file_lock(&ctx.root.join(".studio-settings.lock")).unwrap();
+    assert!(save_glass(&ctx, &ok).is_err());
+    drop(lock);
+    assert_eq!(fs::read(ctx.prefs()).unwrap(), before);
+    assert_eq!(
+        save_glass(&ctx, &ok).unwrap()["glass"],
+        json!({"enabled":true,"transparency":0,"blur":0})
+    );
+    let restored = save_glass(&ctx, &json!({"transparency":42,"blur":13})).unwrap();
+    assert_eq!(restored["saved"], true);
+    assert_eq!(restored["glass"], baseline);
+    assert_eq!(state(&ctx.clone()).unwrap()["glass"], baseline);
+}
+
+#[test]
+fn glass_rollback_preserves_the_picture_and_can_restore_adjustments() {
+    let (temp, ctx) = lab();
+    let source = temp.path().join("独立回退.png");
+    image_file(&source, ImageFormat::Png, 117, 89);
+    let photo = picture(&choose(&ctx, &source).unwrap());
+    settings::edit(&ctx, |all| {
+        all[GLASS] = json!({"futureField":7});
+        Ok(())
+    })
+    .unwrap();
+    let upper = json!({"transparency":100,"blur":36});
+    let saved = save_glass(&ctx, &upper).unwrap();
+    assert_eq!(saved["glassEnabled"], true);
+    assert_eq!(
+        saved["glass"],
+        json!({"enabled":true,"transparency":100,"blur":36})
+    );
+    assert!(saved.get("previewUrl").is_none());
+    let prefs = settings::original(&ctx).unwrap();
+    assert_eq!(prefs[GLASS]["futureField"], 7);
+    revisions::change(&ctx, "V02", false).unwrap();
+    let view = state(&ctx).unwrap();
+    assert_eq!(view["enabled"], true);
+    assert_eq!(view["glassEnabled"], false);
+    assert_eq!(
+        view["glass"],
+        json!({"enabled":false,"transparency":42,"blur":13})
+    );
+    assert_eq!(picture(&view), photo);
+    assert!(save_glass(&ctx, &upper).is_err());
+    assert_eq!(settings::original(&ctx).unwrap()[GLASS], prefs[GLASS]);
+    revisions::cli(&ctx, &["on".into(), "V02".into()]).unwrap();
+    assert_eq!(state(&ctx.clone()).unwrap()["glass"], saved["glass"]);
+    assert_eq!(settings::original(&ctx).unwrap(), prefs);
+    let disabled = action(&ctx, "disable").unwrap();
+    assert!(disabled.get("previewUrl").is_none());
+    assert!(save_glass(&ctx, &upper).is_err());
+    assert_eq!(action(&ctx, "enable").unwrap()["glass"], saved["glass"]);
+    assert_eq!(action(&ctx, "clear").unwrap()["glass"], saved["glass"]);
+    assert_eq!(settings::original(&ctx).unwrap()[GLASS], prefs[GLASS]);
+    assert!(!revisions::enabled(&ctx, "V01"));
+    assert!(!revisions::enabled(&ctx, "B01"));
+    assert_eq!(choose(&ctx, &source).unwrap()["glass"], saved["glass"]);
+}
+
+#[test]
 fn retained_picture_reopens_and_clears_without_publishing_any_image() {
     let (temp, ctx) = lab();
     let original = settings::original(&ctx).unwrap();

@@ -67,6 +67,14 @@ const CATALOG: &[Entry] = &[
         description: "默认使用原版外观。选择本机图片后可启用，关闭后保留图片供恢复。",
         restart: false,
     },
+    #[cfg(feature = "storage")]
+    Entry {
+        id: "V02",
+        default_on: true,
+        title: "浅色背景衔接与调节",
+        description: "仅在已开启 V01 时生效。关闭后恢复 V01 原样与 42% / 13 px，保留图片和已调数值。",
+        restart: false,
+    },
 ];
 
 fn entry(id: &str) -> Res<&'static Entry> {
@@ -143,7 +151,7 @@ pub(crate) fn change(ctx: &App, id: &str, on: bool) -> Res<V> {
     let action = if on { "已启用" } else { "已关闭" };
     let effect = if item.restart {
         "完全退出并重新打开 Studio 后生效。"
-    } else if id == "V01" {
+    } else if matches!(id, "V01" | "V02") {
         "仅用于浅色窗口。"
     } else {
         "下次打开相关页面时生效。"
