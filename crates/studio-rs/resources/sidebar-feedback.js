@@ -92,12 +92,27 @@
   }
   function watchPreview(){
     const body=by('markdown')
+    const scroll=panel.closest('.shell')
+    const header=scroll?.querySelector?.(':scope > header')
+    const heading=by('preview-title')?.parentElement
+    const extra=by('extra')
+    let positioned=0, moved=false
     function measure(){
-      if(live(panel) && view==='view' && body===by('markdown'))hide('overflow',body.scrollHeight<=body.clientHeight+1)
+      if(!live(panel) || view!=='view' || body!==by('markdown'))return
+      hide('overflow',body.scrollHeight<=body.clientHeight+1)
+      if(!header || !heading || extra.hidden || moved)return
+      // 只移动 Studio 内层滚动区。窄窗尽量让诊断值和返回按钮同屏；用户滚过后尊重当前位置。
+      if(Math.abs(scroll.scrollTop-positioned)>1){moved=true;return}
+      const needed=scroll.scrollTop+extra.getBoundingClientRect().bottom-scroll.getBoundingClientRect().bottom+8
+      const limit=scroll.scrollTop+heading.getBoundingClientRect().top-header.getBoundingClientRect().bottom-8
+      const target=Math.max(0,Math.min(needed,limit))
+      if(Math.abs(target-scroll.scrollTop)>1)scroll.scrollTop=target
+      positioned=scroll.scrollTop
     }
     measure()
     extent=new ResizeObserver(measure)
     extent.observe(body)
+    if(header && !extra.hidden){extent.observe(scroll);extent.observe(extra)}
   }
   function switchPage(next){
     view=next
@@ -106,7 +121,6 @@
     set('switch',lookup?'写反馈':'查询进度')
     by('switch').dataset.feedback=lookup?'edit':'lookup-page'
     if (next!=='view')clearPreview()
-    else watchPreview()
     if (!lookup) {
       by('code').value=''
       by('code').type='password'
@@ -118,6 +132,7 @@
     controls()
     const scroll=panel.closest('.shell')
     if(scroll)scroll.scrollTop=0
+    if(next==='view')watchPreview()
     const title=by(lookup?'query-title':view==='view'?'preview-title':'title')
     title?.focus({preventScroll:true})
   }
@@ -136,7 +151,8 @@
       if (!row || typeof row.id!=='string'||validCode(row.id) || row.id.length>100) continue
       const block=document.createElement('div'), label=document.createElement('span'), actions=document.createElement('div')
       block.className='row';label.className='muted';actions.className='line'
-      label.textContent=[stages[row.status]||'待确认',time(row.at),row.id].filter(Boolean).join(' · ')
+      const at=time(row.at)
+      label.textContent=[stages[row.status]||'待确认',at && '本机保存于 '+at,row.id].filter(Boolean).join(' · ')
       actions.append(makeButton('填入查询码','reveal',row.id),makeButton('删除…','forget',row.id))
       block.append(label,actions);container.append(block)
     }
@@ -146,7 +162,8 @@
     if(!Object.hasOwn(stages,data.status) || !data.id || !validCode(code))throw Error('未取得完整的反馈进度。')
     receipt=data.id;receiptCode=code
     set('receipt-title','Codex Studio · '+stages[data.status]+' · '+data.id)
-    set('receipt-time',time(data.updatedAt))
+    const updated=time(data.updatedAt)
+    set('receipt-time',updated && '进度更新于 '+updated)
     set('message',data.message || (data.status==='pending'?'尚未收到提交确认。请用查询码主动核对，不会自动补发。':'维护者暂未补充进展。'))
     const issue=typeof data.issueUrl==='string' && /^https:\/\/github\.com\/qazplm1208-tech\/codex-studio\/issues\/[1-9]\d*$/.test(data.issueUrl)?data.issueUrl:''
     set('issue',issue?'公开 Issue：'+issue:'')
@@ -225,7 +242,7 @@
           if(data.empty){stored=false;throw Error('没有可恢复的本机草稿。')}
           text={body:data.body||'',kind:data.kind||'other'}
           saved={...text};checked=[];fillForm()
-          note('已恢复本机草稿，未发送。')
+          note('已恢复本机草稿，未发送。附加诊断需重新勾选。')
           break
         }
         case 'clear': {

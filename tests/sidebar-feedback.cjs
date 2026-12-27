@@ -45,20 +45,21 @@ function form({connected=true,blocked=false,pending=false}={}){
   const requests=async input=>{
     calls.push(plain(input))
     switch(input.action){
-      case 'status':return {product:mock.product,enabled:true,configured:connected,networkDisabled:!connected,serviceLabel:'本机演练',hasDraft:false,receipts:[]}
+      case 'status':return {product:mock.product,enabled:true,configured:connected,networkDisabled:!connected,serviceLabel:'本机演练',hasDraft:false,receipts:[],...mock.status}
+      case 'draft':return {kind:'style',body:'演练草稿'}
       case 'diagnostics':return {text:'版本：本机演练'}
       case 'preview':return {product:mock.product,configured:connected,networkDisabled:!connected,serviceLabel:'本机演练',kind:input.kind,title:'已脱敏标题',body:'已脱敏正文',digest:'已核对',markdown:'合成预览',blocked,...mock.preview}
       case 'save':return {saved:true,notice:'本机草稿已保存。'}
       case 'export':return {exported:true}
       case 'send':return pending ? {sent:false,pending:true} : {product:mock.product,sent:true,id:'CS-synthetic',code,status:'received'}
-      case 'lookup':return {product:mock.product,id:'CS-synthetic',status:'working',message:'正在处理。'}
+      case 'lookup':return {product:mock.product,id:'CS-synthetic',status:'working',message:'正在处理。',updatedAt:2_000_000}
       case 'result':return {product:mock.product,id:'CS-synthetic',status:input.result}
       default:throw Error('未声明的测试动作。')
     }
   }
   const control=controller.runInNewContext({
     document:{createElement:item},setTimeout(fn){timers.add(fn);return fn},clearTimeout(fn){timers.delete(fn)},
-    ResizeObserver:class{observe(){}disconnect(){}}
+    ResizeObserver:class{constructor(handler){mock.resize=handler}observe(){}disconnect(){mock.resize=null}}
   })({get,request:requests,ask:(...args)=>mock.confirm(...args),toast(){}})
   return {field,control,calls,buttons,mock,timers,press:key=>control.perform(buttons[key])}
 }
@@ -118,6 +119,44 @@ test('等待确认不是正在发送，重复点击只能确认一次，取消�
   assert.equal(f.calls.filter(v=>v.action==='send').length,0)
   await f.press('edit')
   assert.match(f.field('body').value,/手工输入/)
+})
+test('窄窗只滚 Studio 到刚好看清诊断值，保留返回按钮，用户滚动后不再强制定位',async()=>{
+  const f=await prepare()
+  const header={getBoundingClientRect:()=>({bottom:130})}
+  const shell={scrollTop:0,bottom:600,getBoundingClientRect(){return {bottom:this.bottom}},querySelector:()=>header}
+  f.field('panel').closest=()=>shell
+  f.field('preview-title').parentElement={getBoundingClientRect:()=>({top:320-shell.scrollTop})}
+  f.field('extra').getBoundingClientRect=()=>({bottom:720-shell.scrollTop})
+  await f.press('preview')
+  assert.equal(shell.scrollTop,0)
+  await f.press('edit')
+  f.mock.preview={body:'一句话\n\n版本：本机演练'}
+  f.field('version').checked=true
+  await f.press('preview')
+  assert.equal(shell.scrollTop,128)
+  shell.bottom=430;f.mock.resize()
+  assert.equal(shell.scrollTop,182)
+  shell.bottom=810;f.mock.resize()
+  assert.equal(shell.scrollTop,0)
+  shell.scrollTop=54;shell.bottom=600;f.mock.resize()
+  assert.equal(shell.scrollTop,54)
+  await f.press('edit')
+  assert.equal(f.mock.resize,null)
+})
+test('本机凭条时间与服务进度时间分别标注，手动恢复不重新勾选诊断',async()=>{
+  const f=form()
+  f.mock.status={hasDraft:true,receipts:[{id:'CS-synthetic',at:1_000_000,status:'working'}]}
+  f.control.mount(false);await idle()
+  assert.match(f.field('receipts').children[0].children[0].textContent,/本机保存于/)
+  f.field('version').checked=true
+  await f.press('draft')
+  assert.equal(f.field('version').checked,false)
+  assert.match(f.field('notice').textContent,/附加诊断需重新勾选/)
+  await f.press('lookup-page')
+  f.field('code').value=code
+  await f.press('lookup')
+  assert.match(f.field('receipt-time').textContent,/进度更新于/)
+  assert.deepEqual(f.calls.map(c=>c.action),['status','draft','lookup'])
 })
 test('成功提交严格使用预览后的内容，凭码默认掩码，查询和结果更新各自显式触发',async()=>{
   const f=await prepare()
