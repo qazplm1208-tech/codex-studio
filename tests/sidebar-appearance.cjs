@@ -359,6 +359,98 @@ test('启用、切换、取消、解码失败、移除：替换只在解码完�
   assert.equal(f.document.adoptedStyleSheets[0],f.owned)
   assert.deepEqual(f.released.sort(),f.made.slice().sort())
 })
+// 模拟用户尚未关掉选图框。此时同一次启动的其他主框架仍可能发来失效通知。
+function pendingPicker(f){
+  let reply
+  const gate=new Promise(resolve=>{reply=resolve})
+  f.features.send=action=>action==='choose'?gate:f.features.result
+  const request=f.ui.update('choose')
+  assert.equal(f.sent.at(-1),'choose')
+  return async (cancelled={cancelled:true})=>{
+    reply(cancelled)
+    const result=await request
+    assert.deepEqual(Object.keys(result),[],'取消不应产生成功通知或携带显示图')
+    await idle()
+  }
+}
+test('B06 仅返回取消标记：不补读、不解码、不替换图或更改滑杆',async()=>{
+  for(const initial of [blank,tuned(75,6)]){
+    const controls=sliders(),f=fixture(initial,controls)
+    f.ui.start();await idle()
+    const sheet=f.document.adoptedStyleSheets[1]
+    const cancel=pendingPicker(f)
+    f.features.fail=true
+    await cancel()
+    assert.deepEqual(f.sent,['state','choose'])
+    assert.equal(f.document.adoptedStyleSheets[1],sheet)
+    assert.equal(f.features.applied,initial.enabled)
+    assert.equal(f.made.length,initial.enabled?1:0)
+    assert.deepEqual(f.released,[])
+    assert.deepEqual(f.features.stored,[])
+    if(initial.enabled){
+      assert.equal(controls['glass-transparency'].value,'75')
+      assert.equal(controls['glass-blur'].value,'6')
+      assert.equal(controls['glass-blur'].disabled,false)
+    }
+    f.ui.stop()
+    assert.deepEqual(f.released,f.made)
+  }
+})
+test('B06 另一窗口换图或清图后，迟到的裸取消及旧式取消都只能重读一次最新状态',async()=>{
+  for(const next of [blank,{...photo,width:720,height:420}]){
+    for(const reply of [{cancelled:true},{...photo,cancelled:true}]){
+      const f=fixture(photo)
+      f.ui.start();await idle()
+      const cancel=pendingPicker(f)
+      f.features.result=next
+      f.ui.changed()
+      assert.deepEqual(f.released,['blob:trial/0'])
+      assert.equal(f.document.adoptedStyleSheets.length,1)
+      await cancel(reply)
+      assert.deepEqual(f.sent,['state','choose','state'])
+      assert.equal(f.features.applied,next.enabled)
+      assert.equal(f.made.length,next.enabled?2:1)
+      assert.equal(f.document.adoptedStyleSheets.length,next.enabled?2:1)
+      if(next.enabled){
+        const live=f.document.adoptedStyleSheets[1].css
+        assert.ok(live.includes('blob:trial/1') && live.includes('min(720px,100vw,'))
+        assert.ok(!live.includes('blob:trial/0'))
+      }
+      f.ui.stop()
+      assert.deepEqual(f.released,f.made)
+    }
+  }
+})
+test('B06 取消迟到：深色和隐藏时不回盖，退出不唤醒，重挂载不被旧请求覆盖',async()=>{
+  for(const mode of ['深色','隐藏','退出','重挂载']){
+    const f=fixture(photo)
+    f.ui.start();await idle()
+    const cancel=pendingPicker(f)
+    f.features.result={...photo,width:720,height:420}
+    if(mode==='隐藏'){f.document.hidden=true;f.ui.sync();f.ui.changed()}
+    if(mode==='深色'){await f.theme(true);f.ui.changed()}
+    if(mode==='退出'||mode==='重挂载')f.ui.stop()
+    if(mode==='重挂载'){f.ui.start();await idle()}
+    const before=f.document.adoptedStyleSheets[1]
+    await cancel()
+    assert.equal(f.document.adoptedStyleSheets[1],before)
+    assert.deepEqual(f.released,['blob:trial/0'])
+    if(mode!=='重挂载'){
+      assert.equal(f.mark.size,0)
+      assert.equal(f.made.length,1)
+      assert.deepEqual(f.sent,['state','choose'])
+    }
+    if(mode==='深色')await f.theme(false)
+    if(mode==='隐藏'){f.document.hidden=false;f.ui.sync();await idle()}
+    if(mode!=='退出'){
+      assert.deepEqual(f.sent,['state','choose','state'])
+      assert.ok(f.document.adoptedStyleSheets[1].css.includes('min(720px,100vw,'))
+      assert.equal(f.made.length,2)
+    }
+    f.ui.stop()
+    assert.deepEqual(f.released,f.made)
+  }
+})
 test('切去深色、关闭和退出都释放对象地址；重复浅色事件不重复读取', async () => {
   const f=fixture(photo)
   f.ui.start(); await idle()
