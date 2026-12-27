@@ -17,13 +17,16 @@
     'main['+on+'] > :not(['+panel+']){visibility:hidden!important;pointer-events:none!important}',
     'main['+on+'] > ['+panel+']{position:absolute;inset:0;visibility:visible;overflow:hidden;isolation:isolate;z-index:3}',
     '#app-shell-sidebar button['+link+']{display:flex;align-items:center;width:100%;-webkit-app-region:no-drag}',
+    // 原版首次挂载可能临时选中“新聊天”，它的选中背景不能随行高样式一起继承。
+    '#app-shell-sidebar button['+link+'][aria-expanded=false]:not(:hover){background-color:transparent!important}',
+    '#app-shell-sidebar button['+link+']:hover{background-color:var(--color-background-secondary-ghost-hover,color-mix(in srgb,currentColor 5%,transparent))}',
     '#app-shell-sidebar button['+link+'][aria-current="page"]{background-color:color-mix(in srgb,currentColor 6.4%,transparent)}',
     '#app-shell-sidebar button['+link+'] svg{flex:none;display:block}'
   ].join('\n'))
   document.adoptedStyleSheets = [...document.adoptedStyleSheets, shellStyle]
   let entry, place, host, root, main, anchor, lastFocus, attached = false
   let pendingId = 0, generation = 0, poll, toastTimer, abort, cancelDialog
-  let route = '', state = {}, lastMarkup = '', locked = false, paused = false
+  let route = '', state = {}, lastMarkup = '', locked = false, paused = false, openingThread = false
   const held = new Map()
   const $ = id => root && root.getElementById(id)
   const active = () => Boolean(host && host.isConnected && root && main && main.isConnected)
@@ -127,6 +130,12 @@
           }
         }
         layout(main,data.html)
+        if (view === 'settings' && data.revisions) {
+          const revisions = document.createElement('div')
+          layout(revisions, data.revisions)
+          const title = main.querySelector('.title')
+          if (title) title.after(revisions); else main.prepend(revisions)
+        }
         if (key && $(key)) $(key).focus({preventScroll:true})
         if (openHelp) { const el=main.querySelector('.quiet-view details'); if(el) el.open=true }
         if (view === 'swarm') updateOrder()
@@ -153,6 +162,45 @@
     $('copy-swarm').disabled = !good
     order.textContent = good ? '[蜂群 并发=' + n + (nested ? ' 嵌套=允许' : '') + ']' : '请输入有效的并发数量'
   }
+  // 仅匹配本机为此次点击解析的完整编号。原版用 local: 前缀，不能通过标题或相邻行猜测。
+  async function openLocalThread(result, view) {
+    const id = result.localThreadId
+    if (typeof id !== 'string' || !/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(id)) {
+      throw Error('未能确认本机会话编号，请刷新后重试。')
+    }
+    const selector = '#app-shell-sidebar nav[role=navigation] [data-app-action-sidebar-thread-row]' +
+      '[data-app-action-sidebar-thread-host-id="local"][data-app-action-sidebar-thread-kind="local"]' +
+      '[data-app-action-sidebar-thread-id="local:' + id.toLowerCase() + '"]'
+    const find = () => document.querySelector(selector)
+    const selected = row => row?.getAttribute('aria-current') === 'page' &&
+      row.getAttribute('data-app-action-sidebar-thread-active') === 'true'
+    const valid = () => view === host && active()
+    const until = async (read, ms) => {
+      const end = performance.now() + ms
+      do {
+        if (!valid()) return
+        const found = read()
+        if (found) return found
+        await new Promise(done => setTimeout(done, 50))
+      } while (performance.now() < end)
+    }
+    openingThread = true
+    try {
+      const row = await until(find, result.created ? 2500 : 500)
+      if (!valid()) return
+      if (!row || row.closest('[inert],[aria-disabled="true"]')) {
+        throw Error('原版侧栏中暂时找不到此会话。请展开侧栏和对应分组后重试，或用原版搜索打开。')
+      }
+      if (!selected(row)) row.click()
+      if (await until(() => selected(find()), 3200)) {
+        if (valid()) leave(false)
+      } else if (valid()) {
+        throw Error('原版窗口未切换到指定会话。请重试，或从左侧栏直接打开。')
+      }
+    } finally {
+      if (host === view) openingThread = false
+    }
+  }
   async function act(node) {
     if (locked || !active() || !node || node.disabled) return
     if (node.id === 'copy-swarm') {
@@ -174,24 +222,42 @@
     if (!a.call && !a.confirm) return render(a.to||route,{...(a.to?{}:state),...patch},false,!!a.reuse)
     const view = host
     locked = true;node.disabled = true
+    let pendingLabel
     try {
       if (a.confirm && (!a.setting || value(node)) && !await ask(a.confirm)) {
-        if (a.setting) node.checked=node.defaultChecked
+        if (node.type === 'checkbox') node.checked=node.defaultChecked
         return
       }
       if (host!==view || !active()) return
       if (a.call) {
         main.setAttribute('aria-busy','true')
+        const opening = a.call === 'studio_open' || a.call === 'studio_continue'
+        if (opening) {
+          pendingLabel = node.textContent
+          node.textContent = a.call === 'studio_continue' ? '正在创建…' : '正在打开…'
+        }
         const result=await call(a.call,args)
         if (host!==view || !active()) return
-        if (result.opened===true && ['studio_open','studio_continue'].includes(a.call)) { leave(false);return }
+        if (opening) {
+          if (result.created) {
+            // 写入已成功，后续重试只能再次打开，绝不能重复创建。
+            pendingLabel = '打开已创建的会话'
+            node.dataset.bind = JSON.stringify({call:'studio_open',args:{thread:result.thread},pass:true})
+            node.textContent = '正在打开…'
+          }
+          try { await openLocalThread(result, view) }
+          catch (err) { throw Error((result.created ? '新会话已创建。' : '') + err.message) }
+          return
+        }
         toast(result.notice||a.notice)
       }
       if (!a.pass) await render(a.to||route,{...(a.to?{}:state),...patch},false,!!a.reuse)
     } catch (err) {
       if (host!==view || !active()) return
-      toast(err.message);if (a.setting) await render(route,state,true)
+      if (node.type === 'checkbox') node.checked=node.defaultChecked
+      toast(err.message);if (a.setting || a.call === 'studio_revision') await render(route,state,true)
     } finally {
+      if (pendingLabel !== undefined) node.textContent = pendingLabel
       if (host===view && active()) {locked=false;node.disabled=false;main.setAttribute('aria-busy','false')}
     }
   }
@@ -217,7 +283,7 @@
     document.getElementById('root')?.removeAttribute('data-studio-open')
     if (entry) {entry.removeAttribute('aria-current');entry.setAttribute('aria-expanded','false')}
     host.remove()
-    host=root=main=anchor=undefined;lastMarkup='';locked=false;route='';state={}
+    host=root=main=anchor=undefined;lastMarkup='';locked=false;openingThread=false;route='';state={}
     if (refocus) {
       const dest=lastFocus?.isConnected?lastFocus:entry
       if (dest?.isConnected) dest.focus({preventScroll:true})
@@ -278,8 +344,9 @@
       if (side && !e.target.closest?.('[data-app-action-sidebar-section-toggle]') &&
           e.target.closest?.('a,button,[role=button],[role=menuitem],[role=tab],[data-app-action-sidebar-thread-row]')) leave(false)
     },{signal,capture:true})
-    window.addEventListener('popstate',()=>leave(false),{signal})
-    window.addEventListener('hashchange',()=>leave(false),{signal})
+    const onNavigate=()=>{if(!openingThread)leave(false)}
+    window.addEventListener('popstate',onNavigate,{signal})
+    window.addEventListener('hashchange',onNavigate,{signal})
     $('return').focus({preventScroll:true})
     void render('home',{})
   }
@@ -296,10 +363,13 @@
     if(host && !active())leave(false)
     const sidebar=document.querySelector('#app-shell-sidebar')
     const nav=sidebar?.querySelector('nav[role=navigation]')
-    const group=nav && Array.from(nav.querySelectorAll('.gap-nav-row-gap')).find(g=>
-      !g.closest('[role=dialog]') && g.querySelector(':scope > button.sidebar-item:not(['+link+'])') &&
-      !g.querySelector('[data-app-action-sidebar-thread-row]') && !g.closest('[data-app-action-sidebar-thread-row]')
-    )
+    // “新聊天”位于固定区；其后的插件等操作在可滚动区。按结构取样，避免依赖哈希类或中文标题。
+    const sampleSelector='button.sidebar-item:not(['+link+'])'
+    const groups=nav ? Array.from(nav.querySelectorAll('.gap-nav-row-gap')).filter(g=>
+      !g.closest('[role=dialog],[data-app-action-sidebar-thread-row]') && !g.querySelector('[data-app-action-sidebar-thread-row]')
+    ) : []
+    const group=groups.find(g=>g.parentElement?.parentElement===nav && g.querySelector(sampleSelector))
+      || groups.find(g=>g.querySelector(':scope > '+sampleSelector))
     if (!group) {
       if (entry) entry.remove()
       entry=place=undefined
@@ -317,7 +387,7 @@
     if (entry && place!==group) entry.remove()
     place=group
     if (!entry?.isConnected) {
-      const sample=place.querySelector(':scope > button.sidebar-item:not(['+link+'])')
+      const sample=place.querySelector(sampleSelector)
       if (!sample) return
       entry=document.createElement('button')
       entry.type='button'

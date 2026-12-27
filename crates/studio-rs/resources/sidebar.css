@@ -1,6 +1,7 @@
 /* 正文、缩放与色彩继承官方页面，不改聊天区域的样式。 */
 :host {
   --font: var(--font-ui-family,var(--font-sans,system-ui));
+  --content-font:var(--font-content,var(--font));
   --body:var(--font-ui-size,14px);
   display:flex;flex-direction:column;min-height:0;min-width:0;width:100%;height:100%;overflow:hidden;
   color:var(--ink);background:var(--bg);font-family:var(--font);font-size:var(--body);line-height:1.5;
@@ -28,6 +29,7 @@
 .shell>header,.shell>main,.shell>footer{width:min(100% - 64px,896px);margin-inline:auto}
 .shell>header{padding:0;background:var(--bg);z-index:5;top:0;border-bottom:1px solid var(--line)}
 .shell>main{padding-bottom:8px;min-height:180px;user-select:text}
+.shell>main pre.note-body{font-family:var(--content-font)}
 .shell>footer{margin-top:20px}
 nav{display:flex;align-items:center;gap:clamp(14px,3.1cqw,26px);flex:1;overflow-x:auto;overscroll-behavior-x:contain;scrollbar-width:thin}
 nav button{height:43px;font-size:var(--body);font-weight:400}
@@ -48,13 +50,27 @@ button[aria-pressed=true]{color:var(--ink)}
 .studio-swarm input[type=checkbox]{width:16px;height:16px;accent-color:var(--ink)}
 .swarm-order{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:18px}
 .swarm-order code{flex:1;min-width:180px;user-select:text;color:var(--ink);font:13px/1.55 var(--font-mono,Consolas,monospace);background:var(--soft);padding:10px 14px;border-radius:10px}
+.headline .metric :is(b,.caption),.headline .stat small{word-break:keep-all;overflow-wrap:normal}
+.headline .stat strong{font-size:clamp(19px,3cqw,26px)}
 @container (max-width:740px){
  .shell>header,.shell>main,.shell>footer{width:calc(100% - 30px)}
  nav{gap:14px}nav .short{display:inline}nav .long{display:none}nav button{font-size:13px}
- .double,.cost-grid,.tiles{grid-template-columns:1fr}.headline{flex-wrap:wrap}
+ .double,.cost-grid,.tiles{grid-template-columns:1fr}
+ .headline{grid-template-columns:repeat(2,minmax(0,1fr));gap:18px 14px;padding:18px 15px}
+ .headline .metric{gap:10px}.headline .ring{width:68px;height:68px}
+ .headline .metric .caption{display:block}
+ .headline .stat strong{font-size:21px}
 }
 @container (max-width:440px){
  .studio-top{padding-inline:6px}.shell>header,.shell>main,.shell>footer{width:calc(100% - 20px)}
  nav{gap:14px}.row{align-items:flex-start;flex-wrap:wrap}
  .grid{grid-template-columns:minmax(0,1fr)}.line,.between{gap:6px}
+ .headline{padding:14px 12px;gap:14px 10px}
+ .headline .metric{gap:7px}.headline .ring{width:58px;height:58px}
+ .headline .stat strong{font-size:18px}
+}
+@container (max-width:355px){
+ .headline{grid-template-columns:minmax(0,1fr)}
+ .headline .stat{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:2px 6px}
+ .headline .stat strong{grid-column:2;grid-row:1 / 3}
 }

@@ -94,6 +94,7 @@ pub(super) fn view(ctx: &App, refresh: &mut i32) -> Res<String> {
     };
     let cfg = ctx.config()?;
     let profile = match string(&cfg["performanceMode"]) {
+        _ if !crate::revisions::enabled(ctx, "B01") => "原样（B01 已关闭）",
         "light" => "轻量",
         "full" => "原样",
         _ => "均衡",

@@ -64,7 +64,10 @@ const MAX_RESULT: usize = 640 * 1024;
 const MAX_PAGES: usize = 8;
 const SIDEBAR: &str = include_str!("../../resources/sidebar.js");
 fn script(binding: &str, reply: &str) -> String {
-    let css = include_str!("../../resources/studio.css").replace(":root", ":host")
+    // 原版可折叠左右栏，视口不等于主内容宽度。只将宽度断点改成以 Studio 容器为准。
+    let css = include_str!("../../resources/studio.css")
+        .replace(":root", ":host")
+        .replace("@media(max-width:", "@container(max-width:")
         + "\n"
         + include_str!("../../resources/sidebar.css");
     let html = include_str!("../../resources/sidebar.html").replace("__STUDIO_VERSION__", VERSION);
@@ -111,6 +114,7 @@ fn decode(text: &str) -> Option<Request> {
             | "studio_open"
             | "studio_export"
             | "studio_settings_update"
+            | "studio_revision"
             | "studio_route_scan"
             | "studio_probe_once"
             | "studio_clear_index"
@@ -134,6 +138,13 @@ enum Signal {
     Answer(Ticket, V),
     Closed,
 }
+fn dispatch(ctx: &App, req: &Request) -> Res<V> {
+    let mut value = operations::sidebar_call(ctx, &req.name, &req.args)?;
+    if req.name == "studio_view" && req.args["view"] == "settings" {
+        value["revisions"] = json!(crate::page::revision_controls(ctx));
+    }
+    Ok(value)
+}
 fn workers(ctx: &App, send: &SyncSender<Signal>, read: bool) -> Res<SyncSender<Work>> {
     let (tx, rx) = mpsc::sync_channel::<Work>(8);
     let ctx = ctx.clone();
@@ -142,7 +153,7 @@ fn workers(ctx: &App, send: &SyncSender<Signal>, read: bool) -> Res<SyncSender<W
         for work in rx{
             let Work{ticket,req}=work;
             if !ticket.valid.load(Ordering::Acquire){continue}
-            let value=std::panic::catch_unwind(||operations::call(&ctx,&req.name,&req.args))
+            let value=std::panic::catch_unwind(||dispatch(&ctx,&req))
                 .unwrap_or_else(|_|Err("本机操作未完成，请重试。".into()));
             let response=match value{
                 Ok(data) if serde_json::to_vec(&data).is_ok_and(|v|v.len()<=MAX_RESULT)=>json!({"id":ticket.id,"ok":true,"data":data}),

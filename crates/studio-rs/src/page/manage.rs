@@ -303,6 +303,46 @@ pub fn updates(ctx: &App, s: &V, refresh: &mut i32) -> Res<String> {
     let _ = s;
     Ok(out)
 }
+/// 仅由原版窗口的私有设置页调用，未向其他宿主注册新动作。
+pub(crate) fn revision_controls(ctx: &App) -> String {
+    let data = match crate::revisions::list(ctx) {
+        Ok(v) => v,
+        Err(error) => return note(&format!("暂时无法读取迭代开关：{error}"), true),
+    };
+    let mut body = String::from(r#"<div class="card inset settings">"#);
+    for item in array(&data["items"]) {
+        let id = text(&item["id"]);
+        let title = text(&item["title"]);
+        let desc = text(&item["description"]);
+        let enabled = flag(&item["enabled"]);
+        let when = if flag(&item["restart"]) {
+            "重启应用后生效。"
+        } else {
+            "下次进入页面生效。"
+        };
+        let mut action =
+            json!({"call":"studio_revision","args":{"id":item["id"],"enabled":!enabled}});
+        if enabled && id == "F01" {
+            action["confirm"] = json!([
+                "关闭左侧的 Studio 入口？",
+                format!(
+                    "完全退出应用和托盘再打开后，此设置页也会隐藏。\n{}",
+                    string(&data["recovery"])
+                ),
+                "关闭入口"
+            ]);
+        }
+        let checked = if enabled { "checked" } else { "" };
+        let binding = bind(&action);
+        let _ = write!(
+            body,
+            r#"<div class="row"><div><h3><label for="revision-{id}">{id} · {title}</label></h3><p id="revision-tip-{id}">{desc} {when}</p></div><label class="switch"><input id="revision-{id}" type="checkbox" role="switch" aria-label="{title}" aria-describedby="revision-tip-{id}" {binding} {checked}></label></div>"#
+        );
+    }
+    body += "</div>";
+    let _ = write!(body, r#"<p class="help">{}</p>"#, text(&data["recovery"]));
+    group("分项回退", &body, "")
+}
 pub fn settings_page(ctx: &App) -> Res<String> {
     let data = operations::preferences(ctx)?;
     let mut out = heading(
