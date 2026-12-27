@@ -300,6 +300,7 @@ function Invoke-RustInteractiveUpgrade {
         & $builder test --release --locked --offline --jobs 2 --manifest-path "$repo\crates\bootstrap-rs\Cargo.toml" --test update_exit -- --ignored --exact --nocapture --test-threads=1 exit_then_update
         if($LASTEXITCODE){throw '真实客户端退出后更新失败。'}
         $null=Confirm-RustInstall $version
+        Write-Output "真实交互更新通过：$previousVersion → $version。等待中取消通过，旧客户端退出后独立安装向导仍存活并继续安装。"
     }finally{
         foreach($key in $variables){[Environment]::SetEnvironmentVariable($key,$old[$key],'Process')}
     }
@@ -359,6 +360,23 @@ if($Mode -eq 'smoke'){
     foreach($key in 'workspaceRead','subagentTools','cacheFirst','briefAgentReports','stableCompactPrefix'){
         if($cfg.$key -isnot [bool] -or !$cfg.$key){throw "新版本的默认选项不正确：$key"}
     }
+    if($cfg.performanceMode -cne 'full' -or @('studioWallpaper','studioGlass','studioRevisions').Where({$_ -in $cfg.PSObject.Properties.Name}).Count){
+        throw '全新安装必须是原样档，不携带个人壁纸、玻璃参数或实验偏好。'
+    }
+    $outPath=Join-Path $trial 'revisions.out.json'
+    $errPath=Join-Path $trial 'revisions.err.log'
+    if((Test-Path -LiteralPath $outPath) -or (Test-Path -LiteralPath $errPath)){throw '分项验收输出已存在。'}
+    $runtime=Join-Path $destination "$appModules\StudioRuntime.exe"
+    $options=Start-Process -FilePath $runtime -ArgumentList @('revision','list') -WindowStyle Hidden -Environment $envTrial -WorkingDirectory $trial -Wait -PassThru -RedirectStandardOutput $outPath -RedirectStandardError $errPath
+    if($options.ExitCode){throw '安装后的分项列表不可读。'}
+    $flags=Get-Content -LiteralPath $outPath -Raw -Encoding utf8|ConvertFrom-Json
+    $expected=@('F01','F02','F03','F04','F05','B01','B02','B03','B04','B05','V01','V02','V03','N01')
+    if(Compare-Object -ReferenceObject $expected -DifferenceObject @($flags.items.id)){throw '安装后分项列表与试用范围不符。'}
+    foreach($entry in $flags.items){
+        $on=$entry.id -notin @('B04','B05','V01')
+        if($entry.enabled -isnot [bool] -or $entry.enabled -ne $on -or $entry.defaultEnabled -ne $on){throw "默认值不符：$($entry.id)"}
+    }
+    Write-Output '新安装默认原样、无图；14 个分项已核对，B04、B05 与 V01 默认关闭。'
     Write-Output '工作区阅读、子代理简报、压缩前缀保护、长间隔续接和 GitHub 更新提示默认开启。每 15 分钟只核对本机记录，订阅抽测关闭，额度保护线 10%。'
     $seal=[ordered]@{
         trial=$name
@@ -386,6 +404,10 @@ if($Mode -eq 'smoke'){
     $oldPrefs.usageRetentionDays=44
     $oldPrefs.checkStudioUpdates=$false
     $oldPrefs.autoBackup=$true
+    # 合成旧值及未来版本未知字段，升级和回退均不得重置其他偏好。
+    $oldPrefs|Add-Member -Force -NotePropertyName performanceMode -NotePropertyValue 'light'
+    $oldPrefs|Add-Member -Force -NotePropertyName studioRevisions -NotePropertyValue ([ordered]@{B01=$false;V03=$false;F05=$false;X99=@{data='future'}})
+    $oldPrefs|Add-Member -Force -NotePropertyName studioGlass -NotePropertyValue ([ordered]@{transparency=63;blur=15})
     $oldPrefs|ConvertTo-Json -Depth 16|Set-Content -LiteralPath $settings -Encoding utf8NoBOM
     $settingsDigest=Get-RustHash $settings
     if($ExerciseExit){
