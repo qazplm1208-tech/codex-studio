@@ -49,6 +49,9 @@ function main(){
    ['--history=fresh','--inline'],['--history=custom','--inline'],['--history=upgrade','--long','--inline'],
  ])check(process.execPath,['--no-warnings','tests/compact-prefix.cjs',...flags],env)
  for(const variant of [[],['--custom']]){
+   for(const mode of ['manual','custom'])for(const setting of [[],['--off']]){
+     test('style-continuity','--mode='+mode,'--switch',...setting,...variant)
+   }
    for(const setting of [['--default'],['--off'],[]]){
      test('style-continuity','--brief','--further',...(args.includes('--stress')?[]:['--quick']),...setting,...variant)
    }

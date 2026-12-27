@@ -15,6 +15,7 @@ const brief=process.argv.includes('--brief')
 const skipChecks=process.argv.includes('--observe')
 const defaults=process.argv.includes('--default')
 const off=defaults||process.argv.includes('--off')
+const toggled=process.argv.includes('--switch')
 const one=process.argv.find(v=>v.startsWith('--mode='))?.slice(7)
 const iterations=quick?1:6
 const prose=fs.readFileSync(path.join(__dirname,'../prompts/conversation.en.md'),'utf8').trim().replace(/\r\n/g,'\n')
@@ -199,6 +200,51 @@ async function run(mode){
    const options={cwd,historyMode:'paginated',model}
    if(mode==='custom')options.baseInstructions=role
    rootId=(await rpc('thread/start',options)).thread.id
+   if(toggled){
+      let chosen=!off
+      const edit=enabled=>{
+        const f=path.join(source,'live-compact.json')
+        assert.ok(fs.realpathSync(f)===f&&source.startsWith(trial+path.sep),'只能修改为本轮创建的独立设置')
+        const all=JSON.parse(fs.readFileSync(f,'utf8'))
+        all.studioRevisions={B04:enabled}
+        fs.writeFileSync(f,JSON.stringify(all))
+      }
+      const check=(flag,unchanged)=>{
+         const v=records.at(-1)
+         assert.equal(v.hints.length,mode==='custom'?0:Number(flag),'提醒作用窗口不符：'+v.stage)
+         if(unchanged)assert.ok(v.intact,'切换开关不应中途改写此前前缀：'+v.stage)
+         if(mode==='custom')assert.equal(v.customCount,1)
+         assert.ok(v.noPollution)
+      }
+      await send('short',short);check(false,true)
+      await send('long',filler+'\n试验资料已就绪。');check(chosen,true)
+      await send('second',task);check(chosen,true)
+      for(turn=1;turn<=2;turn++){
+         edit(!chosen)
+         await send('after-switch',short);check(chosen,true)
+         await send('after-switch-2',quote);check(chosen,true)
+         const before=done.length
+         stage='manual'
+         await rpc('thread/compact/start',{threadId:rootId})
+         await wait(()=>completed>=turn&&done.length>before,'手动压缩未结束')
+         check(chosen,true)
+         chosen=!chosen
+         await send('new-window',quote);check(chosen,false)
+         assert.equal(records.at(-1).compactions,1)
+         await send('next',task);check(chosen,true)
+      }
+      edit(!chosen)
+      const last=await send('before-reopen',quote)
+      check(chosen,true)
+      await persisted(last)
+      await boot()
+      await rpc('thread/resume',{model,threadId:rootId,excludeTurns:true})
+      await send('reopened',task);check(!chosen,false)
+      await send('second-after-reopen',quote);check(!chosen,true)
+      const detail=records.map(v=>({stage:v.stage,kind:v.kind,common:v.common,previous:v.previous,hints:v.hints,intact:v.intact}))
+      console.log('切换前缀 '+JSON.stringify({variant:dual,mode,from:!off,rows:detail}))
+      return
+   }
    await send('short',short)
    await send('append',task)
    await send('long',filler+'\n只核对最后的数字。')

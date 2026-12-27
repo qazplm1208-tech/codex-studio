@@ -1,0 +1,155 @@
+diff --git a/codex-rs/core/src/context_manager/history.rs b/codex-rs/core/src/context_manager/history.rs
+--- a/codex-rs/core/src/context_manager/history.rs
++++ b/codex-rs/core/src/context_manager/history.rs
+@@ -128,6 +128,8 @@
+ pub(crate) struct ContextManager {
+     // 仅随当前窗口的内存快照传播，不序列化到历史、导出文件或遥测中。
+     pub(crate) studio_projection: Option<Arc<crate::studio_compact::Projection>>,
++    // 只随当前窗口的本地内存快照传播。压缩换窗、重建历史后重新取值。
++    pub(crate) studio_style: Option<bool>,
+     guardian_evidence_changes: LiveGuardianEvidenceChanges,
+     context_ids: ThreadContextIds,
+     sampling: super::sampling::SamplingProgress,
+@@ -443,6 +445,7 @@
+     pub(crate) fn new(context_ids: ThreadContextIds, retention: Option<MessageRetention>) -> Self {
+         Self {
+             studio_projection: None,
++            studio_style: None,
+             guardian_evidence_changes: LiveGuardianEvidenceChanges::default(),
+             context_ids,
+             sampling: Default::default(),
+@@ -1146,6 +1149,7 @@
+         self.items = Arc::new(items);
+         self.reset_last_usage_boundary();
+         self.studio_projection = None;
++        self.studio_style = None;
+         self.history_version = self.history_version.saturating_add(1);
+         self.reset_version = self.history_version;
+         self.world_state_baseline = None;
+@@ -1190,6 +1194,7 @@
+         self.items = Arc::new(items);
+         self.reset_last_usage_boundary();
+         self.studio_projection = None;
++        self.studio_style = None;
+         self.history_version = self.history_version.saturating_add(1);
+         if promoted {
+             self.reset_version = self.history_version;
+diff --git a/codex-rs/core/src/session/turn.rs b/codex-rs/core/src/session/turn.rs
+--- a/codex-rs/core/src/session/turn.rs
++++ b/codex-rs/core/src/session/turn.rs
+@@ -2181,7 +2181,6 @@
+     if incremental_tools {
+         refresh_studio_base(&mut input, &base_instructions, &step_context.settings.model_info.slug);
+     }
+-    crate::studio_style::insert(&mut input, &base_instructions, step_context, &step_context.settings.model_info.slug);
+     Prompt {
+         input,
+         tools: if incremental_tools {
+@@ -2367,9 +2366,12 @@
+                 &mut studio_projection,
+             ).await;
+         }
++        // 变更开关时不去重排本窗口已发出的模型输入。新的窗口读取一次安装偏好。
++        let use_style = history.studio_style.unwrap_or_else(crate::studio_style::opted);
+         {
+             let mut state = sess.state.lock().await;
+             if state.history.history_version() == history.history_version() {
++                state.history.studio_style = Some(use_style);
+                 state.history.studio_projection =
+                     studio_projection.freeze(&step_context.settings.model_info.slug);
+             }
+@@ -2380,6 +2382,12 @@
+             base_instructions.clone(),
+             incremental_tools,
+         );
++        if use_style {
++            crate::studio_style::insert(
++                &mut prompt.input, &base_instructions, sampling_step_context.as_ref(),
++                &step_context.settings.model_info.slug,
++            );
++        }
+         let responses_metadata = sess
+             .responses_metadata(step_context.as_ref(), CodexResponsesRequestKind::Turn)
+             .await;
+diff --git a/codex-rs/core/src/compact_remote_v2_attempt.rs b/codex-rs/core/src/compact_remote_v2_attempt.rs
+--- a/codex-rs/core/src/compact_remote_v2_attempt.rs
++++ b/codex-rs/core/src/compact_remote_v2_attempt.rs
+@@ -69,6 +69,7 @@
+ struct StudioRequestView {
+     incremental_base: Option<BaseInstructions>,
+     tools: Option<Arc<crate::studio_compact::Projection>>,
++    use_style: bool,
+ }
+
+ impl StudioRequestView {
+@@ -78,12 +79,13 @@
+         incremental: bool,
+     ) -> (BaseInstructions, Self) {
+         let tools = history.studio_projection.take();
++        let use_style = history.studio_style.unwrap_or(false);
+         let (top, incremental_base) = if incremental {
+             (BaseInstructions { text: String::new(), provenance: None }, Some(base))
+         } else {
+             (base, None)
+         };
+-        (top, Self { incremental_base, tools })
++        (top, Self { incremental_base, tools, use_style })
+     }
+
+     fn for_wire(
+@@ -93,7 +95,7 @@
+         model: &str,
+     ) -> Arc<Prompt> {
+         if self.incremental_base.is_none() && self.tools.is_none()
+-            && !crate::studio_style::opted(context)
++            && !self.use_style
+         {
+             return Arc::clone(source);
+         }
+@@ -106,8 +108,10 @@
+         if let Some(base) = &self.incremental_base {
+             crate::session::turn::refresh_studio_base(items, base, model);
+         }
+-        let base=self.incremental_base.as_ref().unwrap_or(&source.base_instructions);
+-        crate::studio_style::insert(items,base,context,model);
++        if self.use_style {
++            let base=self.incremental_base.as_ref().unwrap_or(&source.base_instructions);
++            crate::studio_style::insert(items,base,context,model);
++        }
+         wire
+     }
+ }
+diff --git a/codex-rs/core/src/studio_style.rs b/codex-rs/core/src/studio_style.rs
+--- a/codex-rs/core/src/studio_style.rs
++++ b/codex-rs/core/src/studio_style.rs
+@@ -22,18 +22,9 @@
+         internal_chat_message_metadata_passthrough: None,
+     }
+ }
+-// 拨动开关从下一条任务生效；本轮工具回传、重试和压缩使用同一个决定。
+-struct Choice(bool);
+-pub(crate) fn opted(context: &StepContext) -> bool {
+-    context
+-        .turn
+-        .extension_data
+-        .get_or_init(|| {
+-            Choice(
+-                crate::studio_usage::options().is_some_and(|v| v["studioRevisions"]["B04"] == true),
+-            )
+-        })
+-        .0
++// 已发过请求的上下文使用同一份开关；新增检查点或新会话才重新读取。
++pub(crate) fn opted() -> bool {
++    crate::studio_usage::options().is_some_and(|v| v["studioRevisions"]["B04"] == true)
+ }
+ fn allowed(base: &BaseInstructions, context: &StepContext, model: &str) -> bool {
+     let source = &context.turn.session_source;
+@@ -111,7 +102,7 @@
+     context: &StepContext,
+     model: &str,
+ ) {
+-    if !opted(context) || !allowed(base, context, model) {
++    if !allowed(base, context, model) {
+         return;
+     }
+     if let Some(i) = position(items) {
