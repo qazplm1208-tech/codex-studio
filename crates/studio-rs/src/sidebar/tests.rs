@@ -90,6 +90,34 @@ fn appearance_accepts_only_fixed_local_actions() {
     assert_eq!(MAX_REQUEST, 32 * 1024);
 }
 #[test]
+fn glass_accepts_exactly_two_bounded_integers() {
+    let scope = |args: V| {
+        let v = json!({"id":4,"name":"studio_glass","args":args});
+        decode(&v.to_string()).map(|r| r.scope())
+    };
+    for (transparency, blur) in [(0, 0), (42, 13), (75, 6), (100, 36)] {
+        assert_eq!(
+            scope(json!({"transparency":transparency,"blur":blur})),
+            cfg!(feature = "storage").then_some(Scope::GlassEdit)
+        );
+    }
+    for args in [
+        json!({"transparency":101,"blur":0}),
+        json!({"transparency":100,"blur":37}),
+        json!({"transparency":42.1,"blur":0}),
+        json!({"transparency":-1,"blur":3}),
+        json!({"transparency":42,"blur":"6"}),
+        json!({"transparency":true,"blur":3}),
+        json!({"transparency":42,"blur":6,"path":"other"}),
+        json!({"blur":0}),
+    ] {
+        assert_eq!(scope(args), None)
+    }
+    let r =
+        decode(r#"{"id":5,"name":"studio_revision","args":{"id":"V02","enabled":false}}"#).unwrap();
+    assert_eq!(r.scope(), Scope::GlassEdit);
+}
+#[test]
 fn feedback_is_limited_to_the_named_private_operations() {
     let valid = |args: V| {
         let packet = json!({"id":4,"name":"studio_feedback","args":args});

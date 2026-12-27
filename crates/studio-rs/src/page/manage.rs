@@ -422,6 +422,21 @@ fn render_revisions(data: &V) -> String {
 <button class="link" type="button" id="appearance-clear" {clear} hidden>移除背景…</button>
 </div></div>
 <label class="switch"><input type="checkbox" role="switch" id="revision-V01" aria-label="浅色玻璃背景" aria-describedby="appearance-info" disabled></label>
+</div>
+<div id="reading-glass" hidden>
+  <div class="between"><h3>正文背景</h3><button type="button" id="glass-reset" class="link">恢复默认</button></div>
+  <div class="reading-tools">
+    <div class="reading-control">
+      <label for="glass-transparency">透明度</label>
+      <input type="range" id="glass-transparency" data-glass-tune="transparency" min="0" max="100" step="1" value="42">
+      <output id="glass-transparency-label" for="glass-transparency">42%</output>
+      <label for="glass-blur">毛玻璃强度</label>
+      <input type="range" id="glass-blur" data-glass-tune="blur" min="0" max="36" step="1" value="13">
+      <output id="glass-blur-label" for="glass-blur">13 px</output>
+    </div>
+    <div class="reading-example" aria-label="正文背景实时预览"><div><b>阅读区预览</b><p>背景随滑杆变化，文字保持清晰。</p></div></div>
+  </div>
+  <p class="help" id="glass-state" role="status">只调整聊天正文底色，左右方向键可微调。</p>
 </div></div>"#
             );
             appearance = format!(
@@ -475,6 +490,11 @@ fn one_appearance_switch_with_a_shortcut_in_revisions() {
     assert_eq!(html.matches(r#"id="appearance-clear""#).count(), 1);
     let (before, after) = html.split_once("分项回退").unwrap();
     assert!(before.contains("浅色玻璃背景"));
+    assert_eq!(before.matches(r#"type="range""#).count(), 2);
+    assert!(before.contains(r#"id="reading-glass" hidden"#));
+    assert!(before.contains(r#"max="100" step="1" value="42""#));
+    assert!(before.contains(r#"max="36" step="1" value="13""#));
+    assert!(!after.contains("glass-reset"));
     assert!(after.contains("V01 · 浅色背景") && after.contains("前往外观"));
     assert!(!after.contains("studio_appearance"));
 }

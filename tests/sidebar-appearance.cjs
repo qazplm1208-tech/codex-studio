@@ -16,14 +16,15 @@ const photo = {enabled:true,available:true,hasImage:true,kind:'image/jpeg',
 
 function fixture(first = blank, controls = {}) {
   const mark = new Set(), owned = {name:'官方样式'}, made=[], released=[], sent=[]
-  const features = {dark:false, result:first, fail:false}
-  const document = {adoptedStyleSheets:[owned], documentElement:{
+  const features = {dark:false, result:first, fail:false, stored:[]}
+  const document = {adoptedStyleSheets:[owned],querySelector:()=>features.footer ?? null, documentElement:{
     setAttribute(k) { mark.add(k) },
+    toggleAttribute(k,v) { if(v)mark.add(k);else mark.delete(k) },
     removeAttribute(k) { mark.delete(k) }
   }}
   let onTheme
   const runtime = {
-    document, Blob, atob, Uint8Array,
+    document, Blob, atob, Uint8Array, setTimeout, clearTimeout,
     URL:{
       createObjectURL() { const id='blob:trial/'+made.length; made.push(id); return id },
       revokeObjectURL(id) { released.push(id) }
@@ -37,7 +38,20 @@ function fixture(first = blank, controls = {}) {
         this.naturalHeight=height
       }
     },
-    CSSStyleSheet:class {replaceSync(value){this.css=value}},
+    CSSStyleSheet:class {
+      replaceSync(value){
+        this.css=value
+        const rules=new Map()
+        this.cssRules=[{style:{
+          getPropertyValue:k=>rules.get(k), setProperty:(k,v)=>rules.set(k,v), removeProperty:k=>rules.delete(k)
+        }}]
+      }
+    },
+    ResizeObserver:class {
+      constructor(fn){this.fn=fn}
+      observe(node){node.notify=this.fn;this.node=node}
+      disconnect(){this.node.notify=null}
+    },
     MutationObserver:class {
       constructor(fn) {onTheme=fn}
       observe() {}
@@ -46,6 +60,11 @@ function fixture(first = blank, controls = {}) {
   }
   const ui=setup.runInNewContext(runtime)({
     css, dark:()=>features.dark, get:id=>controls[id] ?? null, mark:applied=>{features.applied=applied},
+    storeGlass:async input=>{
+      features.stored.push({...input})
+      if(features.save)return features.save(input)
+      return {saved:true}
+    },
     send:async action=>{
       sent.push(action)
       if (features.send) return features.send(action)
@@ -68,6 +87,116 @@ test('默认无图片，未选择和已停用时不创建背景资源', async ()
     assert.equal(f.document.adoptedStyleSheets[0],f.owned)
     f.ui.stop()
   }
+})
+
+function tuned(transparency=42,blur=13,enabled=true) {
+  return {...photo,glassEnabled:enabled,glass:{enabled,transparency,blur}}
+}
+function sliders(){
+  const controls={'reading-glass':{hidden:true},'glass-state':{},'glass-reset':{},
+    'revision-V02':{dataset:{bind:JSON.stringify({call:'studio_revision',args:{id:'V02',enabled:false}})}}}
+  for (const key of ['transparency','blur']) {
+    controls['glass-'+key]={dataset:{glassTune:key},value:'',
+      get valueAsNumber(){return +this.value},setAttribute(name,value){this[name]=value}}
+    controls['glass-'+key+'-label']={}
+  }
+  return controls
+}
+test('V02 调节只改底色：默认 42/13，0% 解释不透明，极值和重置均可保存',async()=>{
+  const controls=sliders(), f=fixture(tuned(),controls)
+  f.ui.start();await idle()
+  const style=f.document.adoptedStyleSheets[1].cssRules[0].style
+  const t=controls['glass-transparency'],b=controls['glass-blur']
+  assert.ok(f.mark.has('data-studio-reading')&&!f.mark.has('data-reading-custom'))
+  assert.equal(t.value,'42')
+  assert.equal(b['aria-valuetext'],'13 px')
+  assert.equal(controls['glass-reset'].disabled,true)
+  t.value='0';f.ui.adjust(t)
+  assert.equal(style.getPropertyValue('--studio-veil'),'1')
+  assert.match(controls['glass-state'].textContent,/完全不透明/)
+  b.value='36';f.ui.adjust(b);await f.ui.saveGlass()
+  assert.deepEqual(f.features.stored,[{transparency:0,blur:36}])
+  assert.match(controls['glass-state'].textContent,/完全不透明/)
+  t.value='100';f.ui.adjust(t);b.value='0';f.ui.adjust(b)
+  assert.equal(style.getPropertyValue('--studio-veil'),'0')
+  assert.equal(style.getPropertyValue('--studio-reading-blur'),'0px')
+  assert.doesNotMatch(controls['glass-state'].textContent,/完全不透明/)
+  assert.ok(f.mark.has('data-reading-shield')&&f.mark.has('data-reading-custom'))
+  await f.ui.saveGlass()
+  f.ui.adjust(controls['glass-reset']);await f.ui.saveGlass()
+  assert.deepEqual(f.features.stored.at(-1),{transparency:42,blur:13})
+  assert.ok(!f.mark.has('data-reading-shield')&&!f.mark.has('data-reading-custom'))
+  assert.equal(f.made.length,1)
+  f.ui.stop()
+  assert.equal(f.mark.size,0)
+  assert.ok(controls['reading-glass'].hidden)
+})
+test('V02 独立回退保留 V01 选图，重新启用恢复参数；仅同步数值，不重载图片',async()=>{
+  const controls=sliders(), f=fixture(tuned(75,6),controls)
+  f.ui.start();await idle()
+  const sheet=f.document.adoptedStyleSheets[1]
+  assert.equal(controls['glass-blur'].value,'6')
+  f.ui.glassChanged(tuned(42,13,false))
+  assert.equal(controls['reading-glass'].hidden,true)
+  assert.deepEqual([...f.mark],['data-codex-studio-glass'])
+  assert.equal(JSON.parse(controls['revision-V02'].dataset.bind).args.enabled,true)
+  f.ui.glassChanged(tuned(75,6))
+  assert.equal(controls['glass-transparency'].value,'75')
+  assert.equal(controls['glass-blur'].value,'6')
+  assert.ok(!controls['reading-glass'].hidden)
+  assert.equal(f.document.adoptedStyleSheets[1],sheet)
+  f.ui.glassChanged(tuned(75,37))
+  assert.equal(controls['glass-blur'].value,'6')
+  assert.deepEqual(f.sent,['state'])
+  assert.deepEqual(f.released,[])
+})
+test('V02 较早的读取不能覆盖另一主窗口保存的新读数',async()=>{
+  const controls=sliders(),f=fixture(tuned(),controls)
+  let release
+  f.features.send=()=>new Promise(resolve=>{release=resolve})
+  f.ui.start()
+  f.ui.glassChanged(tuned(75,6))
+  release(tuned())
+  await idle()
+  assert.equal(controls['glass-transparency'].value,'75')
+  assert.equal(controls['glass-blur'].value,'6')
+  assert.equal(f.made.length,1)
+})
+test('V02 快速调节时合并后续保存，保存失败回到最近一次实际存值',async()=>{
+  const controls=sliders(),f=fixture(tuned(),controls)
+  f.ui.start();await idle()
+  let release
+  f.features.save=()=>new Promise(resolve=>{release=resolve})
+  const t=controls['glass-transparency']
+  t.value='58';f.ui.adjust(t)
+  const first=f.ui.saveGlass()
+  await idle()
+  for(const n of [55,73,75]){t.value=String(n);f.ui.adjust(t);void f.ui.saveGlass()}
+  assert.equal(f.features.stored.length,1)
+  f.features.save=null
+  release({saved:true});await first;await idle()
+  assert.deepEqual(f.features.stored,[{transparency:58,blur:13},{transparency:75,blur:13}])
+  f.features.save=()=>{throw Error('演练失败')}
+  t.value='66';f.ui.adjust(t);await f.ui.saveGlass()
+  assert.equal(t.value,'75')
+  assert.match(controls['glass-state'].textContent,/未保存/)
+})
+test('V02 输入区增高时阅读渐隐同步上移，更换输入区或停用时释放旧观察器',async()=>{
+  const f=fixture(tuned(75,6))
+  const footer={isConnected:true,height:125,getBoundingClientRect(){return {height:this.height}}}
+  f.features.footer=footer
+  f.ui.start();await idle()
+  const value=()=>f.document.adoptedStyleSheets[1].cssRules[0].style.getPropertyValue('--studio-reading-footer')
+  assert.equal(value(),'125px')
+  footer.height=170;footer.notify()
+  assert.equal(value(),'170px')
+  footer.isConnected=false
+  f.features.footer={...footer,isConnected:true,height:128}
+  f.ui.reconnect()
+  assert.equal(footer.notify,null)
+  assert.equal(value(),'128px')
+  f.ui.stop()
+  assert.equal(f.features.footer.notify,null)
 })
 test('启用、切换、取消、解码失败、移除：替换只在解码完成后发生，原版样式保持不动', async () => {
   const f=fixture()

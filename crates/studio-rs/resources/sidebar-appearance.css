@@ -1,5 +1,7 @@
 /* V01 · 经用户选择并完成本机解码后才创建。本页样式不涉及系统桌面。 */
 :root[data-codex-studio-glass] #root {
+  --studio-reading-art:url("__ART__");
+  --studio-reading-blur:13px;
   --studio-ice:255 255 255;
   --studio-silver:248 248 255;
   --studio-shadow:62 51 111;
@@ -57,6 +59,38 @@
   border-color:transparent!important;
   box-shadow:none!important;
 }
+:root[data-codex-studio-glass][data-studio-reading] #app-shell-sidebar{
+  border-radius:0;
+  box-shadow:inset 0 1px 0 var(--studio-line-shine),1px 0 14px rgb(var(--studio-shadow)/.08);
+}
+:root[data-codex-studio-glass][data-studio-reading] #root main[data-app-shell-main-surface]:has([data-codex-composer-root]){
+  border-start-start-radius:0!important;
+  border-end-start-radius:0!important;
+}
+:root[data-codex-studio-glass][data-studio-reading] #root [data-app-shell-surface-backing],
+:root[data-codex-studio-glass][data-studio-reading] #root [data-app-shell-surface-backing]::before{
+  border-start-start-radius:0!important;
+  border-end-start-radius:0!important;
+  box-shadow:none!important;
+}
+:root[data-codex-studio-glass][data-studio-reading] #root [data-app-shell-surface-backing]::after{
+  /* 原版在面板外绘制一条 1 物理像素的外轮廓。只裁掉左内缘，保留窗口其余三边。 */
+  border-start-start-radius:0!important;
+  border-end-start-radius:0!important;
+  clip-path:inset(-3px -3px -3px 1px);
+}
+/* 仅在两种玻璃的边缘做过渡，不覆盖拖拽条，也不改变两区宽度。 */
+:root[data-codex-studio-glass][data-studio-reading] #root aside.app-shell-left-panel:has(#app-shell-sidebar)::after{
+  content:'';
+  position:absolute;
+  inset-block:0;
+  inset-inline-end:-11px;
+  width:22px;
+  pointer-events:none;
+  z-index:10;
+  backdrop-filter:blur(6px);
+  mask-image:linear-gradient(90deg,transparent,black 40%,black 60%,transparent);
+}
 :root[data-codex-studio-glass] #root main [data-app-shell-focus-area]:has([data-codex-composer-root]) {
   padding-inline-end:var(--studio-art-side);
   --color-text:rgb(var(--studio-foreground));
@@ -69,9 +103,34 @@
   inset:0;
   pointer-events:none;
   z-index:-1;
-  background:rgb(var(--studio-silver) / var(--studio-veil));
+  background:rgb(var(--studio-silver) / .58);
   backdrop-filter:blur(13px);
   mask-image:linear-gradient(90deg,black 0,black calc(100% - var(--studio-art-side) - 1vw),transparent calc(100% - var(--studio-art-side) + clamp(2.8vw,20vw - 160px,5.5vw)));
+}
+/* 固定标题栏、右侧插画、输入框各自保留原背衬，参数只改中间阅读区。 */
+:root[data-codex-studio-glass][data-reading-custom] #root main:has([data-thread-user-message-navigation-content]):not([data-codex-studio-active]){
+  --read-right:linear-gradient(90deg,black 0,black calc(100% - var(--studio-art-side) - 1vw),transparent calc(100% - var(--studio-art-side) + clamp(2.8vw,20vw - 160px,5.5vw)));
+  --read-column:linear-gradient(90deg,black 0,black calc(100% - var(--studio-art-side) - 18px),transparent calc(100% - var(--studio-art-side)));
+  --read-top:calc(var(--app-shell-header-height,46px) + 1px);
+  --read-bottom:calc(100% - var(--studio-reading-footer,114px) - 40px);
+}
+:root[data-codex-studio-glass][data-reading-custom] #root main:has([data-thread-user-message-navigation-content]):not([data-codex-studio-active])::before{
+  mask-image:var(--read-right),var(--read-column),linear-gradient(transparent 0,transparent var(--read-top),black calc(var(--read-top) + 16px),black calc(var(--read-bottom) - 22px),transparent var(--read-bottom));
+  mask-composite:subtract,intersect;
+}
+:root[data-codex-studio-glass][data-reading-custom] #root main:has([data-thread-user-message-navigation-content]):not([data-codex-studio-active])::after{
+  content:'';
+  pointer-events:none;
+  position:absolute;
+  inset:0;
+  z-index:-1;
+  background:rgb(var(--studio-silver)/var(--studio-veil));
+  backdrop-filter:blur(var(--studio-reading-blur));
+  mask-image:var(--read-column),linear-gradient(transparent 0,transparent var(--read-top),black calc(var(--read-top) + 16px),black calc(var(--read-bottom) - 22px),transparent var(--read-bottom));
+  mask-composite:intersect;
+}
+:root[data-codex-studio-glass][data-reading-shield] #root main [data-thread-user-message-navigation-content] :is(p,h1,h2,h3,h4,li,td,th,blockquote){
+  text-shadow:var(--studio-reading-shadow);
 }
 :root[data-codex-studio-glass] #root [data-app-shell-fade]{
   background-image:linear-gradient(rgb(var(--studio-silver) / .22),transparent)!important;

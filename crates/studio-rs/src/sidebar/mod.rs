@@ -174,6 +174,13 @@ fn decode(text: &str) -> Option<Request> {
     if req.name == "studio_feedback" {
         return (cfg!(feature = "storage") && permitted_feedback(&req.args)).then_some(req);
     }
+    if req.name == "studio_glass" {
+        return (cfg!(feature = "storage")
+            && req.args.as_object()?.len() == 2
+            && req.args["transparency"].as_u64().is_some_and(|n| n <= 100)
+            && req.args["blur"].as_u64().is_some_and(|n| n <= 36))
+        .then_some(req);
+    }
     if req.name == "studio_appearance" {
         let allowed = cfg!(feature = "storage")
             && req.args.as_object()?.len() == 1
@@ -219,12 +226,15 @@ enum Scope {
     Ordinary,
     AppearanceRead,
     AppearanceEdit,
+    GlassEdit,
     Feedback,
 }
 impl Request {
     fn scope(&self) -> Scope {
         match self.name.as_str() {
             "studio_feedback" => Scope::Feedback,
+            "studio_glass" => Scope::GlassEdit,
+            "studio_revision" if self.args["id"] == "V02" => Scope::GlassEdit,
             "studio_appearance" if self.args["action"] == "state" => Scope::AppearanceRead,
             "studio_appearance" => Scope::AppearanceEdit,
             "studio_revision" if self.args["id"] == "V01" => Scope::AppearanceEdit,
@@ -272,8 +282,8 @@ fn workers(ctx: &App, send: &SyncSender<Signal>, read: bool) -> Res<SyncSender<W
                 Ok(_)=>json!({"id":ticket.id,"ok":false,"error":"本页数据较多，请缩小范围。"}),
                 Err(e)=>json!({"id":ticket.id,"ok":false,"error":e.chars().take(280).collect::<String>()}),
             };
-            // 选择框打开期间原页面可能被关闭。已完成的外观写入仍需使其余主框架丢弃旧图。
-            if (ticket.scope == Scope::AppearanceEdit || ticket.valid.load(Ordering::Acquire))
+            // 已完成的外观写入仍需同步给其余主框架，即使发起页面已经关闭。
+            if (matches!(ticket.scope, Scope::AppearanceEdit | Scope::GlassEdit) || ticket.valid.load(Ordering::Acquire))
                 && send.send(Signal::Answer(ticket,response)).is_err(){break}
         }
     }).map_err(|_|"无法启动 Studio 本机操作。")?;

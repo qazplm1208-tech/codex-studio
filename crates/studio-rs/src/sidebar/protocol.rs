@@ -18,6 +18,26 @@ fn key(value: &str) -> bool {
             .bytes()
             .all(|n| n.is_ascii_alphanumeric() || b"-_".contains(&n))
 }
+// 只转发当前窗口渲染需要的数值。操作回执、其他设置、图片和文件路径均不在通知内。
+fn appearance_notice(scope: Scope, reply: &V) -> Option<V> {
+    let data = &reply["data"];
+    if reply["ok"] != true || data["cancelled"] == true {
+        return None;
+    }
+    match scope {
+        Scope::AppearanceEdit => Some(json!({"id":0,"appearanceChanged":true})),
+        Scope::GlassEdit => {
+            let glass = &data["glass"];
+            let enabled = data["glassEnabled"].as_bool()?;
+            let transparency = glass["transparency"].as_u64().filter(|n| *n <= 100)?;
+            let blur = glass["blur"].as_u64().filter(|n| *n <= 36)?;
+            Some(
+                json!({"id":0,"glassEnabled":enabled,"glass":{"enabled":enabled,"transparency":transparency,"blur":blur}}),
+            )
+        }
+        _ => None,
+    }
+}
 #[derive(Debug)]
 enum Pending {
     Attach(String),
@@ -361,11 +381,9 @@ impl<W: Write> Controller<W> {
     }
     pub(super) fn deliver(&mut self, ticket: &Ticket, value: V) -> Res<()> {
         if self.allow_appearance
-            && ticket.scope == Scope::AppearanceEdit
-            && value["ok"] == true
-            && value["data"]["cancelled"] != true
+            && let Some(notice) = appearance_notice(ticket.scope, &value)
         {
-            // 只使本次启动的其他主框架丢弃旧图。不在窗口之间传递图片、路径或操作参数。
+            // 同次启动且已挂载的其他原版主框架才接收通知。
             let peers: Vec<_> = self
                 .pages
                 .iter()
@@ -379,7 +397,7 @@ impl<W: Write> Controller<W> {
                 .map(|(sid, page)| (sid.clone(), page.context))
                 .collect();
             for (sid, context) in peers {
-                self.reply_to(&sid, context, json!({"id":0,"appearanceChanged":true}))?;
+                self.reply_to(&sid, context, notice.clone())?;
             }
         }
         if !ticket.valid.load(Ordering::Acquire) {
@@ -549,6 +567,27 @@ mod tests {
         assert_eq!(packets[1]["sessionId"], "source");
         assert_eq!(packets[1]["params"]["arguments"][1]["value"], result);
         assert!(sent(&independent).is_empty());
+    }
+    #[test]
+    fn a_glass_edit_only_forwards_effective_render_settings_to_another_main_frame() {
+        let (mut ui, _) = appearance_fixture();
+        let mut ticket = change_ticket(&ui);
+        ticket.scope = Scope::GlassEdit;
+        let data = json!({"glass":{"enabled":true,"transparency":75,"blur":6,"debug":"不转发"},"glassEnabled":true,
+            "notice":"不转发","previewUrl":"不可传入","items":[{"id":"F02"}]});
+        ui.pages.get_mut("source").unwrap().suspend();
+        ui.deliver(&ticket, json!({"id":7,"ok":true,"data":data}))
+            .unwrap();
+        let packets = sent(&ui);
+        assert_eq!(packets.len(), 1);
+        assert_eq!(packets[0]["sessionId"], "other");
+        assert_eq!(
+            packets[0]["params"]["arguments"][1]["value"],
+            json!({"id":0,"glassEnabled":true,"glass":{"enabled":true,"transparency":75,"blur":6}})
+        );
+        let mut invalid = data;
+        invalid["glass"]["blur"] = json!(37);
+        assert!(appearance_notice(Scope::GlassEdit, &json!({"ok":true,"data":invalid})).is_none());
     }
     #[test]
     fn errors_cancellation_and_reads_do_not_invalidate_other_frames() {

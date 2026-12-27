@@ -26,6 +26,16 @@
 .studio-caption button{color:var(--muted)}
 .studio-top .actions{margin:0;gap:2px}
 .appearance-actions{margin-top:10px}
+#reading-glass{padding-block:16px 5px}
+.reading-tools{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(180px,1fr);align-items:center;gap:23px;margin:12px 0 4px}
+.reading-control{display:grid;grid-template-columns:max-content minmax(80px,1fr) 48px;align-items:center;gap:16px 14px}
+.reading-control output{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.reading-control input[type=range]{margin:0;padding:0;border:0;background:transparent;width:100%;height:26px;min-width:0;cursor:pointer;accent-color:var(--ring)}
+.reading-example{overflow:hidden;border-radius:12px;clip-path:inset(0 round 12px);background:var(--studio-reading-art) 61% 66%/175% auto no-repeat}
+.reading-example>div{background:rgb(var(--studio-silver)/var(--studio-veil));backdrop-filter:blur(var(--studio-reading-blur));padding:18px 16px;line-height:1.6;color:rgb(var(--studio-foreground));text-shadow:var(--studio-reading-shadow,none);border-radius:inherit}
+.reading-example p{font-size:13px;margin-top:3px}
+@container(max-width:650px){.reading-tools{grid-template-columns:1fr;gap:12px}}
+@container(max-width:360px){.reading-control{grid-template-columns:1fr max-content;gap:3px 8px}.reading-control input{grid-column:1/-1}.reading-control output:first-of-type{grid-area:1/2}.reading-control output:last-of-type{grid-area:3/2}}
 .task-pages{font-variant-numeric:tabular-nums;gap:8px}
 .task-pages span{white-space:nowrap}
 #progress{min-width:0;margin-inline:12px;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}

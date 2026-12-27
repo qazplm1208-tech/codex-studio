@@ -35,9 +35,11 @@
   const held = new Map()
   const $ = id => root && root.getElementById(id)
   const active = () => Boolean(host && host.isConnected && root && main && main.isConnected)
+  const glassRevision=(name,args)=>name==='studio_revision' && args.id==='V02'
   const call = (name, args) => new Promise((resolve, reject) => {
-    const persistent = name === 'studio_appearance' && attached && appearanceReady && !suspended
-    if (name === 'studio_appearance' && !persistent) return reject(Error('请在原版主窗口中设置背景。'))
+    const appearanceAction = name==='studio_appearance' || name==='studio_glass' || glassRevision(name,args)
+    const persistent = appearanceAction && attached && appearanceReady && !suspended
+    if (appearanceAction && !persistent) return reject(Error('请在原版主窗口中设置背景。'))
     if ((!active() && !persistent) || held.size >= 8) return reject(Error('操作较多，请稍后重试。'))
     const id = ++pendingId
     const timer = setTimeout(() => {
@@ -48,6 +50,10 @@
     catch (_) { clearTimeout(timer); held.delete(id); reject(Error('本机连接已关闭，请重新打开 Studio。')) }
   })
   const reply = message => {
+    if (message.id === 0 && message.glass) {
+      if (appearanceReady && !suspended) appearance.glassChanged(message)
+      return
+    }
     if (message.id === 0 && message.appearanceChanged === true) {
       if (appearanceReady && !suspended) appearance.changed()
       return
@@ -74,6 +80,7 @@
   )({
     css:pack.backgroundCss, get:$, dark:isDark,
     send:action=>call('studio_appearance',{action}),
+    storeGlass:args=>call('studio_glass',args),
     mark:applied=>host?.toggleAttribute('data-studio-glass',applied)
   })
   const feedback = (
@@ -501,6 +508,7 @@
           node.textContent = a.call === 'studio_continue' ? '正在创建…' : '正在打开…'
         }
         const result=a.call === 'studio_appearance' ? await appearance.update(args.action) : await call(a.call,args)
+        if(glassRevision(a.call,args))appearance.glassChanged(result)
         if (host!==view || !active()) return
         if (a.call === 'studio_appearance') {
           toast(result.notice)
@@ -549,6 +557,7 @@
   const themeWatch=new MutationObserver(setTheme)
   function leave(refocus) {
     if (!host) return
+    void appearance.saveGlass()
     generation++; clearTimeout(poll);clearTimeout(toastTimer);paused=false
     cancelDialog?.();flush();clearProgress();themeWatch.disconnect();abort?.abort()
     feedback.detach()
@@ -592,6 +601,7 @@
     root.addEventListener('click',e=>{
       e.stopPropagation()
       if (!e.isTrusted) return
+      if(e.target.id==='glass-reset'){appearance.adjust(e.target);void appearance.saveGlass();return}
       const feedbackButton=e.target.closest?.('button[data-feedback]')
       if (feedbackButton && route==='feedback') {void feedback.perform(feedbackButton);return}
       if (e.target.closest?.('#appearance-locate')) { appearance.locate(); return }
@@ -600,6 +610,7 @@
     },{signal})
     root.addEventListener('input',e=>{
       if (!e.isTrusted) return
+      if(e.target.hasAttribute('data-glass-tune')){appearance.adjust(e.target);return}
       if (route==='feedback'){feedback.input(e.target);return}
       if (['swarm-size','swarm-nested'].includes(e.target.id)) updateOrder()
       if (e.target.hasAttribute('data-thread-format')) {
@@ -609,6 +620,7 @@
     },{signal})
     root.addEventListener('change',e=>{
       if (!e.isTrusted)return
+      if(e.target.hasAttribute('data-glass-tune')){void appearance.saveGlass();return}
       if (route==='feedback'){feedback.input(e.target);return}
       if(e.target.matches('[data-bind]'))void act(e.target)
     },{signal})
@@ -651,6 +663,7 @@
   // 仅观察导航的结构变化。消息流和命令输出不在观察范围内。
   let scheduled=false
   const navWatch=new MutationObserver(()=>{
+    if(appearanceReady)appearance.reconnect()
     if(entry?.isConnected && entry.parentElement===place && !entry.nextElementSibling && (!host||active()))return
     if(scheduled)return
     scheduled=true
