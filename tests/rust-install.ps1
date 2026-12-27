@@ -7,6 +7,7 @@ param(
     [Parameter(Mandatory=$true)][string]$Scratch,
     [string]$Previous,
     [string]$TrialRoot,
+    [string]$OfficialSource,
     [switch]$ExerciseExit
 )
 $ErrorActionPreference='Stop'
@@ -118,13 +119,17 @@ if($Mode -ne 'cleanup'){
     # 系统目录 API 会在独立 USERPROFILE 下解析标准子目录，即使子进程覆盖了环境变量。
     New-Item -ItemType Directory -Path $chat,$temp,$roaming,$localSource,"$profile\AppData\Local","$profile\AppData\Roaming" -Force|Out-Null
     Set-Content -LiteralPath "$chat\config.toml" -Encoding utf8NoBOM -Value '# 隔离测试配置，保留本行'
-    # 只复制先前已缓存的官方包与版本索引，原始缓存不写入。安装仍须联网核对和本机验签。
-    $seed=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'CodexPinned-0.177.4\official-source'
-    foreach($leaf in @('ChatGPT-x64.msix','latest.json')){
-        $path=Join-Path $seed $leaf
-        if(Test-Path -LiteralPath $path -PathType Leaf){
-            Confirm-RustPlainPath $path
-            Copy-Item -LiteralPath $path -Destination $localSource
+    # 可显式提供隔离缓存；不借用日常安装目录。安装仍须联网核对和本机验签。
+    if($OfficialSource){
+        $seed=(Resolve-Path -LiteralPath $OfficialSource).Path
+        Confirm-RustPlainPath $seed
+        if(!(Test-Path -LiteralPath "$seed\ChatGPT-x64.msix" -PathType Leaf)){throw '独立官方组件缓存缺少原包。'}
+        foreach($leaf in @('ChatGPT-x64.msix','latest.json')){
+            $path=Join-Path $seed $leaf
+            if(Test-Path -LiteralPath $path -PathType Leaf){
+                Confirm-RustPlainPath $path
+                Copy-Item -LiteralPath $path -Destination $localSource
+            }
         }
     }
     Write-Output "安装器 SHA-256 $digest"
@@ -292,7 +297,7 @@ function Invoke-RustInteractiveUpgrade {
         $env:STUDIO_QA_PORTABLE_ROOT=$destination
         $env:STUDIO_QA_UPDATE_EXE=$setup
         $env:STUDIO_QA_UPDATE_HASH=$digest
-        & $builder test --release --locked --offline --manifest-path "$repo\crates\bootstrap-rs\Cargo.toml" --test update_exit -- --ignored --exact --nocapture --test-threads=1 exit_then_update
+        & $builder test --release --locked --offline --jobs 2 --manifest-path "$repo\crates\bootstrap-rs\Cargo.toml" --test update_exit -- --ignored --exact --nocapture --test-threads=1 exit_then_update
         if($LASTEXITCODE){throw '真实客户端退出后更新失败。'}
         $null=Confirm-RustInstall $version
     }finally{
