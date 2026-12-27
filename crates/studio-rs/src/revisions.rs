@@ -155,7 +155,13 @@ pub(crate) fn change(ctx: &App, id: &str, on: bool) -> Res<V> {
         }
         assign(all, id, on)
     })?;
-    let mut result = describe(ctx, &parse_json(&bytes)?)?;
+    let all = parse_json(&bytes)?;
+    let mut result = describe(ctx, &all)?;
+    #[cfg(feature = "storage")]
+    if matches!(id, "V02" | "V03") {
+        // 已载入的窗口只更新数值和遮罩，不重复读取、发送和解码整张本机显示图。
+        result = crate::appearance::controls(&all, result)?;
+    }
     let action = if on { "已启用" } else { "已关闭" };
     let effect = if item.restart {
         "完全退出并重新打开 Studio 后生效。"

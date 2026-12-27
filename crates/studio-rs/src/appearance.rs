@@ -72,7 +72,7 @@ fn glass_values(all: &V) -> Res<V> {
         json!({"enabled":active,"transparency":parameter("transparency",100,DEFAULT_TRANSPARENCY),"blur":parameter("blur",36,DEFAULT_BLUR)}),
     )
 }
-fn controls(all: &V, mut response: V) -> Res<V> {
+pub(crate) fn controls(all: &V, mut response: V) -> Res<V> {
     let glass = glass_values(all)?;
     response["glassEnabled"] = glass["enabled"].clone();
     response["softEdgeEnabled"] =
