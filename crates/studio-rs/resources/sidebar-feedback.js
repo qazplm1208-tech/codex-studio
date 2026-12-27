@@ -1,8 +1,9 @@
 // 反馈区只使用自己的封闭控件。正文、临时诊断、查询码都不写进路由、通用页面参数或日志。
 ({get, request, ask, toast}) => {
   const by = id => get('feedback-'+id)
-  const kinds = new Set(['style','performance','usage','interface','feature','other','bug'])
-  const diagnostics = ['version','performance','usage']
+  const kinds = {style:'回答风格',performance:'卡顿或内存',usage:'用量',interface:'界面与安装',feature:'功能建议',other:'其他',bug:'问题报告'}
+  const diagnosticLabels = {version:'版本信息',performance:'CPU 与内存',usage:'用量汇总'}
+  const diagnostics = Object.keys(diagnosticLabels)
   const stages = {received:'已收到',reviewing:'审核中',working:'处理中',resolved:'已解决',open:'仍有问题',closed:'已关闭',pending:'待确认'}
   const original = () => ({kind:'other',body:''})
   function studio(data){
@@ -12,7 +13,7 @@
   const validCode = code => typeof code==='string' && /^FB1-[A-Za-z0-9_-]{43}$/.test(code)
   const time = n => Number.isFinite(n) && n>0 ? new Date(n).toLocaleString('zh-CN',{hour12:false}) : ''
   let panel, view='edit', busy=false, stored=false, source=false
-  let text=original(), checked=[], service, preview, receipt, receiptCode, saved
+  let text=original(), checked=[], service, preview, receipt, receiptCode, saved, extent
   const live = here => Boolean(here && here===panel && here.isConnected && by('panel')===here)
   const set = (name, value) => { if (by(name)) by(name).textContent=value || '' }
   const hide = (name, value) => { if(by(name)) by(name).hidden=value }
@@ -31,7 +32,7 @@
     set('count',Array.from(text.body).length+' / 4000')
   }
   function fillForm(){
-    by('kind').value=kinds.has(text.kind) ? text.kind : 'other'
+    by('kind').value=Object.hasOwn(kinds,text.kind) ? text.kind : 'other'
     by('body').value=text.body
     for(const key of diagnostics) by(key).checked=checked.includes(key)
     readForm()
@@ -62,16 +63,50 @@
     hide('receipt',true)
     for(const id of ['message','receipt-title','receipt-time','issue'])set(id,'')
   }
+  function clearPreview(){
+    extent?.disconnect()
+    extent=preview=undefined
+    for(const name of ['redaction','category','markdown','extra-label','extra-values'])set(name,'')
+    hide('extra',true);hide('overflow',true)
+  }
+  function showPreview(data){
+    if(!Object.hasOwn(kinds,data.kind) || typeof data.title!=='string' || !data.body || typeof data.body!=='string' ||
+       typeof data.markdown!=='string' || !data.markdown)throw Error('未能生成完整预览。')
+    clearPreview()
+    // 只展示后端返回的脱敏副本。不把输入框原文、诊断原值或预览里的 Markdown 当作 HTML。
+    let body=data.body
+    if(checked.length) {
+      const split=body.lastIndexOf('\n\n')
+      const extra=body.slice(split+2)
+      if(split<1 || extra.split('\n').length!==checked.length)throw Error('未能核对所选诊断，请返回修改后重新预览。')
+      body=body.slice(0,split)
+      set('extra-label','附在正文末尾：'+checked.map(key=>diagnosticLabels[key]).join('、'))
+      set('extra-values',extra)
+      hide('extra',false)
+    }
+    const title=data.title===body.split('\n',1)[0]?'正文首行同时作为标题':'标题：'+data.title
+    set('category','类型：'+kinds[data.kind]+' · '+title)
+    set('markdown',body)
+    by('markdown').scrollTop=0
+    preview=Object.freeze(data)
+  }
+  function watchPreview(){
+    const body=by('markdown')
+    function measure(){
+      if(live(panel) && view==='view' && body===by('markdown'))hide('overflow',body.scrollHeight<=body.clientHeight+1)
+    }
+    measure()
+    extent=new ResizeObserver(measure)
+    extent.observe(body)
+  }
   function switchPage(next){
     view=next
     for (const key of ['edit','view','lookup']) hide(key,key!==view)
     const lookup=view==='lookup'
     set('switch',lookup?'写反馈':'查询进度')
     by('switch').dataset.feedback=lookup?'edit':'lookup-page'
-    if (next!=='view') {
-      preview=undefined
-      set('markdown','')
-    }
+    if (next!=='view')clearPreview()
+    else watchPreview()
     if (!lookup) {
       by('code').value=''
       by('code').type='password'
@@ -210,11 +245,9 @@
           }
           if(Array.from(body).length>4000)throw Error('合并诊断后超过 4000 字，请缩短文字或取消部分诊断。')
           const result=studio(await call({action,kind:text.kind,body}))
-          if(typeof result.markdown!=='string'||!result.markdown)throw Error('未能生成完整预览。')
-          preview=Object.freeze(result)
+          showPreview(result)
           service={configured:result.configured===true,serviceLabel:result.serviceLabel,networkDisabled:result.networkDisabled===true}
           set('redaction',result.notice || (result.body===body?'请核对下方完整内容。':'本机已隐藏部分敏感信息。需要调整时请返回修改。'))
-          set('markdown',result.markdown)
           switchPage('view')
           if (result.blocked) note('这份内容仍含可能敏感的信息。请返回修改或仅保存本机草稿。',true)
           break
@@ -329,6 +362,8 @@
     void perform()
   }
   function detach(clear=false){
+    extent?.disconnect()
+    extent=undefined
     panel=undefined;busy=false;preview=receiptCode=receipt=undefined;service=undefined
     if(clear){text=original();checked=[];stored=false;saved=undefined}
   }

@@ -59,7 +59,15 @@ pub(super) fn page() -> String {
       <button class="btn" type="button" data-feedback="edit">返回修改</button>
     </div>
     <p class="help" id="feedback-redaction"></p>
-    <pre class="note-body" id="feedback-markdown" tabindex="0" aria-label="完整反馈内容"></pre>
+    <div class="note" id="feedback-extra" hidden>
+      <b id="feedback-extra-label"></b>
+      <pre id="feedback-extra-values" aria-labelledby="feedback-extra-label"></pre>
+    </div>
+    <div id="feedback-content">
+      <p id="feedback-category" class="muted"></p>
+      <p id="feedback-overflow" class="help" hidden>正文较长，可在下方滚动查看全文。</p>
+      <pre id="feedback-markdown" tabindex="0" aria-label="反馈正文" aria-describedby="feedback-category feedback-overflow"></pre>
+    </div>
     <p id="feedback-privacy" class="help">反馈先进入私有队列。只有维护者另行审核、整理并移除私人信息后，才可转为公开 Issue。</p>
     <div class="between feedback-actions">
       <div class="line">

@@ -47,7 +47,7 @@ function form({connected=true,blocked=false,pending=false}={}){
     switch(input.action){
       case 'status':return {product:mock.product,enabled:true,configured:connected,networkDisabled:!connected,serviceLabel:'本机演练',hasDraft:false,receipts:[]}
       case 'diagnostics':return {text:'版本：本机演练'}
-      case 'preview':return {product:mock.product,configured:connected,networkDisabled:!connected,serviceLabel:'本机演练',kind:input.kind,title:'已脱敏标题',body:'已脱敏正文',digest:'已核对',markdown:'合成预览',blocked}
+      case 'preview':return {product:mock.product,configured:connected,networkDisabled:!connected,serviceLabel:'本机演练',kind:input.kind,title:'已脱敏标题',body:'已脱敏正文',digest:'已核对',markdown:'合成预览',blocked,...mock.preview}
       case 'save':return {saved:true,notice:'本机草稿已保存。'}
       case 'export':return {exported:true}
       case 'send':return pending ? {sent:false,pending:true} : {product:mock.product,sent:true,id:'CS-synthetic',code,status:'received'}
@@ -57,7 +57,8 @@ function form({connected=true,blocked=false,pending=false}={}){
     }
   }
   const control=controller.runInNewContext({
-    document:{createElement:item},setTimeout(fn){timers.add(fn);return fn},clearTimeout(fn){timers.delete(fn)}
+    document:{createElement:item},setTimeout(fn){timers.add(fn);return fn},clearTimeout(fn){timers.delete(fn)},
+    ResizeObserver:class{observe(){}disconnect(){}}
   })({get,request:requests,ask:(...args)=>mock.confirm(...args),toast(){}})
   return {field,control,calls,buttons,mock,timers,press:key=>control.perform(buttons[key])}
 }
@@ -74,13 +75,32 @@ test('默认仅本机状态与文字，只有主动勾选才按项读取一次�
   assert.deepEqual(f.calls.map(x=>x.action),['status','preview'])
   await f.press('edit')
   f.field('version').checked=true
+  f.mock.preview={body:'已脱敏正文\n\n版本：本机演练'}
   f.control.input(f.field('version'))
   await f.press('preview')
   assert.deepEqual(f.calls[2],{action:'diagnostics',items:['version']})
   assert.equal(f.calls[3].body,'这是一句手工输入的测试内容。\n\n版本：本机演练')
   await f.press('export')
-  assert.deepEqual(f.calls[4],{action:'export',kind:'other',title:'已脱敏标题',body:'已脱敏正文',digest:'已核对',accept:true})
+  assert.deepEqual(f.calls[4],{action:'export',kind:'other',title:'已脱敏标题',body:'已脱敏正文\n\n版本：本机演练',digest:'已核对',accept:true})
   assert.equal(f.calls.filter(v=>v.action==='diagnostics').length,1)
+})
+test('诊断数值单独可见，预览不重复首行；只用已脱敏字段，提交与预览逐字一致',async()=>{
+  const f=await prepare()
+  f.field('version').checked=true
+  f.field('markdown').scrollHeight=360;f.field('markdown').clientHeight=120
+  f.mock.preview={title:'隐藏后的信息',body:'隐藏后的信息\n第二行\n\n版本：已脱敏显示值'}
+  await f.press('preview')
+  assert.equal(f.field('extra').hidden,false)
+  assert.equal(f.field('extra-values').textContent,'版本：已脱敏显示值')
+  assert.match(f.field('extra-label').textContent,/版本信息/)
+  assert.doesNotMatch(f.field('category').textContent,/隐藏后的信息/)
+  assert.match(f.field('category').textContent,/首行/)
+  assert.equal(f.field('markdown').textContent,'隐藏后的信息\n第二行')
+  assert.equal(f.field('overflow').hidden,false)
+  await f.press('send')
+  assert.equal(f.calls.find(x=>x.action==='send').body,f.mock.preview.body)
+  assert.equal(f.field('extra-values').textContent,'')
+  assert.equal(f.field('markdown').textContent,'')
 })
 test('等待确认不是正在发送，重复点击只能确认一次，取消后可继续修改',async()=>{
   const f=await prepare()

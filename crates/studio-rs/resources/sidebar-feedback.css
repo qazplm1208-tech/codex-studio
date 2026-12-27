@@ -13,7 +13,12 @@
 .feedback-diagnostics .line{gap:10px 24px}
 .feedback-diagnostics .checkbox{font-size:inherit}
 .feedback-actions{margin-top:16px}
-#feedback-markdown{margin-bottom:8px;max-height:42vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}
+#feedback-extra,#feedback-content{user-select:text;margin-top:12px;padding:12px 15px;background:var(--soft);border-radius:11px;overflow-wrap:anywhere}
+#feedback-category{font-size:13px}
+#feedback-overflow{margin-top:4px}
+#feedback-markdown,#feedback-extra-values{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;line-height:1.7;margin:5px 0 0}
+#feedback-markdown{max-height:clamp(95px,28vh,270px);overflow:auto}
+#feedback-markdown:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
 .feedback-lookup-line{margin-top:14px}
 #feedback-code{flex:1;min-width:min(190px,100%);font-family:var(--font-mono,monospace)}
 #feedback-receipt,#feedback-list-title{margin-top:18px}
