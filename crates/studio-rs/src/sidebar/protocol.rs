@@ -33,6 +33,7 @@ struct Page {
     context: u64,
     valid: Arc<AtomicBool>,
     mounted: bool,
+    appearance: bool,
     hidden: bool,
     last: u64,
 }
@@ -45,17 +46,23 @@ impl Page {
             context: 0,
             valid: Arc::new(AtomicBool::new(true)),
             mounted: false,
+            appearance: false,
             hidden: false,
             last: 0,
         }
     }
-    fn reset(&mut self, loader: String, serial: u64) {
+    fn suspend(&mut self) {
         self.valid.store(false, Ordering::Release);
         self.valid = Arc::new(AtomicBool::new(true));
+        self.mounted = false;
+        self.appearance = false;
+        self.hidden = true;
+    }
+    fn reset(&mut self, loader: String, serial: u64) {
+        self.suspend();
         self.serial = serial;
         self.loader = loader;
         self.context = 0;
-        self.mounted = false;
         self.hidden = false;
         self.last = 0;
     }
@@ -78,6 +85,7 @@ pub(super) struct Controller<W> {
     waiting: BTreeMap<u64, Pending>,
     targets: BTreeSet<String>,
     pages: BTreeMap<String, Page>,
+    allow_appearance: bool,
     recorder: Option<performance::Recorder>,
 }
 
@@ -88,6 +96,7 @@ impl<W: Write> Controller<W> {
         started: Instant,
         views: SyncSender<Work>,
         actions: SyncSender<Work>,
+        allow_appearance: bool,
     ) -> Self {
         Self {
             app,
@@ -102,6 +111,7 @@ impl<W: Write> Controller<W> {
             waiting: BTreeMap::new(),
             targets: BTreeSet::new(),
             pages: BTreeMap::new(),
+            allow_appearance,
             recorder: None,
         }
     }
@@ -239,7 +249,7 @@ impl<W: Write> Controller<W> {
                 if !data["error"].is_null() {
                     return self.unlink(&sid, true);
                 }
-                let source = script(&self.binding, &self.reply);
+                let source = script(&self.binding, &self.reply, self.allow_appearance);
                 self.send(
                     "Runtime.evaluate",
                     json!({"expression":source,"contextId":p.context,
@@ -277,6 +287,16 @@ impl<W: Write> Controller<W> {
             return Ok(());
         };
         if req.id == 0 {
+            if req.name == "suspended" {
+                page.suspend();
+                self.refresh_visibility();
+                return Ok(());
+            }
+            if req.name == "appearance_ready" {
+                page.appearance =
+                    self.allow_appearance && page.mounted && req.args["active"] == true;
+                return Ok(());
+            }
             if req.name == "visibility" {
                 if page.mounted {
                     page.hidden = req.args["hidden"] == true;
@@ -301,6 +321,10 @@ impl<W: Write> Controller<W> {
         if !page.mounted || req.id <= page.last {
             return Ok(());
         }
+        let scope = req.scope();
+        if scope != Scope::Ordinary && !page.appearance {
+            return Ok(());
+        }
         page.last = req.id;
         if req.name == "studio_view"
             && req.args["view"] == "performance"
@@ -313,8 +337,10 @@ impl<W: Write> Controller<W> {
             serial: page.serial,
             id: req.id,
             valid: page.valid.clone(),
+            scope,
         };
-        let queue = if req.name == "studio_view" {
+        // 其他窗口的选图框可能保持打开很久，不应阻塞当前窗口只读的背景恢复。
+        let queue = if req.name == "studio_view" || scope == Scope::AppearanceRead {
             &self.views
         } else {
             &self.actions
@@ -329,20 +355,46 @@ impl<W: Write> Controller<W> {
         Ok(())
     }
     pub(super) fn deliver(&mut self, ticket: &Ticket, value: V) -> Res<()> {
+        if self.allow_appearance
+            && ticket.scope == Scope::AppearanceEdit
+            && value["ok"] == true
+            && value["data"]["cancelled"] != true
+        {
+            // 只使本次启动的其他主框架丢弃旧图。不在窗口之间传递图片、路径或操作参数。
+            let peers: Vec<_> = self
+                .pages
+                .iter()
+                .filter(|(_, page)| {
+                    page.mounted
+                        && page.appearance
+                        && page.context != 0
+                        && page.valid.load(Ordering::Acquire)
+                        && !Arc::ptr_eq(&page.valid, &ticket.valid)
+                })
+                .map(|(sid, page)| (sid.clone(), page.context))
+                .collect();
+            for (sid, context) in peers {
+                self.reply_to(&sid, context, json!({"id":0,"appearanceChanged":true}))?;
+            }
+        }
         if !ticket.valid.load(Ordering::Acquire) {
             return Ok(());
         }
         let sid = &ticket.session;
-        let Some(page) = self
-            .pages
-            .get(sid)
-            .filter(|p| p.serial == ticket.serial && p.mounted)
-        else {
+        let Some(page) = self.pages.get(sid).filter(|p| {
+            p.serial == ticket.serial
+                && p.mounted
+                && Arc::ptr_eq(&p.valid, &ticket.valid)
+                && (ticket.scope == Scope::Ordinary || p.appearance)
+        }) else {
             return Ok(());
         };
+        self.reply_to(sid, page.context, value)
+    }
+    fn reply_to(&mut self, sid: &str, context: u64, value: V) -> Res<()> {
         // 返回值作为按值复制的参数传入，不拼接到脚本中。聊天页面和外部 iframe 均不可调用。
         self.send("Runtime.callFunctionOn",json!({
-            "executionContextId":page.context,
+            "executionContextId":context,
             "functionDeclaration":"function(key,message){const cb=globalThis[key];if(typeof cb==='function')cb(message)}",
             "arguments":[{"value":self.reply},{"value":value}],"returnByValue":true
         }),Some(sid),None)
@@ -428,5 +480,129 @@ mod tests {
         let state = p.valid.clone();
         drop(p);
         assert!(!state.load(Ordering::Acquire))
+    }
+
+    fn appearance_fixture() -> (Controller<Vec<u8>>, mpsc::Receiver<Work>) {
+        let app = App {
+            root: Default::default(),
+            home: Default::default(),
+            local: Default::default(),
+            store: Default::default(),
+            sqlite: Default::default(),
+        };
+        let (tx, rx) = mpsc::sync_channel(8);
+        let mut ui = Controller::new(app, Vec::new(), Instant::now(), tx.clone(), tx, true);
+        for (index, name) in ["source", "other", "inactive", "unmounted", "stale"]
+            .iter()
+            .enumerate()
+        {
+            let mut page = Page::new(name.to_string());
+            page.reset(format!("document-{index}"), index as u64 + 1);
+            page.context = index as u64 + 100;
+            page.mounted = *name != "unmounted";
+            page.appearance = page.mounted && *name != "inactive";
+            if *name == "stale" {
+                page.suspend();
+            }
+            ui.pages.insert(name.to_string(), page);
+        }
+        (ui, rx)
+    }
+    fn sent(ui: &Controller<Vec<u8>>) -> Vec<V> {
+        ui.output
+            .split(|c| *c == 0)
+            .filter(|packet| !packet.is_empty())
+            .map(|packet| serde_json::from_slice(packet).unwrap())
+            .collect()
+    }
+    fn change_ticket(ui: &Controller<Vec<u8>>) -> Ticket {
+        let page = &ui.pages["source"];
+        Ticket {
+            session: "source".into(),
+            serial: page.serial,
+            id: 7,
+            valid: page.valid.clone(),
+            scope: Scope::AppearanceEdit,
+        }
+    }
+    #[test]
+    fn a_saved_image_sends_only_an_invalidation_to_another_mounted_main_frame() {
+        let (mut ui, _) = appearance_fixture();
+        let (independent, _) = appearance_fixture();
+        let ticket = change_ticket(&ui);
+        let result = json!({"id":7,"ok":true,"data":{"previewUrl":"仅发给发起者"}});
+        ui.deliver(&ticket, result.clone()).unwrap();
+        let packets = sent(&ui);
+        assert_eq!(packets.len(), 2);
+        assert_eq!(packets[0]["sessionId"], "other");
+        assert_eq!(packets[0]["params"]["executionContextId"], 101);
+        assert_eq!(
+            packets[0]["params"]["arguments"][1]["value"],
+            json!({"id":0,"appearanceChanged":true})
+        );
+        assert!(!packets[0].to_string().contains("仅发给发起者"));
+        assert_eq!(packets[1]["sessionId"], "source");
+        assert_eq!(packets[1]["params"]["arguments"][1]["value"], result);
+        assert!(sent(&independent).is_empty());
+    }
+    #[test]
+    fn errors_cancellation_and_reads_do_not_invalidate_other_frames() {
+        let (mut ui, _) = appearance_fixture();
+        let mut ticket = change_ticket(&ui);
+        ui.deliver(&ticket, json!({"id":7,"ok":false,"error":"图片无效"}))
+            .unwrap();
+        ui.deliver(&ticket, json!({"id":7,"ok":true,"data":{"cancelled":true}}))
+            .unwrap();
+        ticket.scope = Scope::AppearanceRead;
+        ui.deliver(&ticket, json!({"id":7,"ok":true,"data":{"enabled":false}}))
+            .unwrap();
+        let packets = sent(&ui);
+        assert_eq!(packets.len(), 3);
+        assert!(packets.iter().all(|p| p["sessionId"] == "source"));
+    }
+    #[test]
+    fn a_suspended_page_does_not_receive_a_late_reply() {
+        let (mut ui, _) = appearance_fixture();
+        let ticket = change_ticket(&ui);
+        ui.pages.get_mut("source").unwrap().suspend();
+        ui.deliver(&ticket, json!({"id":7,"ok":true,"data":{"enabled":false}}))
+            .unwrap();
+        let packets = sent(&ui);
+        assert_eq!(packets.len(), 1);
+        assert_eq!(packets[0]["sessionId"], "other");
+        assert!(packets[0]["params"]["arguments"][1]["value"]["appearanceChanged"] == true);
+    }
+    #[cfg(feature = "storage")]
+    #[test]
+    fn registration_is_per_document_and_not_available_to_other_modes() {
+        let (mut ui, rx) = appearance_fixture();
+        let payload = |name: &str, request: V| {
+            json!({
+                "name":name,"executionContextId":102,"payload":request.to_string()
+            })
+        };
+        let ready = payload(
+            &ui.binding,
+            json!({"id":0,"name":"appearance_ready","args":{"active":true}}),
+        );
+        let read = payload(
+            &ui.binding,
+            json!({"id":1,"name":"studio_appearance","args":{"action":"state"}}),
+        );
+        ui.action("inactive", &read).unwrap();
+        assert!(rx.try_recv().is_err());
+        ui.allow_appearance = false;
+        ui.action("inactive", &ready).unwrap();
+        assert!(!ui.pages["inactive"].appearance);
+        ui.allow_appearance = true;
+        ui.action("inactive", &ready).unwrap();
+        ui.action("inactive", &read).unwrap();
+        assert_eq!(rx.try_recv().unwrap().ticket.scope, Scope::AppearanceRead);
+        ui.pages
+            .get_mut("inactive")
+            .unwrap()
+            .reset("replacement".into(), 20);
+        ui.action("inactive", &ready).unwrap();
+        assert!(!ui.pages["inactive"].appearance);
     }
 }

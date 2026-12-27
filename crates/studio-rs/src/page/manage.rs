@@ -397,6 +397,10 @@ pub(crate) fn revision_controls(ctx: &App) -> String {
         Ok(v) => v,
         Err(error) => return note(&format!("暂时无法读取迭代开关：{error}"), true),
     };
+    render_revisions(&data)
+}
+fn render_revisions(data: &V) -> String {
+    let mut appearance = String::new();
     let mut body = String::from(r#"<div class="card inset settings">"#);
     for item in array(&data["items"]) {
         let id = text(&item["id"]);
@@ -409,9 +413,25 @@ pub(crate) fn revision_controls(ctx: &App) -> String {
                 &json!({"call":"studio_appearance","args":{"action":"clear"},
                 "confirm":["移除浅色背景？","将恢复原版外观，并清除本机保存的背景副本。不会删除原图。","移除背景"]}),
             );
+            let picker = format!(
+                r#"<div class="card inset settings"><div class="row"><div>
+<h3><label for="revision-V01">浅色玻璃背景</label></h3>
+<p id="appearance-info">仅在浅色模式下显示。选择图片后立即应用。</p>
+<div class="line appearance-actions">
+<button class="btn" type="button" id="appearance-choose" {choose}>选择图片…</button>
+<button class="link" type="button" id="appearance-clear" {clear} hidden>移除背景…</button>
+</div></div>
+<label class="switch"><input type="checkbox" role="switch" id="revision-V01" aria-label="浅色玻璃背景" aria-describedby="appearance-info" disabled></label>
+</div></div>"#
+            );
+            appearance = format!(
+                r#"<div id="appearance-settings" tabindex="-1" hidden>{}</div>"#,
+                group("外观", &picker, "")
+            );
+            // 分项回退只做定位；选图、切换和移除共用顶部这一组控件。
             let _ = write!(
                 body,
-                r#"<div class="row"><div><h3><label for="revision-V01">V01 · 浅色玻璃背景</label></h3><p id="appearance-info">仅在官方浅色模式下显示。选择图片后立即应用。</p><div class="line appearance-actions"><button class="btn" type="button" id="appearance-choose" {choose}>选择图片…</button><button class="link" type="button" id="appearance-clear" {clear} hidden>移除背景…</button></div></div><label class="switch"><input type="checkbox" role="switch" id="revision-V01" aria-label="浅色玻璃背景" aria-describedby="appearance-info" disabled></label></div>"#
+                r#"<div class="row" id="appearance-summary" hidden><div><h3>V01 · {title}</h3><p id="appearance-state"></p></div><button id="appearance-locate" class="btn" type="button" aria-controls="appearance-settings">前往外观</button></div>"#
             );
             continue;
         }
@@ -441,7 +461,22 @@ pub(crate) fn revision_controls(ctx: &App) -> String {
     }
     body += "</div>";
     let _ = write!(body, r#"<p class="help">{}</p>"#, text(&data["recovery"]));
-    group("分项回退", &body, "")
+    appearance + &group("分项回退", &body, "")
+}
+#[cfg(test)]
+#[test]
+fn one_appearance_switch_with_a_shortcut_in_revisions() {
+    let html = render_revisions(&json!({"items":[
+        {"id":"F01","enabled":true,"title":"原版窗口内 Studio"},
+        {"id":"V01","enabled":false,"title":"浅色背景"}
+    ],"recovery":"恢复方式"}));
+    assert_eq!(html.matches(r#"id="revision-V01""#).count(), 1);
+    assert_eq!(html.matches(r#"id="appearance-choose""#).count(), 1);
+    assert_eq!(html.matches(r#"id="appearance-clear""#).count(), 1);
+    let (before, after) = html.split_once("分项回退").unwrap();
+    assert!(before.contains("浅色玻璃背景"));
+    assert!(after.contains("V01 · 浅色背景") && after.contains("前往外观"));
+    assert!(!after.contains("studio_appearance"));
 }
 pub fn settings_page(ctx: &App) -> Res<String> {
     let data = operations::preferences(ctx)?;

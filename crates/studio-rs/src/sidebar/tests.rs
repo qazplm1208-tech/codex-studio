@@ -8,12 +8,17 @@ fn sidebar_cannot_forward_a_generic_command() {
         r#"{"name":"studio_view","id":3,"args":false}"#,
         r#"{"id":0,"name":"mounted","args":{"value":"text"}}"#,
         r#"{"id":0,"name":"visibility","args":{"hidden":false,"text":"extra"}}"#,
+        r#"{"id":0,"name":"suspended","args":{"other":true}}"#,
+        r#"{"id":0,"name":"appearance_ready","args":{"active":1}}"#,
+        r#"{"id":0,"name":"appearance_ready","args":{"active":true,"uri":"x"}}"#,
         r#"{"id":1,"name":"studio_background","args":{}}"#,
         r#"{"id":1,"name":"studio_settings_read","args":{}}"#,
     ] {
         assert!(decode(bad).is_none(), "{bad}")
     }
     assert!(decode(r#"{"id":0,"name":"mounted","args":{}}"#).is_some());
+    assert!(decode(r#"{"id":0,"name":"suspended","args":{}}"#).is_some());
+    assert!(decode(r#"{"id":0,"name":"appearance_ready","args":{"active":true}}"#).is_some());
     assert!(decode(r#"{"id":0,"name":"visibility","args":{"hidden":true}}"#).is_some());
     assert!(decode(r#"{"id":3,"name":"studio_view","args":{"view":"performance"}}"#).is_some());
     assert!(decode(&" ".repeat(MAX_REQUEST + 1)).is_none())
@@ -29,7 +34,7 @@ fn skips_oversize_frame_and_recovers() {
 }
 #[test]
 fn only_compiled_assets_in_isolated_world() {
-    let js = script("__one", "__two");
+    let js = script("__one", "__two", true);
     assert!(js.contains("attachShadow({mode:'closed'})"));
     assert!(js.contains("isTrusted") && js.contains("data-codex-studio-entry"));
     for text in [
@@ -50,6 +55,18 @@ fn only_compiled_assets_in_isolated_world() {
     ] {
         assert!(!js.contains(text), "不应包含 {text}")
     }
+}
+#[test]
+fn dot_and_skydive_never_receive_the_glass_sheet() {
+    let mut cmd = Command::new("ChatGPT.exe");
+    assert_eq!(appearance_supported(&cmd), cfg!(feature = "storage"));
+    cmd.arg("--open-skydive");
+    assert!(!appearance_supported(&cmd));
+    let mut dot = Command::new("ChatGPT.exe");
+    dot.args(["--single-argument", "codex://dots"]);
+    assert!(!appearance_supported(&dot));
+    let source = script("__one", "__two", false);
+    assert!(!source.contains("--studio-art-side:"));
 }
 
 #[test]

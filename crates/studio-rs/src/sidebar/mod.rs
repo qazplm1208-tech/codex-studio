@@ -40,6 +40,7 @@ impl Client {
 }
 pub fn launch(ctx: &App, cmd: &mut Command, enabled: bool) -> Res<Client> {
     let started = Instant::now();
+    let allow_appearance = appearance_supported(cmd);
     // 即使系统禁用了匿名通道，也不妨碍正常使用原版客户端。成功创建后绝不再启动第二个实例。
     if enabled && let Ok(desktop) = pipe::start(ctx, cmd) {
         let app = ctx.clone();
@@ -51,11 +52,18 @@ pub fn launch(ctx: &App, cmd: &mut Command, enabled: bool) -> Res<Client> {
         let _ = thread::Builder::new()
             .name("studio-navigation".into())
             .spawn(move || {
-                let _ = serve(app, input, output, started);
+                let _ = serve(app, input, output, started, allow_appearance);
             });
         return Ok(Client::Attached(process));
     }
     start_child(cmd).map(Client::Standard)
+}
+
+fn appearance_supported(cmd: &Command) -> bool {
+    cfg!(feature = "storage")
+        && !cmd
+            .get_args()
+            .any(|arg| matches!(arg.to_str(), Some("--open-skydive" | "codex://dots")))
 }
 
 const MAX_FRAME: usize = 2 * 1024 * 1024;
@@ -65,7 +73,7 @@ const MAX_RESULT: usize = 640 * 1024;
 const MAX_PICTURE_RESULT: usize = 4 * 1024 * 1024;
 const MAX_PAGES: usize = 8;
 const SIDEBAR: &str = include_str!("../../resources/sidebar.js");
-fn script(binding: &str, reply: &str) -> String {
+fn script(binding: &str, reply: &str, allow_appearance: bool) -> String {
     // 原版可折叠左右栏，视口不等于主内容宽度。只将宽度断点改成以 Studio 容器为准。
     let css = include_str!("../../resources/studio.css")
         .replace(":root[data-theme=\"dark\"]", ":host([data-theme=\"dark\"])")
@@ -74,12 +82,20 @@ fn script(binding: &str, reply: &str) -> String {
         + "\n"
         + include_str!("../../resources/sidebar.css");
     let html = include_str!("../../resources/sidebar.html").replace("__STUDIO_VERSION__", VERSION);
-    SIDEBAR.replace("__STUDIO_APPEARANCE__", include_str!("../../resources/sidebar-appearance.js")).replace(
-        "__STUDIO_PAYLOAD__",
-        &json!({"binding":binding,"reply":reply,"css":css,"html":html,
-            "backgroundCss":if cfg!(feature="storage") {include_str!("../../resources/sidebar-appearance.css")} else {""}
-        }).to_string(),
-    )
+    let background = if allow_appearance {
+        include_str!("../../resources/sidebar-appearance.css")
+    } else {
+        ""
+    };
+    let payload = json!({
+        "binding":binding, "reply":reply, "css":css, "html":html, "backgroundCss":background
+    });
+    SIDEBAR
+        .replace(
+            "__STUDIO_APPEARANCE__",
+            include_str!("../../resources/sidebar-appearance.js"),
+        )
+        .replace("__STUDIO_PAYLOAD__", &payload.to_string())
 }
 
 #[derive(serde::Deserialize)]
@@ -98,7 +114,10 @@ fn decode(text: &str) -> Option<Request> {
         return None;
     }
     if req.id == 0 {
-        let ok = (req.name == "mounted" && req.args == json!({}))
+        let ok = (matches!(req.name.as_str(), "mounted" | "suspended") && req.args == json!({}))
+            || (req.name == "appearance_ready"
+                && req.args["active"].is_boolean()
+                && req.args.as_object()?.len() == 1)
             || (req.name == "visibility"
                 && req.args["hidden"].is_boolean()
                 && req.args.as_object()?.len() == 1);
@@ -142,6 +161,23 @@ struct Ticket {
     serial: u64,
     id: u64,
     valid: Arc<AtomicBool>,
+    scope: Scope,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Scope {
+    Ordinary,
+    AppearanceRead,
+    AppearanceEdit,
+}
+impl Request {
+    fn scope(&self) -> Scope {
+        match self.name.as_str() {
+            "studio_appearance" if self.args["action"] == "state" => Scope::AppearanceRead,
+            "studio_appearance" => Scope::AppearanceEdit,
+            "studio_revision" if self.args["id"] == "V01" => Scope::AppearanceEdit,
+            _ => Scope::Ordinary,
+        }
+    }
 }
 struct Work {
     ticket: Ticket,
@@ -175,7 +211,9 @@ fn workers(ctx: &App, send: &SyncSender<Signal>, read: bool) -> Res<SyncSender<W
                 Ok(_)=>json!({"id":ticket.id,"ok":false,"error":"本页数据较多，请缩小范围。"}),
                 Err(e)=>json!({"id":ticket.id,"ok":false,"error":e.chars().take(280).collect::<String>()}),
             };
-            if ticket.valid.load(Ordering::Acquire)&&send.send(Signal::Answer(ticket,response)).is_err(){break}
+            // 选择框打开期间原页面可能被关闭。已完成的外观写入仍需使其余主框架丢弃旧图。
+            if (ticket.scope == Scope::AppearanceEdit || ticket.valid.load(Ordering::Acquire))
+                && send.send(Signal::Answer(ticket,response)).is_err(){break}
         }
     }).map_err(|_|"无法启动 Studio 本机操作。")?;
     Ok(tx)
@@ -211,11 +249,11 @@ fn receive(mut input: impl BufRead, tx: &SyncSender<Signal>) {
     }
 }
 
-fn serve(ctx: App, input: File, output: File, started: Instant) -> Res<()> {
+fn serve(ctx: App, input: File, output: File, started: Instant, allow_appearance: bool) -> Res<()> {
     let (tx, rx) = mpsc::sync_channel(48);
     let views = workers(&ctx, &tx, true)?;
     let actions = workers(&ctx, &tx, false)?;
-    let mut ui = protocol::Controller::new(ctx, output, started, views, actions);
+    let mut ui = protocol::Controller::new(ctx, output, started, views, actions, allow_appearance);
     thread::Builder::new()
         .name("studio-local-input".into())
         .spawn(move || {

@@ -14,7 +14,7 @@ const blank = {enabled:false,available:false,hasImage:false}
 const photo = {enabled:true,available:true,hasImage:true,kind:'image/jpeg',
   width:1440,height:900,bytes:3,previewUrl:'data:image/jpeg;base64,YWJj'}
 
-function fixture(first = blank) {
+function fixture(first = blank, controls = {}) {
   const mark = new Set(), owned = {name:'官方样式'}, made=[], released=[], sent=[]
   const features = {dark:false, result:first, fail:false}
   const document = {adoptedStyleSheets:[owned], documentElement:{
@@ -30,9 +30,11 @@ function fixture(first = blank) {
     },
     Image:class {
       async decode() {
+        const {width,height}=features.result
+        await features.beforeDecode
         if (features.fail) throw Error('模拟解码失败')
-        this.naturalWidth=features.result.width
-        this.naturalHeight=features.result.height
+        this.naturalWidth=width
+        this.naturalHeight=height
       }
     },
     CSSStyleSheet:class {replaceSync(value){this.css=value}},
@@ -43,8 +45,12 @@ function fixture(first = blank) {
     }
   }
   const ui=setup.runInNewContext(runtime)({
-    css, dark:()=>features.dark, get:()=>null, mark:applied=>{features.applied=applied},
-    send:async action=>{sent.push(action);return features.result}
+    css, dark:()=>features.dark, get:id=>controls[id] ?? null, mark:applied=>{features.applied=applied},
+    send:async action=>{
+      sent.push(action)
+      if (features.send) return features.send(action)
+      return features.result
+    }
   })
   return {ui, made, released, mark, sent, document, owned, features,
     async use(action,result) {features.result=result; await ui.update(action)},
@@ -111,4 +117,135 @@ test('不接收外部地址、超限数据、非 JPEG 或错误的尺寸',async(
     await assert.rejects(f.use('choose',{...photo,...extra}),/无法显示/)
   }
   assert.equal(f.made.length,0)
+})
+
+test('其他主窗口快速换图再清除，旧解码不能盖回旧图',async()=>{
+  const f=fixture(photo)
+  let unblock
+  f.features.beforeDecode=new Promise(resolve=>{unblock=resolve})
+  f.ui.start()
+  await idle()
+  assert.equal(f.made.length,1)
+  assert.equal(f.mark.size,0)
+  f.ui.changed()
+  assert.deepEqual(f.released,f.made,'不必等旧解码返回才释放临时资源')
+  f.features.result=blank
+  f.ui.changed()
+  await idle()
+  assert.equal(f.mark.size,0)
+  assert.equal(f.document.adoptedStyleSheets.length,1)
+  assert.deepEqual(f.released,f.made)
+  assert.deepEqual(f.sent,['state','state'])
+  unblock();await idle()
+  assert.deepEqual(f.released,f.made,'迟到的解码不会重复销毁或重新安装')
+})
+test('其他窗口关闭背景，当前窗口即使隐藏也立即释放，重新可见才复读状态',async()=>{
+  const f=fixture(photo)
+  f.ui.start(); await idle()
+  assert.equal(f.mark.size,1)
+  f.document.hidden=true
+  f.features.result=blank
+  f.ui.changed()
+  assert.equal(f.mark.size,0)
+  assert.equal(f.released.length,1)
+  assert.deepEqual(f.sent,['state'])
+  f.document.hidden=false
+  f.ui.sync(); await idle()
+  assert.deepEqual(f.sent,['state','state'])
+  assert.equal(f.made.length,1)
+})
+test('深色启动和收到通知时不预载图片，恢复浅色时读取一次最新状态',async()=>{
+  const f=fixture(photo)
+  f.features.dark=true
+  f.ui.start();f.ui.changed();await idle()
+  assert.deepEqual(f.sent,[])
+  assert.equal(f.made.length,0)
+  await f.theme(false)
+  assert.deepEqual(f.sent,['state'])
+  assert.equal(f.made.length,1)
+  assert.equal(f.mark.size,1)
+})
+test('过期页面的读取或错误迟到，不影响重新挂载的页面',async()=>{
+  for (const fail of [false,true]) {
+    const f=fixture(photo)
+    let unlock
+    f.features.send=()=>new Promise((resolve,reject)=>{
+      unlock=()=>fail ? reject(Error('旧读取失败')) : resolve(blank)
+    })
+    f.ui.start()
+    f.ui.stop()
+    f.features.send=null
+    f.ui.start()
+    await idle()
+    const display=f.document.adoptedStyleSheets[1]
+    assert.ok(display)
+    unlock();await idle()
+    assert.equal(f.document.adoptedStyleSheets[1],display)
+    assert.equal(f.released.length,0)
+  }
+})
+test('只在当前原版主框架登记外观通道',()=>{
+  const code=fs.readFileSync(path.join(dir,'sidebar.js'),'utf8')
+  const start=code.indexOf('function registerAppearance()')
+  const end=code.indexOf('const windowType =',start)
+  assert.ok(start>0 && end>start)
+  const register=new vm.Script('('+code.slice(start,end)+')')
+  const callbacks=[]
+  const win={}
+  const context={
+    top:win,self:win,attached:true,suspended:false,appearanceReady:false,pack:{backgroundCss:'样式'},
+    location:{protocol:'app:',host:'-',pathname:'/index.html'},
+    document:{documentElement:{dataset:{codexWindowType:'electron'}},querySelector:()=>true},
+    appearance:{start(){ callbacks.push('挂载') },stop(){ callbacks.push('移除') }},
+    emit(message){ callbacks.push(JSON.parse(message).args.active) },flush(){}
+  }
+  const link=register.runInNewContext(context)
+  for (const kind of ['dot','skydive','dialog','detached',undefined]) {
+    context.document.documentElement.dataset.codexWindowType=kind
+    link()
+  }
+  context.document.documentElement.dataset.codexWindowType='electron'
+  context.top={};link()
+  context.top=win;context.location.protocol='https:';link()
+  context.location.protocol='app:';context.suspended=true;link()
+  context.suspended=false;context.attached=false;link()
+  assert.deepEqual(callbacks,[])
+  context.attached=true;link();link()
+  context.document.documentElement.dataset.codexWindowType='dot';link()
+  assert.deepEqual(callbacks,[true,'挂载',false,'移除'])
+})
+
+test('外观和分项回退共用一个真实开关，定位只滚动 Studio，不触发任何写入',async()=>{
+  const scroller={scrollTop:856}
+  const input={dataset:{},focus(options){this.options=options}}
+  const controls={
+    'revision-V01':input,'appearance-settings':{hidden:true,closest:()=>scroller},
+    'appearance-summary':{hidden:true},'appearance-state':{},'appearance-info':{},
+    'appearance-choose':{},'appearance-clear':{}
+  }
+  const f=fixture(blank,controls)
+  f.ui.start();await idle()
+  assert.equal(controls['appearance-settings'].hidden,false)
+  assert.equal(controls['appearance-summary'].hidden,false)
+  assert.equal(input.checked,false)
+  assert.equal(JSON.parse(input.dataset.bind).args.action,'choose')
+  assert.equal(controls['appearance-clear'].hidden,true)
+  f.ui.locate()
+  assert.equal(scroller.scrollTop,0)
+  assert.equal(input.options.preventScroll,true)
+  assert.deepEqual(f.sent,['state'])
+  await f.use('choose',photo)
+  assert.equal(input.checked,true)
+  assert.equal(controls['appearance-state'].textContent,'已启用')
+  assert.equal(JSON.parse(input.dataset.bind).args.action,'disable')
+  await f.use('disable',{...blank,available:true,hasImage:true})
+  assert.equal(input.checked,false)
+  assert.match(controls['appearance-state'].textContent,/已关闭/)
+  assert.equal(JSON.parse(input.dataset.bind).args.action,'enable')
+  assert.equal(controls['appearance-clear'].hidden,false)
+  await f.use('clear',blank)
+  assert.equal(controls['appearance-clear'].hidden,true)
+  f.ui.stop()
+  assert.equal(controls['appearance-settings'].hidden,true)
+  assert.equal(controls['appearance-summary'].hidden,true)
 })

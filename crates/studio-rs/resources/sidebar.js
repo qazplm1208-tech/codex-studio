@@ -28,22 +28,28 @@
   let pendingId = 0, generation = 0, poll, toastTimer, abort, cancelDialog
   let route = '', state = {}, lastMarkup = '', locked = false, paused = false, openingThread = false
   let enhanced = false, progressTimer, slowTimer, retryAction, reading, pointerFocus, listPlace
+  let suspended = false, appearanceReady = false
   const tabPlaces = new Map()
   const held = new Map()
   const $ = id => root && root.getElementById(id)
   const active = () => Boolean(host && host.isConnected && root && main && main.isConnected)
   const call = (name, args) => new Promise((resolve, reject) => {
-    const persistent = name === 'studio_appearance' && attached
+    const persistent = name === 'studio_appearance' && attached && appearanceReady && !suspended
+    if (name === 'studio_appearance' && !persistent) return reject(Error('请在原版主窗口中设置背景。'))
     if ((!active() && !persistent) || held.size >= 8) return reject(Error('操作较多，请稍后重试。'))
     const id = ++pendingId
     const timer = setTimeout(() => {
       held.delete(id); reject(Error('本机操作超时，请重试。'))
-    }, name === 'studio_view' ? 60000 : 1200000)
+    }, name === 'studio_view' || (name === 'studio_appearance' && args.action === 'state') ? 60000 : 1200000)
     held.set(id, {resolve, reject, timer, persistent})
     try { emit(JSON.stringify({id, name, args})) }
     catch (_) { clearTimeout(timer); held.delete(id); reject(Error('本机连接已关闭，请重新打开 Studio。')) }
   })
   const reply = message => {
+    if (message.id === 0 && message.appearanceChanged === true) {
+      if (appearanceReady && !suspended) appearance.changed()
+      return
+    }
     const item = held.get(message.id)
     if (!item) return
     clearTimeout(item.timer); held.delete(message.id)
@@ -51,9 +57,9 @@
     else item.reject(Error(message.error || '本机操作没有完成。'))
   }
   Object.defineProperty(globalThis, pack.reply, {value: reply, configurable: false})
-  const flush = (all = false) => {
+  const flush = (target = 'view') => {
     for (const [id, q] of held) {
-      if (!all && q.persistent) continue
+      if ((target === 'view' && q.persistent) || (target === 'appearance' && !q.persistent)) continue
       clearTimeout(q.timer); q.reject(Error('Studio 页面已关闭。'));held.delete(id)
     }
   }
@@ -68,6 +74,35 @@
     send:action=>call('studio_appearance',{action}),
     mark:applied=>host?.toggleAttribute('data-studio-glass',applied)
   })
+  function registerAppearance() {
+    if (!attached || suspended || !pack.backgroundCss) return
+    // 官方 Windows 主壳标识为 electron。登记还要求已经挂载原版导航，启动器排除 Dot 与 Skydive。
+    const ready = top === self && location.protocol === 'app:' && location.host === '-' &&
+      location.pathname === '/index.html' && document.documentElement.dataset.codexWindowType === 'electron' &&
+      !!document.querySelector('#root [data-app-shell-frame]')
+    if (ready === appearanceReady) return
+    appearanceReady = ready
+    emit(JSON.stringify({id:0,name:'appearance_ready',args:{active:ready}}))
+    if (ready) appearance.start()
+    else {
+      appearance.stop()
+      flush('appearance')
+    }
+  }
+  const windowType = new MutationObserver(registerAppearance)
+  function visibility() {
+    if (suspended || !attached) return
+    emit(JSON.stringify({id:0,name:'visibility',args:{hidden:document.hidden}}))
+    if (appearanceReady) appearance.sync()
+  }
+  function announce() {
+    emit(JSON.stringify({id:0,name:'mounted',args:{}}))
+    if (pack.backgroundCss) {
+      windowType.observe(document.documentElement,{attributes:true,attributeFilter:['data-codex-window-type']})
+      registerAppearance()
+    }
+    visibility()
+  }
   const toast = text => {
     if (!text || !active()) return
     clearTimeout(toastTimer)
@@ -495,6 +530,7 @@
     root.addEventListener('click',e=>{
       e.stopPropagation()
       if (!e.isTrusted) return
+      if (e.target.closest?.('#appearance-locate')) { appearance.locate(); return }
       const n=e.target.closest?.('button[data-bind],#copy-swarm')
       if(n) void act(n)
     },{signal})
@@ -548,6 +584,7 @@
   })
   function mount() {
     navWatch.disconnect()
+    if (suspended) return
     if(host && !active())leave(false)
     const sidebar=document.querySelector('#app-shell-sidebar')
     const nav=sidebar?.querySelector('nav[role=navigation]')
@@ -601,10 +638,7 @@
     if (entry.parentElement!==place || entry.nextElementSibling) place.append(entry)
     if(!attached) {
       attached=true
-      emit(JSON.stringify({id:0,name:'mounted',args:{}}))
-      appearance.start()
-      const visibility=()=>emit(JSON.stringify({id:0,name:'visibility',args:{hidden:document.hidden}}))
-      visibility()
+      announce()
       document.addEventListener('visibilitychange', visibility)
     }
     for(let n=place;n;n=n.parentElement)navWatch.observe(n,{childList:true})
@@ -613,7 +647,16 @@
   }
   if (document.documentElement) mount()
   else document.addEventListener('DOMContentLoaded',mount,{once:true})
-  window.addEventListener('pagehide',()=>{leave(false);appearance.stop();flush(true);navWatch.disconnect()})
-  window.addEventListener('pageshow',e=>{if(e.persisted){mount();if(attached)appearance.start()}})
+  window.addEventListener('pagehide',()=>{
+    suspended=true; appearanceReady=false
+    leave(false);appearance.stop();flush('all');navWatch.disconnect();windowType.disconnect()
+    if (attached) emit(JSON.stringify({id:0,name:'suspended',args:{}}))
+  })
+  window.addEventListener('pageshow',e=>{
+    if (!e.persisted) return
+    suspended=false
+    if (attached) announce()
+    mount()
+  })
   return true
 })()
