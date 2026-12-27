@@ -7,7 +7,9 @@
   --studio-composer-alpha:.58;
   --studio-foreground:41 37 56;
   --studio-subtle:78 71 100;
-  --studio-art-side:min(27.5vw,max(0px,100% - 369px));
+  /* 窗口收窄时先让出正文宽度。侧栏自动收起也不能让壁纸突然占回空间。 */
+  --studio-wall-space:clamp(0px,calc(165vw - 1320px),27.5vw);
+  --studio-art-side:min(var(--studio-wall-space),max(0px,100% - 369px));
   --studio-veil:.58;
   --studio-line-shine:rgb(255 255 255 / .75);
   --studio-glass:linear-gradient(140deg,rgb(255 255 255 / .31),transparent 50%,rgb(243 239 255 / .15)),rgb(var(--studio-ice) / var(--studio-panel-alpha));
@@ -109,10 +111,10 @@
 
 /* 原版有横向溢出时会淡化表格两侧。先把空间还给正文，不改表格或代码自身。 */
 :root[data-codex-studio-glass] #root main:has([data-thread-user-message-navigation-content] :is(table,pre)) {
-  --studio-art-side:min(27.5vw,max(0px,100% - 463px),max(0px,calc(300% - 1620px)));
+  --studio-art-side:min(var(--studio-wall-space),max(0px,100% - 463px),max(0px,calc(300% - 1620px)));
 }
 :root[data-codex-studio-glass] #root main:has([data-home-feed-composer]) [class*="Greeting-"]{
-  inset-inline-end:clamp(0px,calc(236px - 29vw),46px);
+  inset-inline-end:min(clamp(0px,calc(236px - 29vw),46px),max(0px,calc(50% - 134px)));
   text-wrap:balance;
 }
 :root[data-codex-studio-glass] #root header.shell-header-controls :is(button,[role=button]):has(svg:only-child){
