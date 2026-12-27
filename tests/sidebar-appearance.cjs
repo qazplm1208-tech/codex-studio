@@ -249,6 +249,75 @@ test('F04 读取样式中的宽度下限，放宽窗口不能缩小输入框，�
   assert.equal(space(809,260),0)
   assert.equal(space(640,0),0)
 })
+test('依赖暂未满足时只换说明，区分 V03 实际效果与偏好，不影响独立的 F04',async()=>{
+  const controls=sliders()
+  const saved={readingWidthEnabled:true,softEdgeEnabled:true,softEdgeSelected:true}
+  const state={...tuned(),...saved}
+  const disabled={...state,...blank,available:true,hasImage:true}
+  const ids=['V02','V03','F04']
+  for(const id of ids){
+    controls['revision-'+id]={checked:true,defaultChecked:true,dataset:{bind:JSON.stringify({call:'studio_revision',args:{id,enabled:false}})}}
+    controls['revision-tip-'+id]={textContent:'原有说明 '+id}
+  }
+  const tip=id=>controls['revision-tip-'+id].textContent
+  const f=fixture({...state,...blank},controls)
+  f.ui.start();await idle()
+  for(const id of ids)assert.equal(tip(id),'已保留选择，在“外观”中选择图片后生效。')
+  await f.use('choose',state)
+  for(const id of ids)assert.equal(tip(id),'原有说明 '+id)
+  const legacy={...tuned(42,13,false),readingWidthEnabled:true,softEdgeEnabled:false,softEdgeSelected:true}
+  const paused=f.ui.glassChanged(legacy,{id:'V03',enabled:true})
+  assert.equal(controls['revision-V03'].checked,true)
+  assert.equal(tip('V03'),'已保留选择，开启“浅色背景衔接与调节”后生效。')
+  assert.equal(paused,tip('V03'))
+  assert.equal(f.ui.glassChanged(legacy,{id:'F04',enabled:true}),'')
+  assert.equal(tip('F04'),'原有说明 F04')
+  assert.equal(tip('V02'),'原有说明 V02')
+  f.ui.glassChanged({...legacy,softEdgeSelected:false})
+  assert.equal(controls['revision-V03'].checked,false)
+  assert.equal(tip('V03'),'原有说明 V03')
+  f.ui.glassChanged(legacy)
+  await f.use('disable',{...disabled,glassEnabled:false,softEdgeEnabled:false})
+  assert.match(tip('V03'),/浅色玻璃背景.*浅色背景衔接与调节/)
+  assert.equal(tip('F04'),'已保留选择，重新开启“浅色玻璃背景”后生效。')
+  assert.equal(f.ui.glassChanged(legacy,{id:'F04',enabled:true}),tip('F04'))
+  await f.use('enable',state)
+  f.ui.glassChanged(state)
+  await f.theme(true)
+  for(const id of ids)assert.equal(tip(id),'已保留选择，切回浅色模式后生效。')
+  assert.equal(f.ui.glassChanged(state,{id:'V02',enabled:true}),tip('V02'))
+  const choice=await f.ui.update('choose')
+  assert.equal(choice.notice,tip('V02'))
+  await f.theme(false)
+  for(const id of ids)assert.equal(tip(id),'原有说明 '+id)
+  assert.deepEqual(f.features.stored,[])
+})
+test('真实分项点击在 V02 关闭时不会误报 V03 生效，正常关闭及独立 F04 沿用原提示',async()=>{
+  const sidebar=fs.readFileSync(path.join(dir,'sidebar.js'),'utf8')
+  const helper=sidebar.match(/const glassRevision=[^\n]+/)[0]
+  const act=sidebar.slice(sidebar.indexOf('async function act('),sidebar.indexOf('\n  function help('))
+  const controls=sliders(), messages=[]
+  const base={...tuned(42,13,false),softEdgeEnabled:false,readingWidthEnabled:true}
+  const f=fixture(base,controls)
+  f.ui.start();await idle()
+  const click=new vm.Script('(()=>{'+helper+'\nreturn ('+act+')})()').runInNewContext({
+    active:()=>true,host:{},main:{setAttribute(){}},locked:false,reading:null,
+    clearProgress(){},status(){},progress(){},appearance:f.ui,enhanced:true,
+    toast:label=>messages.push(label),
+    call:async(name,args)=>{
+      assert.equal(name,'studio_revision')
+      return {...base,softEdgeSelected:args.enabled,notice:args.id+(args.enabled?' 已启用。':' 已关闭。')}
+    }
+  })
+  for(const [id,enabled] of [['V03',true],['V03',false],['F04',true]]){
+    const node={dataset:{bind:JSON.stringify({call:'studio_revision',args:{id,enabled},pass:true})}}
+    controls['revision-'+id]=node
+    controls['revision-tip-'+id]={textContent:'分项原说明'}
+    await click(node)
+    if(id==='V03' && enabled)assert.equal(controls['revision-tip-V03'].textContent,messages[0])
+  }
+  assert.deepEqual(messages,['已保留选择，开启“浅色背景衔接与调节”后生效。','V03 已关闭。','F04 已启用。'])
+})
 test('V02 输入区增高时阅读渐隐同步上移，更换输入区或停用时释放旧观察器',async()=>{
   const f=fixture(tuned(75,6))
   const footer={isConnected:true,height:125,getBoundingClientRect(){return {height:this.height}}}

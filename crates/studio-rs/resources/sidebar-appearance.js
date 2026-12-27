@@ -6,6 +6,7 @@
   let revision = 0, stale = true
   let state = {enabled:false, available:false, hasImage:false}
   const defaults = Object.freeze({transparency:42,blur:13})
+  const normalTips=new WeakMap()
   const opaqueHint='背景完全不透明，调高透明度后才能看到模糊效果。'
   const normalHint='只调整聊天正文底色，左右方向键可微调。'
   let values = {...defaults}, saved = {...defaults}, glassEnabled = false, softEdgeEnabled = false
@@ -147,12 +148,40 @@
       input.checked=input.defaultChecked=enabled
     }
   }
-  function glassChanged(data){
+  // 分项说明和点击后的提示必须表达同一个生效条件，不能把已记住的偏好误报成已生效。
+  function pausedReason(id){
+    const need=[]
+    if(!state.enabled && id!=='V01'){
+      need.push(state.available?'重新开启“浅色玻璃背景”':state.hasImage?'更换可用图片':'在“外观”中选择图片')
+    }
+    if(id==='V03' && !glassEnabled)need.push('开启“浅色背景衔接与调节”')
+    if(state.enabled && dark())need.push('切回浅色模式')
+    return need.length?'已保留选择，'+need.join('并')+'后生效。':''
+  }
+  function explainDependencies(){
+    if(!active || pending || stale)return
+    for(const id of ['V02','V03','F04']){
+      const tip=get('revision-tip-'+id), control=get('revision-'+id)
+      if(!tip || !control)continue
+      const label=control.checked && pausedReason(id)
+      if(label){
+        if(!normalTips.has(tip))normalTips.set(tip,tip.textContent)
+        if(tip.textContent!==label)tip.textContent=label
+      }else if(normalTips.has(tip)){
+        tip.textContent=normalTips.get(tip)
+        normalTips.delete(tip)
+      }
+    }
+  }
+  function glassChanged(data,change){
     if (!active || !readGlass(data))return
     showRevision('V02',glassEnabled)
     // V02 关闭时 V03 的生效值是 false，不能用它覆盖用户保存的独立偏好。
-    if(glassEnabled)showRevision('V03',softEdgeEnabled)
+    if(typeof data.softEdgeSelected==='boolean')showRevision('V03',data.softEdgeSelected)
+    else if(glassEnabled)showRevision('V03',softEdgeEnabled)
     showRevision('F04',readingWidthEnabled)
+    explainDependencies()
+    if(change?.enabled===true)return pausedReason(change.id)
   }
   const render = () => {
     // 原版默认状态无需监听主题；有已选背景、正在换图或尚待恢复时才观察根节点。
@@ -167,6 +196,7 @@
     }
     mark(Boolean(current))
     reflect()
+    explainDependencies()
     const control = get('revision-V01')
     if (!control) return
     get('appearance-settings').hidden = !active
@@ -186,9 +216,9 @@
     clear.hidden = !hasImage
     clear.disabled = pending || stale
     get('appearance-state').textContent = pending || stale ? '正在更新…' :
-      error ? '背景暂时不可用' : enabled ? dark() ? '已启用 · 当前为原版深色' : '已启用' : '已关闭 · 原版外观'
+      error ? '背景暂时不可用' : enabled ? pausedReason('V01') || '已启用' : '已关闭 · 原版外观'
     get('appearance-info').textContent = error ||
-      (enabled ? dark() ? '浅色背景已开启。深色模式保持原版。' : current?.small ? '小图按原比例居中显示。关闭后保留已选图片。' : '正在使用本机图片。关闭后恢复原版，保留已选图片。'
+      (enabled ? dark() ? '已保留本机图片。切回浅色模式后生效。' : current?.small ? '小图按原比例居中显示。关闭后保留已选图片。' : '正在使用本机图片。关闭后恢复原版，保留已选图片。'
         : available ? '当前使用原版外观。打开开关可恢复已选图片。'
           : hasImage ? '之前的背景无法读取，请更换或移除。'
             : '选择本机 JPG、PNG 或 WebP 后启用，仅在浅色模式下显示。')
@@ -276,6 +306,10 @@
         error:action === 'state' && !enabled ? data.notice : ''
       }
       completed = true
+      if(enabled && dark()){
+        const warning=data.notice?.includes('无法') ? data.notice : ''
+        return {notice:pausedReason('V01')+warning}
+      }
       return {notice:data.notice}
     } catch (error) {
       if (!fresh()) return {}

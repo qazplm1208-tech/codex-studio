@@ -508,7 +508,7 @@
           node.textContent = a.call === 'studio_continue' ? '正在创建…' : '正在打开…'
         }
         const result=a.call === 'studio_appearance' ? await appearance.update(args.action) : await call(a.call,args)
-        if(glassRevision(a.call,args))appearance.glassChanged(result)
+        const deferred=glassRevision(a.call,args) && appearance.glassChanged(result,args)
         if (host!==view || !active()) return
         if (a.call === 'studio_appearance') {
           toast(result.notice)
@@ -526,7 +526,7 @@
           catch (err) { throw Error((result.created ? '新会话已创建。' : '') + err.message) }
           return
         }
-        toast(result.notice||a.notice)
+        toast(deferred||result.notice||a.notice)
       }
       if (!a.pass) await render(a.to||route,{...(a.to?{}:state),...patch},false,!!a.reuse)
     } catch (err) {
