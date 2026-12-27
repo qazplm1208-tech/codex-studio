@@ -503,8 +503,7 @@ pub fn settings_page(ctx: &App) -> Res<String> {
                         let caption = match string(v) {
                             "none" => "不设对照",
                             "full" => "原样",
-                            "balanced" => "均衡",
-                            "light" => "轻量",
+                            "balanced" => "省内存",
                             "low" => "低",
                             "medium" => "中",
                             "high" => "高",
