@@ -234,7 +234,9 @@ impl Request {
         match self.name.as_str() {
             "studio_feedback" => Scope::Feedback,
             "studio_glass" => Scope::GlassEdit,
-            "studio_revision" if matches!(self.args["id"].as_str(), Some("V02" | "V03")) => {
+            "studio_revision"
+                if matches!(self.args["id"].as_str(), Some("V02" | "V03" | "F04")) =>
+            {
                 Scope::GlassEdit
             }
             "studio_appearance" if self.args["action"] == "state" => Scope::AppearanceRead,

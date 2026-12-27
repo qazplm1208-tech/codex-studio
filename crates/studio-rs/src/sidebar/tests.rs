@@ -113,7 +113,7 @@ fn glass_accepts_exactly_two_bounded_integers() {
     ] {
         assert_eq!(scope(args), None)
     }
-    for id in ["V02", "V03"] {
+    for id in ["V02", "V03", "F04"] {
         let message = json!({"id":5,"name":"studio_revision","args":{"id":id,"enabled":false}});
         assert_eq!(
             decode(&message.to_string()).unwrap().scope(),

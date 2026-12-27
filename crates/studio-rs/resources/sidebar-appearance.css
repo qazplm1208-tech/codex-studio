@@ -200,6 +200,14 @@
 :root[data-codex-studio-glass] #root main:has([data-thread-user-message-navigation-content] :is(table,pre)) {
   --studio-art-side:min(var(--studio-wall-space),max(0px,100% - 463px),max(0px,calc(300% - 1620px)));
 }
+/* F04：优先留给侧栏与阅读区 928 CSS 像素。新增留白最多占用窗口刚增加的宽度；
+   侧栏拉宽时再按实际主区收缩，文字、表格和新聊天统一处理，不随消息内容跳动。 */
+:root[data-codex-studio-glass][data-studio-width] #root {
+  --studio-wall-space:clamp(0px,calc(100vw - 928px),27.5vw);
+}
+:root[data-codex-studio-glass][data-studio-width] #root main[data-app-shell-main-surface]:has([data-codex-composer-root]){
+  --studio-art-side:min(var(--studio-wall-space),max(0px,100% - 667px));
+}
 :root[data-codex-studio-glass] #root main:has([data-home-feed-composer]) [class*="Greeting-"]{
   inset-inline-end:min(clamp(0px,calc(236px - 29vw),46px),max(0px,calc(50% - 134px)));
   text-wrap:balance;

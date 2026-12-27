@@ -212,6 +212,43 @@ test('V02 快速调节时合并后续保存，保存失败回到最近一次实�
   assert.equal(t.value,'75')
   assert.match(controls['glass-state'].textContent,/未保存/)
 })
+test('F04 可独立回退，不依赖 V02/V03，不保留无图或深色窗口的布局标记',async()=>{
+  const controls=sliders()
+  controls['revision-F04']={dataset:{bind:JSON.stringify({call:'studio_revision',args:{id:'F04',enabled:false}})}}
+  const wide={...tuned(42,13,false),readingWidthEnabled:true}
+  const f=fixture(wide,controls)
+  f.ui.start();await idle()
+  assert.ok(f.mark.has('data-studio-width') && !f.mark.has('data-studio-reading'))
+  f.ui.glassChanged({...tuned(75,6),readingWidthEnabled:false,softEdgeEnabled:true})
+  assert.ok(!f.mark.has('data-studio-width') && f.mark.has('data-studio-soft-edge'))
+  assert.equal(controls['revision-F04'].checked,false)
+  f.ui.glassChanged({...tuned(75,6),readingWidthEnabled:true,softEdgeEnabled:true})
+  assert.ok(f.mark.has('data-studio-width') && f.mark.has('data-studio-soft-edge'))
+  assert.equal(controls['glass-transparency'].value,'75')
+  assert.equal(f.made.length,1)
+  await f.theme(true);assert.equal(f.mark.size,0)
+  await f.theme(false);assert.ok(f.mark.has('data-studio-width'))
+  await f.use('clear',{...blank,readingWidthEnabled:true})
+  assert.equal(f.mark.size,0)
+})
+test('F04 读取样式中的宽度下限，放宽窗口不能缩小输入框，原批准构图保持不变',()=>{
+  const match=css.match(/data-studio-width\] #root\s*{\s*--studio-wall-space:clamp\(0px,calc\(100vw - (\d+)px\),([\d.]+)vw\);[\s\S]*?--studio-art-side:min\(var\(--studio-wall-space\),max\(0px,100% - (\d+)px\)\)/)
+  assert.ok(match)
+  const [total,ratio,main]=match.slice(1).map(Number)
+  const space=(w,sidebar)=>Math.min(Math.max(0,w-total),w*ratio/100,Math.max(0,w-sidebar-main))
+  for(const sidebar of [0,201,260,310,440]){
+    let previous=0
+    for(let w=580;w<=2180;w++){
+      const content=w-sidebar-space(w,sidebar)
+      assert.ok(content>=previous)
+      previous=content
+    }
+  }
+  assert.equal(space(1280,260),352)
+  assert.equal(space(1280,260+2/3),352)
+  assert.equal(space(809,260),0)
+  assert.equal(space(640,0),0)
+})
 test('V02 输入区增高时阅读渐隐同步上移，更换输入区或停用时释放旧观察器',async()=>{
   const f=fixture(tuned(75,6))
   const footer={isConnected:true,height:125,getBoundingClientRect(){return {height:this.height}}}

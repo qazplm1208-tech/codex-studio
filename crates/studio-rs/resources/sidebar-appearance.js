@@ -9,7 +9,7 @@
   const opaqueHint='背景完全不透明，调高透明度后才能看到模糊效果。'
   const normalHint='只调整聊天正文底色，左右方向键可微调。'
   let values = {...defaults}, saved = {...defaults}, glassEnabled = false, softEdgeEnabled = false
-  let pendingSave, dirty=false, saveTimer, version=0, glassEpoch=0
+  let pendingSave, dirty=false, saveTimer, version=0, glassEpoch=0, readingWidthEnabled=false
   let observedFooter, footerWatcher, adjusted=false
   function measureFooter() {
     if (!current || !adjusted) return
@@ -40,7 +40,9 @@
     adjusted=false
   }
   function reflect(){
-    const visible=Boolean(active && current && glassEnabled && !dark())
+    const imageVisible=Boolean(active && current && !dark())
+    if(current)document.documentElement.toggleAttribute('data-studio-width',imageVisible && readingWidthEnabled)
+    const visible=imageVisible && glassEnabled
     const fallback=values.transparency===defaults.transparency && values.blur===defaults.blur
     if (visible) {
       adjusted=true
@@ -86,6 +88,7 @@
     glassEpoch++
     glassEnabled=data.glassEnabled
     softEdgeEnabled=glassEnabled && data.softEdgeEnabled===true
+    readingWidthEnabled=data.readingWidthEnabled===true
     if(!glassEnabled){
       clearTimeout(saveTimer)
       version++
@@ -149,6 +152,7 @@
     showRevision('V02',glassEnabled)
     // V02 关闭时 V03 的生效值是 false，不能用它覆盖用户保存的独立偏好。
     if(glassEnabled)showRevision('V03',softEdgeEnabled)
+    showRevision('F04',readingWidthEnabled)
   }
   const render = () => {
     // 原版默认状态无需监听主题；有已选背景、正在换图或尚待恢复时才观察根节点。
@@ -195,6 +199,7 @@
     if (!current) return
     document.adoptedStyleSheets = document.adoptedStyleSheets.filter(item => item !== current.sheet)
     document.documentElement.removeAttribute(attr)
+    document.documentElement.removeAttribute('data-studio-width')
     URL.revokeObjectURL(current.url)
     current = null
     mark(false)

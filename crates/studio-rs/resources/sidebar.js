@@ -35,7 +35,7 @@
   const held = new Map()
   const $ = id => root && root.getElementById(id)
   const active = () => Boolean(host && host.isConnected && root && main && main.isConnected)
-  const glassRevision=(name,args)=>name==='studio_revision' && ['V02','V03'].includes(args.id)
+  const glassRevision=(name,args)=>name==='studio_revision' && ['V02','V03','F04'].includes(args.id)
   const call = (name, args) => new Promise((resolve, reject) => {
     const appearanceAction = name==='studio_appearance' || name==='studio_glass' || glassRevision(name,args)
     const persistent = appearanceAction && attached && appearanceReady && !suspended
