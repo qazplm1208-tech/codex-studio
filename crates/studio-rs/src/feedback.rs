@@ -427,18 +427,9 @@ fn process(ctx: &App, a: &V, service: &str, post: &Post) -> Res<V> {
         _ => Err(INVALID.into()),
     }
 }
-pub(crate) fn sidebar(ctx: &App, a: &V) -> Res<V> {
+fn sidebar_via(ctx: &App, a: &V, service: &str, post: &Post) -> Res<V> {
     let allowed = revisions::enabled(ctx, "N01");
-    let mut data = process(
-        ctx,
-        a,
-        if PUBLISHED && allowed {
-            service::HOST
-        } else {
-            ""
-        },
-        &service::post,
-    )?;
+    let mut data = process(ctx, a, if allowed { service } else { "" }, post)?;
     if !allowed && matches!(string(&a["action"]), "status" | "preview" | "send") {
         data["networkDisabled"] = V::Bool(true);
         if a["action"] == "send" {
@@ -446,4 +437,12 @@ pub(crate) fn sidebar(ctx: &App, a: &V) -> Res<V> {
         }
     }
     Ok(data)
+}
+pub(crate) fn sidebar(ctx: &App, a: &V) -> Res<V> {
+    sidebar_via(
+        ctx,
+        a,
+        if PUBLISHED { service::HOST } else { "" },
+        &service::post,
+    )
 }

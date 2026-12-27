@@ -154,6 +154,72 @@ fn network_switch_is_independent_of_local_drafts_and_never_auto_sends() {
     );
     assert!(storage::read(&lab.ctx).unwrap().receipts.is_empty());
 }
+
+#[test]
+fn previous_studio_receipt_survives_upgrade_and_network_pause() {
+    let lab = Lab::new();
+    let endpoint = "synthetic.invalid";
+    let original = lab.prepare(endpoint);
+    let legacy_hash = digest(
+        json!([
+            "studio.feedback.v1",
+            endpoint,
+            original["kind"],
+            original["title"],
+            original["body"]
+        ])
+        .to_string(),
+    );
+    assert_eq!(original["digest"], legacy_hash);
+    let code = generate().unwrap();
+    let legacy_id = "CS-1234567890abcdef";
+    storage::edit(&lab.ctx, |local| {
+        local.receipts.push(Receipt {
+            id: legacy_id.into(),
+            code: code.clone(),
+            digest: legacy_hash,
+            at: now(),
+            status: "received".into(),
+        });
+        Ok(())
+    })
+    .unwrap();
+    let file = storage::directory(&lab.ctx).join("private.bin");
+    let before = fs::read(&file).unwrap();
+    let calls = std::cell::Cell::new(0);
+    let via = |a: V| {
+        sidebar_via(&lab.ctx, &a, endpoint, &|action, body| {
+            assert!(matches!(action, Action::Lookup));
+            calls.set(calls.get() + 1);
+            let q: V = serde_json::from_slice(body).unwrap();
+            assert!(q["code"] == code && q["product"] == PRODUCT);
+            Ok((200,serde_json::to_vec(&json!({"ok":true,"id":legacy_id,"product":"studio","status":"resolved","message":"","updatedAt":now()})).unwrap()))
+        })
+    };
+    let status = || via(json!({"action":"status"})).unwrap();
+    assert_eq!(status()["configured"], true);
+    assert_eq!(status()["receipts"][0]["id"], legacy_id);
+    revisions::change(&lab.ctx, "N01", false).unwrap();
+    assert_eq!(status()["networkDisabled"], true);
+    assert_eq!(status()["configured"], false);
+    assert_eq!(status()["receipts"][0]["id"], legacy_id);
+    assert!(via(json!({"action":"lookup","code":code})).is_err());
+    assert!(via(json!({"action":"result","code":code,"result":"open","accept":true})).is_err());
+    assert!(via(original.clone()).is_err());
+    assert_eq!(via(lab.prepare("")).unwrap()["sent"], false);
+    assert_eq!(fs::read(&file).unwrap(), before);
+    revisions::change(&lab.ctx, "N01", true).unwrap();
+    assert_eq!(status()["configured"], true);
+    assert_eq!(calls.get(), 0);
+    let replay = via(original).unwrap();
+    assert!(replay["sent"] == true && replay["id"] == legacy_id && replay["code"] == code);
+    assert_eq!(calls.get(), 0);
+    let progress = via(json!({"action":"lookup","code":code})).unwrap();
+    assert_eq!(calls.get(), 1);
+    assert_eq!(progress["status"], "resolved");
+    assert_eq!(status()["receipts"].as_array().unwrap().len(), 1);
+    assert_eq!(status()["receipts"][0]["status"], "resolved");
+}
 #[test]
 fn interrupted_send_reuses_encrypted_code_and_never_retries_on_its_own() {
     let lab = Lab::new();
