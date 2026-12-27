@@ -41,18 +41,18 @@ function form({connected=true,blocked=false,pending=false}={}){
   panel.closest=()=>({scrollTop:0})
   panel.querySelectorAll=q=>q==='[data-feedback]'?Object.values(buttons):[]
   panel.querySelector=q=>buttons[q.match(/"([^"]+)"/)[1]]
-  const mock={confirm:async()=>true}
+  const mock={confirm:async()=>true,product:'studio'}
   const requests=async input=>{
     calls.push(plain(input))
     switch(input.action){
-      case 'status':return {enabled:true,configured:connected,networkDisabled:!connected,serviceLabel:'本机演练',hasDraft:false,receipts:[]}
+      case 'status':return {product:mock.product,enabled:true,configured:connected,networkDisabled:!connected,serviceLabel:'本机演练',hasDraft:false,receipts:[]}
       case 'diagnostics':return {text:'版本：本机演练'}
-      case 'preview':return {configured:connected,networkDisabled:!connected,serviceLabel:'本机演练',kind:input.kind,title:'已脱敏标题',body:'已脱敏正文',digest:'已核对',markdown:'合成预览',blocked}
+      case 'preview':return {product:mock.product,configured:connected,networkDisabled:!connected,serviceLabel:'本机演练',kind:input.kind,title:'已脱敏标题',body:'已脱敏正文',digest:'已核对',markdown:'合成预览',blocked}
       case 'save':return {saved:true,notice:'本机草稿已保存。'}
       case 'export':return {exported:true}
-      case 'send':return pending ? {sent:false,pending:true} : {sent:true,id:'CS-synthetic',code,status:'received'}
-      case 'lookup':return {id:'CS-synthetic',status:'working',message:'正在处理。'}
-      case 'result':return {id:'CS-synthetic',status:input.result}
+      case 'send':return pending ? {sent:false,pending:true} : {product:mock.product,sent:true,id:'CS-synthetic',code,status:'received'}
+      case 'lookup':return {product:mock.product,id:'CS-synthetic',status:'working',message:'正在处理。'}
+      case 'result':return {product:mock.product,id:'CS-synthetic',status:input.result}
       default:throw Error('未声明的测试动作。')
     }
   }
@@ -125,6 +125,22 @@ test('N01 关闭时保留草稿和导出，不发送、不查询；没有收件�
   assert.match(g.field('notice').textContent,/尚未收到提交确认/)
   assert.equal(g.calls.filter(v=>v.action==='send').length,1)
   assert.equal(g.calls.filter(v=>v.action==='lookup').length,0)
+})
+test('共享反馈站中，原生页面不指定产品，只接受 Studio 凭条和预览',async()=>{
+  const f=await prepare()
+  f.mock.product='switch'
+  await f.press('preview')
+  assert.match(f.field('notice').textContent,/核对产品/)
+  assert.equal(f.field('markdown').textContent,'')
+  f.mock.product='studio'
+  await f.press('preview');await f.press('send')
+  assert.match(f.field('receipt-title').textContent,/Codex Studio/)
+  f.mock.product='switch'
+  await f.press('lookup')
+  assert.equal(f.field('receipt').hidden,true)
+  assert.equal(f.field('message').textContent,'')
+  assert.match(f.field('notice').textContent,/核对产品/)
+  assert.ok(f.calls.every(action=>!Object.hasOwn(action,'product')))
 })
 test('被本机拦下的内容不可导出、复制或发送；回答入口不会代读回答',async()=>{
   const f=await prepare({blocked:true})

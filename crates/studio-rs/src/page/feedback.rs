@@ -13,7 +13,7 @@ pub(super) fn entry(active: bool) -> String {
 pub(super) fn page() -> String {
     r#"<section id="feedback-panel" aria-labelledby="feedback-title">
   <div class="title between">
-    <div><h1 id="feedback-title" tabindex="-1">反馈与建议</h1><p class="muted">无需登录 GitHub。提交后仅维护者可查看内容。</p></div>
+    <div><h1 id="feedback-title" tabindex="-1">反馈与建议</h1><p class="muted">产品：Codex Studio。无需登录，反馈仅维护者可见。</p></div>
     <button type="button" class="btn" id="feedback-switch" data-feedback="lookup-page">查询进度</button>
   </div>
   <p id="feedback-service" class="note" role="status">正在读取本机服务设置…</p>
@@ -71,7 +71,7 @@ pub(super) fn page() -> String {
   </div>
   <div id="feedback-lookup" class="feedback-pane" hidden>
     <h2 tabindex="-1" id="feedback-query-title">凭查询码查看进度</h2>
-    <p class="help">查询码只用于查看和更新这条反馈的进度，不会显示原文。请妥善保管。</p>
+    <p class="help">这里仅查询 Codex Studio 的反馈，不显示原文。请妥善保管查询码。</p>
     <div class="line feedback-lookup-line">
       <input type="password" id="feedback-code" maxlength="80" autocomplete="off" spellcheck="false" placeholder="FB1-…" aria-label="查询码">
       <button type="button" class="btn" data-feedback="show-code" id="feedback-show-code">显示</button>
@@ -103,4 +103,5 @@ fn no_automatic_submission_or_diagnostics() {
     assert!(html.contains("id=\"feedback-send\" data-feedback=\"send\" disabled"));
     assert_eq!(html.matches("type=\"checkbox\"").count(), 3);
     assert!(!html.contains("<form") && !html.contains("href="));
+    assert!(html.contains("产品：Codex Studio") && !html.contains("feedback-product"));
 }

@@ -5,6 +5,10 @@
   const diagnostics = ['version','performance','usage']
   const stages = {received:'已收到',reviewing:'审核中',working:'处理中',resolved:'已解决',open:'仍有问题',closed:'已关闭',pending:'待确认'}
   const original = () => ({kind:'other',body:''})
+  function studio(data){
+    if(data?.product!=='studio')throw Error('未能确认反馈属于 Codex Studio，请核对产品后重试。')
+    return data
+  }
   const validCode = code => typeof code==='string' && /^FB1-[A-Za-z0-9_-]{43}$/.test(code)
   const time = n => Number.isFinite(n) && n>0 ? new Date(n).toLocaleString('zh-CN',{hour12:false}) : ''
   let panel, view='edit', busy=false, stored=false, source=false
@@ -106,7 +110,7 @@
   function renderReceipt(data,code){
     if(!Object.hasOwn(stages,data.status) || !data.id || !validCode(code))throw Error('未取得完整的反馈进度。')
     receipt=data.id;receiptCode=code
-    set('receipt-title',stages[data.status]+' · '+data.id)
+    set('receipt-title','Codex Studio · '+stages[data.status]+' · '+data.id)
     set('receipt-time',time(data.updatedAt))
     set('message',data.message || (data.status==='pending'?'尚未收到提交确认。请用查询码主动核对，不会自动补发。':'维护者暂未补充进展。'))
     const issue=typeof data.issueUrl==='string' && /^https:\/\/github\.com\/qazplm1208-tech\/codex-studio\/issues\/[1-9]\d*$/.test(data.issueUrl)?data.issueUrl:''
@@ -155,10 +159,10 @@
     }
     const confirm=async details=>await ask(details) && live(here)
     const refresh=async()=>{
-      const data=await call({action:'status'})
+      const data=studio(await call({action:'status'}))
       service={configured:data.configured===true,serviceLabel:data.serviceLabel,networkDisabled:data.networkDisabled===true}
       stored=data.hasDraft===true
-      receipts(data.receipts)
+      receipts(data.receipts?.filter(row=>!row?.product || row.product==='studio'))
     }
     const updateList=async()=>{
       try{await refresh()}catch(_){if(live(here))toast('本地记录列表暂未刷新。')}
@@ -205,7 +209,7 @@
             body+='\n\n'+extra.text
           }
           if(Array.from(body).length>4000)throw Error('合并诊断后超过 4000 字，请缩短文字或取消部分诊断。')
-          const result=await call({action,kind:text.kind,body})
+          const result=studio(await call({action,kind:text.kind,body}))
           if(typeof result.markdown!=='string'||!result.markdown)throw Error('未能生成完整预览。')
           preview=Object.freeze(result)
           service={configured:result.configured===true,serviceLabel:result.serviceLabel,networkDisabled:result.networkDisabled===true}
@@ -231,7 +235,7 @@
         }
         case 'send': {
           const record=sealed(action)
-          if(!await confirm(['确认提交私有反馈？','将向'+(service.serviceLabel||'反馈中心')+'发送完整预览中的内容。仅维护者可见，不会自动创建公开 Issue。','确认提交']))return
+          if(!await confirm(['确认提交私有反馈？','将预览内容作为 Codex Studio 反馈发送至'+(service.serviceLabel||'反馈中心')+'。仅维护者可见，不会自动创建公开 Issue。','确认提交']))return
           const data=await call(record)
           if(data.sent!==true){
             if(data.pending===true){
@@ -241,13 +245,14 @@
             }
             throw Error(data.notice||'未收到提交确认。请保留草稿或导出，不会自动重试。')
           }
+          studio(data)
           if(!data.id||!validCode(data.code))throw Error('服务已确认收件，但未取到完整查询码。请查看本机凭条。')
           text=original();checked=[];saved=undefined;fillForm()
           switchPage('lookup')
           showCode(data.code)
           renderReceipt({...data,status:data.status||'received'},data.code)
           await updateList()
-          if(live(here))note('已提交私有反馈。请保存查询码，不要将它公开。')
+          if(live(here))note(data.notice||'已提交私有反馈。请保存查询码，不要将它公开。')
           break
         }
         case 'show-code':
@@ -275,7 +280,7 @@
           if(!service?.configured)throw Error('未配置反馈服务，无法在线查询。')
           if(!validCode(code))throw Error('请输入以 FB1- 开头的完整查询码。')
           resetReceipt()
-          renderReceipt(await call({action,code}),code)
+          renderReceipt(studio(await call({action,code})),code)
           note('')
           break
         }
@@ -289,7 +294,7 @@
           if(!service?.configured || !receipt || !receiptCode || by('code').value.trim()!==receiptCode)throw Error('请先查询这条反馈。')
           const done=action==='resolved'
           if(!await confirm([done?'确认已经解决？':'确认仍有问题？','维护者会看到本次处理结果。',done?'已解决':'仍有问题']))return
-          const data=await call({action:'result',code:receiptCode,result:action,accept:true})
+          const data=studio(await call({action:'result',code:receiptCode,result:action,accept:true}))
           if(data.id!==receipt)throw Error('进度记录已变化，请重新查询。')
           renderReceipt(data,receiptCode)
           await updateList()
