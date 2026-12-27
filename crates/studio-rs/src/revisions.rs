@@ -57,6 +57,13 @@ const CATALOG: &[Entry] = &[
         description: "仅对默认风格的长任务或压缩检查点加短提示，不修改引文。样本每次触发多 19 个输入 Token，效果尚未证实。默认关闭。",
         restart: false,
     },
+    Entry {
+        id: "B05",
+        default_on: false,
+        title: "追问时回查原话（实验）",
+        description: "只在已压缩的本机主会话中，明确要求“回查原话：关键词”后才可检索。匹配短句作为工具结果发给当前模型，并留在本机聊天中。默认关闭。",
+        restart: false,
+    },
     #[cfg(feature = "storage")]
     Entry {
         id: "F03",
@@ -147,6 +154,7 @@ fn effect(item: &Entry) -> &'static str {
         "F05" => "下次打开 Studio 页时生效。",
         "B03" => "从下一次读取生效，已发送的内容不改写。",
         "B04" => "下一次压缩、新会话或重新打开会话后生效。",
+        "B05" => "下一次任务生效。",
         _ => "下次打开相关页面时生效。",
     }
 }

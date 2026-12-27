@@ -122,6 +122,12 @@ impl Service {
             return Err(DISABLED);
         }
         match q.kind.as_str() {
+            // 只核对本机主会话是否允许按需回查。此请求不传入查询词，也不读取、汇总或写入归档正文。
+            "recallPermit" => {
+                return Ok(
+                    json!({"success":!q.agent && settings.taskMemory && !self.db.paused(thread)?}),
+                );
+            }
             "capture" => {
                 if (!q.agent || settings.subagentTools) && !self.db.paused(thread)? {
                     self.projector
