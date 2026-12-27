@@ -338,12 +338,13 @@ fn nav(name: &str) -> (String, String) {
 pub fn render(ctx: &App, view: &str, state: &V) -> Res<V> {
     let (nav, actions) = nav(view);
     let mut refresh = 0;
+    let enhanced = crate::revisions::enabled(ctx, "F02");
     let result = match view {
-        "home" | "cache" => report::view(ctx, state, view == "cache"),
+        "home" | "cache" => report::view(ctx, state, view == "cache", enhanced),
         "routes" => route::view(ctx, state, &mut refresh),
         "resume" => manage::tasks(ctx, state),
         "computer" => computer::view(ctx, state, &mut refresh),
-        "performance" => performance::view(ctx, &mut refresh),
+        "performance" => performance::view(ctx, &mut refresh, enhanced),
         "updates" => manage::updates(ctx, state, &mut refresh),
         "swarm" => swarm::view(ctx),
         "settings" => manage::settings_page(ctx),
@@ -358,5 +359,5 @@ pub fn render(ctx: &App, view: &str, state: &V) -> Res<V> {
             apply(view, json!({}), "重置筛选")
         ),
     };
-    Ok(json!({"nav":nav,"actions":actions,"html":html,"refreshMs":refresh}))
+    Ok(json!({"nav":nav,"actions":actions,"html":html,"refreshMs":refresh,"enhanced":enhanced}))
 }

@@ -18,7 +18,7 @@ const MODES: [(&str, &str); 15] = [
     ("overview", "构成概览"),
 ];
 
-fn filters(s: &V, r: &V) -> String {
+fn filters(s: &V, r: &V, explain: bool) -> String {
     let period = label(&s["period"], "today");
     let mut out = String::from("<div class=\"line filters\">");
     out += &segment(
@@ -61,9 +61,14 @@ fn filters(s: &V, r: &V) -> String {
     }
     out.push_str("</div><div class=\"line filters\">");
     let thread = string(&s["thread"]);
+    let attrs = if explain {
+        r#"maxlength="80" autocomplete="off" spellcheck="false" data-thread-format aria-describedby="thread-guide thread-error" placeholder="匿名编号，如 ab12cd34ef56""#
+    } else {
+        r#"maxlength="32" placeholder="匿名会话编号""#
+    };
     let _ = write!(
         out,
-        "<input type=\"text\" id=\"thread\" aria-label=\"匿名会话编号\" value=\"{}\" maxlength=\"32\" pattern=\"[a-f0-9]{{8,32}}\" placeholder=\"匿名会话编号\" data-enter=\"choose-thread\"><button class=\"btn\" id=\"choose-thread\" {}>筛选会话</button>",
+        "<input type=\"text\" id=\"thread\" aria-label=\"匿名会话编号\" value=\"{}\" {attrs} pattern=\"[a-f0-9]{{8,32}}\" data-enter=\"choose-thread\"><button class=\"btn\" id=\"choose-thread\" {}>筛选会话</button>",
         esc(thread),
         bind(&json!({"fields":["thread"],"set":{"page":0}}))
     );
@@ -75,6 +80,9 @@ fn filters(s: &V, r: &V) -> String {
             bind(&json!({"input":"family","set":{"page":0}}))
         );
         out += &btn("全部会话", "", shift(json!({"thread":"","page":0})));
+    }
+    if explain {
+        out += r#"<p id="thread-guide" class="help">编号可在“接续任务”的会话标题下找到。输入 8–32 位数字或字母 a–f。</p><p id="thread-error" class="help" role="alert" hidden></p>"#;
     }
     out + "</div>"
 }
@@ -584,7 +592,7 @@ fn cache(ctx: &App, s: &V, r: &V) -> String {
     }
     out
 }
-pub fn view(ctx: &App, s: &V, is_cache: bool) -> Res<String> {
+pub fn view(ctx: &App, s: &V, is_cache: bool, enhanced: bool) -> Res<String> {
     let detail = label(&s["detail"], if is_cache { "issues" } else { "models" });
     let period = label(&s["period"], "today");
     let mut args =
@@ -614,7 +622,7 @@ pub fn view(ctx: &App, s: &V, is_cache: bool) -> Res<String> {
         },
         &date,
         "",
-    ) + &filters(s, &r)
+    ) + &filters(s, &r, enhanced)
         + &headline(&r);
     if flag(&r["allowance"]["low"]) {
         out += &note(&monitor::warning(&r["allowance"]), true)

@@ -3,7 +3,7 @@
   --font: var(--font-ui-family,var(--font-sans,system-ui));
   --content-font:var(--font-content,var(--font));
   --body:var(--font-ui-size,14px);
-  display:flex;flex-direction:column;min-height:0;min-width:0;width:100%;height:100%;overflow:hidden;
+  box-sizing:border-box;display:flex;flex-direction:column;min-height:0;min-width:0;width:100%;height:100%;overflow:hidden;
   color:var(--ink);background:var(--bg);font-family:var(--font);font-size:var(--body);line-height:1.5;
   letter-spacing:normal;overflow-wrap:anywhere;-webkit-app-region:no-drag;container-type:inline-size;
 }
@@ -25,11 +25,25 @@
 .studio-caption{font-size:var(--body);font-weight:600;gap:4px}
 .studio-caption button{color:var(--muted)}
 .studio-top .actions{margin:0;gap:2px}
+#progress{min-width:0;margin-inline:12px;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+#status-line{display:flex;align-items:center;flex-wrap:wrap;gap:8px;flex:none;margin:0 14px 6px;padding:8px 12px;border-radius:10px;background:var(--soft);font-size:13px}
+#status-text{min-width:min(100%,165px);flex:1;max-height:5.2em;overflow:auto;user-select:text}
+#thread-guide,#thread-error{flex-basis:100%;margin:0}
+#thread-guide{display:none}
+.filters:focus-within #thread-guide{display:block}
+.filters:has(#thread[aria-invalid=true]) #thread-guide{display:none}
+#thread-error{color:var(--color-text-danger,var(--warm))}
+#thread[aria-invalid=true]{border-color:var(--color-text-danger,var(--warm))}
 .shell{max-width:100%;width:100%;padding:0;min-height:0;overflow:auto;scrollbar-gutter:stable both-edges;overscroll-behavior:contain;scroll-padding-top:62px;flex:1}
 .shell>header,.shell>main,.shell>footer{width:min(100% - 64px,896px);margin-inline:auto}
 .shell>header{padding:0;background:var(--bg);z-index:5;top:0;border-bottom:1px solid var(--line)}
 .shell>main{padding-bottom:8px;min-height:180px;user-select:text}
 .shell>main pre.note-body{font-family:var(--content-font)}
+.note-layout{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;font-family:var(--content-font);line-height:1.8;padding:18px;background:var(--soft);border-radius:12px;margin:14px 0;user-select:text}
+.note-block{display:block;max-width:100%;overflow:auto;white-space:pre;scrollbar-width:thin;margin-block:8px;padding:12px;font:13px/1.6 var(--font-mono,monospace);background:var(--bg);border:1px solid var(--line);border-radius:8px}
+.memory-trend [data-tip]{fill:transparent;cursor:crosshair}
+.memory-trend [data-tip]:is(:hover,:focus){fill:var(--tint);fill-opacity:.65;stroke:var(--ring);stroke-width:.8;outline:none}
+.memory-trend #chart-tip{margin-top:9px}
 .shell>footer{margin-top:20px}
 nav{display:flex;align-items:center;gap:clamp(14px,3.1cqw,26px);flex:1;overflow-x:auto;overscroll-behavior-x:contain;scrollbar-width:thin}
 nav button{height:43px;font-size:var(--body);font-weight:400}

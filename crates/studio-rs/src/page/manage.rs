@@ -17,6 +17,79 @@ fn open(thread: &V) -> String {
         json!({"call":"studio_open","args":{"thread":thread},"pass":true}),
     )
 }
+// 预览不是 Markdown 执行环境。保持文字顺序，只给表格和围栏代码分段，全部内容按纯文本转义。
+fn note_preview(data: &V) -> String {
+    let note = data["notePreview"]
+        .as_str()
+        .unwrap_or_else(|| string(&data["note"]));
+    if data.get("notePreview").is_none() && !flag(&data["previewClipped"]) {
+        return format!(r#"<pre class="note-body">{}</pre>"#, esc(note));
+    }
+    let mut out = String::from(r#"<div class="note-body note-layout">"#);
+    let mut fence = None;
+    let mut block = "";
+    for line in note.split_inclusive('\n') {
+        // 截断的代码围栏不能把后面的记录说明吞进代码段。
+        if line.starts_with("需要核对细节时，")
+            || line.starts_with("未确认进度：")
+            || line.starts_with("部分记录未完整写入")
+        {
+            fence = None;
+        }
+        let content = line.trim_start();
+        let content = content.strip_prefix("- ").unwrap_or(content);
+        let marker = ["~~~", "```"]
+            .into_iter()
+            .find(|token| content.starts_with(token));
+        let kind = if fence.is_some() || marker.is_some() {
+            "code"
+        } else if content.starts_with('|') {
+            "table"
+        } else {
+            ""
+        };
+        if kind != block {
+            if !block.is_empty() {
+                out.push_str("</code>");
+            }
+            if !kind.is_empty() {
+                let _ = write!(out, r#"<code class="note-block note-{kind}">"#);
+            }
+            block = kind;
+        }
+        out.push_str(&esc(line));
+        if let Some(token) = marker {
+            if fence == Some(token) {
+                fence = None
+            } else if fence.is_none() {
+                fence = marker
+            }
+        }
+    }
+    if !block.is_empty() {
+        out.push_str("</code>");
+    }
+    out.push_str("</div>");
+    if flag(&data["previewClipped"]) {
+        out.push_str(r#"<p class="help">部分摘录已截短。点“完整打开”可查看原会话。</p>"#);
+    }
+    out
+}
+#[cfg(test)]
+#[test]
+fn preview_never_parses_markup_or_mixes_clipped_code_with_notes() {
+    let example = "| 项目 | 进度 |\n| A | 正常 |\n~~~html\n<div onclick=\"test()\">\n需要核对细节时，请查看原会话。";
+    let result = note_preview(&json!({"notePreview":example,"previewClipped":true}));
+    assert_eq!(result.matches("<code ").count(), 2);
+    assert!(result.contains("</code>需要核对细节时"));
+    assert!(result.contains("&lt;div onclick=&quot;test()&quot;&gt;"));
+    assert!(result.contains("部分摘录已截短"));
+    let legacy = note_preview(&json!({"note":"以前的笔记\n<内容>"}));
+    assert_eq!(
+        legacy,
+        "<pre class=\"note-body\">以前的笔记\n&lt;内容&gt;</pre>"
+    );
+}
 pub fn tasks(ctx: &App, s: &V) -> Res<String> {
     let mut out = heading(
         "接续任务",
@@ -66,9 +139,14 @@ pub fn tasks(ctx: &App, s: &V) -> Res<String> {
             num(&d["input"]),
             size(&d["noteBytes"])
         );
+        let excerpt = if flag(&d["previewClipped"]) {
+            " · 部分摘录已截短"
+        } else {
+            ""
+        };
         let body = format!(
-            "<div class=\"card inset\"><p class=\"caption\">{cost}</p><pre class=\"note-body\">{}</pre></div>",
-            text(&d["note"])
+            r#"<div class="card inset"><p class="caption">{cost}{excerpt}</p>{}</div>"#,
+            note_preview(&d)
         );
         out += &group(
             if confirmed {

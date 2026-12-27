@@ -5,7 +5,57 @@ fn size(v: &V) -> String {
         .map(|n| format!("{:.1} MiB", n as f64 / 1048576.))
         .unwrap_or_else(|| "—".into())
 }
-pub(super) fn view(ctx: &App, refresh: &mut i32) -> Res<String> {
+fn sample_time(at: i64) -> String {
+    let stamp = history::local_time(at);
+    stamp
+        .rsplit_once(' ')
+        .map_or(stamp.as_str(), |(_, time)| time)
+        .to_owned()
+}
+// 曲线保留真实时间间隔。过长的未采样时段留空，不把断点连成连续观测。
+fn annotated_trend(trend: &[V], segments: &str, width: f64) -> String {
+    let first = millis(&trend[0][0]);
+    let x = |v: &V| 5. + 630. * (millis(&v[0]) - first).max(0) as f64 / width;
+    let last = &trend[trend.len() - 1];
+    let summary = format!(
+        "{} · {} 至 {} · {}",
+        sample_time(first),
+        size(&trend[0][1]),
+        sample_time(millis(&last[0])),
+        size(&last[1])
+    );
+    let mut svg = format!(
+        r#"<div class="memory-trend"><p class="caption">专用工作集 · MiB</p><svg viewBox="0 0 640 128" width="100%" role="group" aria-label="内存趋势，{summary}"><path d="M5 12H635 M5 66H635 M5 120H635" fill="none" stroke="var(--line)" stroke-dasharray="3 3"/><path d="{segments}" fill="none" stroke="var(--ring)" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/><g>"#
+    );
+    let mut left = 0.;
+    for (index, current) in trend.iter().enumerate() {
+        let right = trend
+            .get(index + 1)
+            .map_or(640., |next| (x(current) + x(next)) / 2.);
+        let tip = format!(
+            "{} · {}",
+            sample_time(millis(&current[0])),
+            size(&current[1])
+        );
+        let tab = if index + 1 == trend.len() { 0 } else { -1 };
+        let _ = write!(
+            svg,
+            r#"<rect x="{left:.2}" y="4" width="{:.2}" height="120" data-tip="{tip}" aria-label="{tip}" tabindex="{tab}"/>"#,
+            (right - left).max(0.)
+        );
+        left = right;
+    }
+    let _ = write!(
+        svg,
+        r#"</g></svg><div class="between caption"><span>{}</span><span>{}</span></div><p id="chart-tip" role="status">最近采样 · {} · {}</p></div>"#,
+        sample_time(first),
+        sample_time(millis(&last[0])),
+        sample_time(millis(&last[0])),
+        size(&last[1])
+    );
+    svg
+}
+pub(super) fn view(ctx: &App, refresh: &mut i32, enhanced: bool) -> Res<String> {
     let snapshot = crate::performance::read(ctx)?;
     let mut output = heading("桌面性能", "最近一小时 · 仅统计本次安装的进程", "");
     if snapshot["enabled"] != true {
@@ -77,9 +127,13 @@ pub(super) fn view(ctx: &App, refresh: &mut i32) -> Res<String> {
             let _ = write!(segments, "{cmd}{x:.1},{y:.1} ");
             prev = at;
         }
-        let svg = format!(
-            "<svg viewBox=\"0 0 640 128\" width=\"100%\" role=\"img\" aria-label=\"内存趋势\"><path d=\"{segments}\" fill=\"none\" stroke=\"#448aff\" stroke-width=\"2.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg>"
-        );
+        let svg = if enhanced {
+            annotated_trend(trend, &segments, width)
+        } else {
+            format!(
+                "<svg viewBox=\"0 0 640 128\" width=\"100%\" role=\"img\" aria-label=\"内存趋势\"><path d=\"{segments}\" fill=\"none\" stroke=\"#448aff\" stroke-width=\"2.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg>"
+            )
+        };
         output += &group(
             "内存趋势",
             &card(&svg),

@@ -66,6 +66,7 @@ const SIDEBAR: &str = include_str!("../../resources/sidebar.js");
 fn script(binding: &str, reply: &str) -> String {
     // 原版可折叠左右栏，视口不等于主内容宽度。只将宽度断点改成以 Studio 容器为准。
     let css = include_str!("../../resources/studio.css")
+        .replace(":root[data-theme=\"dark\"]", ":host([data-theme=\"dark\"])")
         .replace(":root", ":host")
         .replace("@media(max-width:", "@container(max-width:")
         + "\n"

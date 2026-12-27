@@ -27,6 +27,8 @@
   let entry, place, host, root, main, anchor, lastFocus, attached = false
   let pendingId = 0, generation = 0, poll, toastTimer, abort, cancelDialog
   let route = '', state = {}, lastMarkup = '', locked = false, paused = false, openingThread = false
+  let enhanced = false, progressTimer, slowTimer, retryAction, reading, pointerFocus, listPlace
+  const tabPlaces = new Map()
   const held = new Map()
   const $ = id => root && root.getElementById(id)
   const active = () => Boolean(host && host.isConnected && root && main && main.isConnected)
@@ -57,6 +59,66 @@
     clearTimeout(toastTimer)
     $('toast').textContent = text; $('toast').hidden = false
     toastTimer = setTimeout(() => { if ($('toast')) $('toast').hidden = true }, 4300)
+  }
+  function clearProgress() {
+    clearTimeout(progressTimer); clearTimeout(slowTimer)
+    if ($('progress')) $('progress').hidden = true
+  }
+  function progress(label, action = false) {
+    clearProgress()
+    if (!enhanced) return
+    const show = message => {
+      const p = $('progress')
+      if (!p) return
+      p.textContent = p.title = message
+      p.hidden = false
+    }
+    progressTimer = setTimeout(() => show(label), 260)
+    slowTimer = setTimeout(() => show(action ? '仍在处理，返回后操作会继续。' : '仍在读取，可切换页面。'), 9000)
+  }
+  function status(message = '', retry) {
+    retryAction = retry
+    const bar = $('status-line')
+    if (!bar) return
+    $('status-text').textContent = message
+    $('retry').hidden = !retry
+    bar.hidden = !message
+  }
+  // 首次运行的原版引导会浮在主区左上角。只给真正挡住返回按钮的浮层让位，
+  // 不读取气泡内容，不模拟关闭，不写入原版引导状态。
+  function avoidOverlay(signal) {
+    let obstacle, frame = 0
+    const check = () => {
+      frame = 0
+      if (!active() || signal.aborted) return
+      const rect = host.getBoundingClientRect()
+      const node = document.elementFromPoint(rect.left + 24, rect.top + 23)
+      let match, offset = 0
+      for (let n=node; n && !anchor.contains(n) && !n.contains(anchor); n=n.parentElement) {
+        const b = n.getBoundingClientRect()
+        if (b.width >= 120 && b.height >= 36 && b.height <= 142 && b.top <= rect.top + 14 &&
+            b.left <= rect.left + 12 && b.bottom > rect.top + 24) {
+          match = n
+          offset = Math.ceil(b.bottom - rect.top + 4)
+        }
+      }
+      if (obstacle !== match) {
+        if (obstacle) resize.unobserve(obstacle)
+        obstacle = match
+        if (obstacle) resize.observe(obstacle)
+      }
+      host.style.paddingBlockStart = offset ? offset + 'px' : ''
+    }
+    const request = () => {if (!frame) frame = requestAnimationFrame(check)}
+    const resize = new ResizeObserver(request)
+    resize.observe(host)
+    const portals = new MutationObserver(request)
+    portals.observe(document.body,{childList:true})
+    document.addEventListener('click',request,{capture:true,signal})
+    signal.addEventListener('abort',()=>{
+      resize.disconnect();portals.disconnect();cancelAnimationFrame(frame)
+    },{once:true})
+    check()
   }
   function ask([title, message, label]) {
     return new Promise(resolve => {
@@ -96,7 +158,7 @@
     poll = setTimeout(() => {
       if (!active() || seq !== generation) return
       if (document.hidden) { paused = true; return }
-      if (locked || root.activeElement?.matches('input,select,textarea')) return schedule(ms, seq)
+      if (locked || root.activeElement?.matches('input,select,textarea,[data-tip]')) return schedule(ms, seq)
       void render(route, state, true)
     }, Math.max(1000,ms))
   }
@@ -107,20 +169,58 @@
     b.onclick = e => { if (e.isTrusted) void render(route || 'home', state) }
     box.append(b); main.replaceChildren(box)
   }
-  async function render(view, next, silent = false, reuse = false) {
+  // 原版自带的标题、输入区和滚动容器不重建；只记录当前面板内的列表位置和筛选。
+  function position(view, next, scroll, revisit) {
+    const top = scroll.scrollTop
+    if (!enhanced) return route === view ? top : 0
+    if (route && route !== view) tabPlaces.set(route, {state, top})
+    if (revisit) return revisit.top
+    if (route !== view) return 0
+    if (view !== 'resume') return top
+    const listKey = s => JSON.stringify([s.search || '', s.page || 0])
+    if (!state.thread && next.thread) listPlace = {key:listKey(state), top}
+    if (state.thread && !next.thread) return listPlace?.key === listKey(next) ? listPlace.top : 0
+    if (state.thread !== next.thread || state.confirmed !== next.confirmed || listKey(state) !== listKey(next)) return 0
+    return top
+  }
+  function back() {
+    if (enhanced && route === 'resume' && state.thread && !locked) {
+      void render('resume', {...state, thread:'', confirmed:false})
+    } else leave(true)
+  }
+  // 同一时刻只向读队列提交一个请求。连点相同页复用结果，切页时只保留最后的目标。
+  async function readView(seq, args) {
+    const key = JSON.stringify(args)
+    if (reading?.key === key) return reading.promise
+    if (reading) {
+      try { await reading.promise } catch (_) {}
+      if (seq !== generation || !active()) return
+    }
+    const request = {key, promise:call('studio_view', args)}
+    reading = request
+    try { return await request.promise }
+    finally { if (reading === request) reading = null }
+  }
+  async function render(view, next, silent = false, reuse = false, revisit) {
     if (!active()) return
     const seq = ++generation
     clearTimeout(poll); paused = false; main.setAttribute('aria-busy', 'true')
+    if (!silent) { status(); progress('正在读取本机数据…') }
     try {
-      const data = await call('studio_view', {view,state:{...next,reuse}})
+      const data = await readView(seq, {view,state:{...next,reuse}})
       if (!active() || seq !== generation) return
+      enhanced = data.enhanced === true
+      if (!enhanced) { tabPlaces.clear(); listPlace = null }
       const changed = route !== view
       if (changed || !silent || data.html !== lastMarkup) {
         const openHelp = !changed && main.querySelector('.quiet-view details[open]')
         const focused = root.activeElement
         const key = focused?.id
         const scroll = root.querySelector('.shell')
-        const top = scroll.scrollTop
+        const top = position(view, next, scroll, revisit)
+        const navFocused = focused?.closest('nav') || focused?.closest('#actions')
+        const fromPreview = enhanced && !changed && view === 'resume' && state.thread && !next.thread
+        const toPreview = enhanced && !changed && view === 'resume' && next.thread && !state.thread
         if (changed || !$('nav').childElementCount) {
           layout($('nav'),data.nav);layout($('actions'),data.actions)
           const chosen=$('nav').querySelector('[aria-current=page]')
@@ -130,29 +230,53 @@
           }
         }
         layout(main,data.html)
+        const backLabel = enhanced && view === 'resume' && next.thread ? '返回接续任务列表' : '返回原页面'
+        $('return').setAttribute('aria-label',backLabel)
+        $('return').title = backLabel + ' (Esc)'
         if (view === 'settings' && data.revisions) {
           const revisions = document.createElement('div')
           layout(revisions, data.revisions)
           const title = main.querySelector('.title')
           if (title) title.after(revisions); else main.prepend(revisions)
         }
-        if (key && $(key)) $(key).focus({preventScroll:true})
+        let target = key ? $(key) : null
+        if (enhanced && navFocused && changed) target = $('nav').querySelector('[aria-current=page]') || $('actions').querySelector('.current')
+        if (toPreview) target = main.querySelector('.taskbar button')
+        if (fromPreview) {
+          target = Array.from(main.querySelectorAll('.tasks button[data-bind]')).find(n =>
+            JSON.parse(n.dataset.bind).set?.thread === state.thread)
+        }
+        target?.focus({preventScroll:true})
         if (openHelp) { const el=main.querySelector('.quiet-view details'); if(el) el.open=true }
         if (view === 'swarm') updateOrder()
-        scroll.scrollTop = changed && !silent ? 0 : top
+        scroll.scrollTop = top
       }
       route = view; state = next; lastMarkup = data.refreshMs ? data.html : ''
       host.setAttribute('data-studio-route',view)
       schedule(data.refreshMs, seq)
     } catch (err) {
       if (!active() || seq !== generation) return
-      if (route) toast(err.message); else fail(err.message)
+      if (!route) fail(err.message)
+      else if (enhanced) status(err.message, () => render(view, next, false, reuse, revisit))
+      else toast(err.message)
     } finally {
-      if (active() && seq === generation) main.setAttribute('aria-busy','false')
+      if (active() && seq === generation) {clearProgress(); main.setAttribute('aria-busy','false')}
     }
   }
   function value(node) {
     return node.type==='checkbox' ? node.checked : node.type==='number' ? node.valueAsNumber : node.value.trim()
+  }
+  function validThread(field) {
+    const id = field.value.trim().toLowerCase()
+    const error = $('thread-error')
+    const problem = !id || /^[a-f\d]{8,32}$/.test(id) ? '' :
+      /^[a-f\d]+$/.test(id) ? '编号需要 8–32 位，当前为 ' + id.length + ' 位。' :
+      '请输入匿名编号，例如 ab12cd34ef56。不能使用会话标题、空格或连字符。'
+    if (error) { error.textContent=problem; error.hidden=!problem }
+    field.setAttribute('aria-invalid', String(Boolean(problem)))
+    if (problem) field.focus()
+    else field.value = id
+    return !problem
   }
   function updateOrder() {
     const size = $('swarm-size'), order = $('swarm-order')
@@ -202,7 +326,12 @@
     }
   }
   async function act(node) {
-    if (locked || !active() || !node || node.disabled) return
+    if (!active() || !node || node.disabled) return
+    if (locked) {
+      if (node.type === 'checkbox') node.checked = node.defaultChecked
+      if (enhanced) toast('上一次操作仍在进行，请稍候。')
+      return
+    }
     if (node.id === 'copy-swarm') {
       const content = $('swarm-order').textContent
       try { await navigator.clipboard.writeText(content);toast('已复制，粘贴到下一条任务的第一行后再发送。') }
@@ -211,18 +340,28 @@
     }
     if (!node.dataset.bind) return
     const a = JSON.parse(node.dataset.bind)
+    if (reading && a.call) {
+      if (node.type === 'checkbox') node.checked = node.defaultChecked
+      toast('页面正在加载，请稍后重试。')
+      return
+    }
     const patch = {...(a.set||{})}, args = a.args || {}
     const fields = a.input || a.setting ? [node.id] : (a.fields || [])
     for (const field of fields) {
       const n = $(field)
+      if (n?.hasAttribute('data-thread-format') && !validThread(n)) return
       if (!n?.reportValidity()) return
       if (a.setting) args.set = {[a.setting]:value(n)}
       else patch[a.input||field] = value(n)
     }
-    if (!a.call && !a.confirm) return render(a.to||route,{...(a.to?{}:state),...patch},false,!!a.reuse)
+    if (!a.call && !a.confirm) {
+      const place = enhanced && a.to !== route && node.closest('#nav') ? tabPlaces.get(a.to) : null
+      return render(a.to||route, place?.state || {...(a.to?{}:state),...patch}, false, !!a.reuse, place)
+    }
     const view = host
+    status()
     locked = true;node.disabled = true
-    let pendingLabel
+    let pendingLabel, created = false
     try {
       if (a.confirm && (!a.setting || value(node)) && !await ask(a.confirm)) {
         if (node.type === 'checkbox') node.checked=node.defaultChecked
@@ -231,6 +370,7 @@
       if (host!==view || !active()) return
       if (a.call) {
         main.setAttribute('aria-busy','true')
+        progress('正在处理本机操作…',true)
         const opening = a.call === 'studio_open' || a.call === 'studio_continue'
         if (opening) {
           pendingLabel = node.textContent
@@ -242,6 +382,7 @@
           if (result.created) {
             // 写入已成功，后续重试只能再次打开，绝不能重复创建。
             pendingLabel = '打开已创建的会话'
+            created = true
             node.dataset.bind = JSON.stringify({call:'studio_open',args:{thread:result.thread},pass:true})
             node.textContent = '正在打开…'
           }
@@ -255,10 +396,13 @@
     } catch (err) {
       if (host!==view || !active()) return
       if (node.type === 'checkbox') node.checked=node.defaultChecked
-      toast(err.message);if (a.setting || a.call === 'studio_revision') await render(route,state,true)
+      if (enhanced && ['studio_open','studio_continue'].includes(a.call)) {
+        status(err.message, a.call === 'studio_open' || created ? () => act(node) : null)
+      } else toast(err.message)
+      if (a.setting || a.call === 'studio_revision') await render(route,state,true)
     } finally {
       if (pendingLabel !== undefined) node.textContent = pendingLabel
-      if (host===view && active()) {locked=false;node.disabled=false;main.setAttribute('aria-busy','false')}
+      if (host===view && active()) {clearProgress();locked=false;node.disabled=false;main.setAttribute('aria-busy','false')}
     }
   }
   function help(e) {
@@ -278,7 +422,8 @@
   function leave(refocus) {
     if (!host) return
     generation++; clearTimeout(poll);clearTimeout(toastTimer);paused=false
-    cancelDialog?.();flush();themeWatch.disconnect();abort?.abort()
+    cancelDialog?.();flush();clearProgress();themeWatch.disconnect();abort?.abort()
+    retryAction=reading=listPlace=pointerFocus=null;tabPlaces.clear();enhanced=false
     if (anchor) anchor.removeAttribute(on)
     document.getElementById('root')?.removeAttribute('data-studio-open')
     if (entry) {entry.removeAttribute('aria-current');entry.setAttribute('aria-expanded','false')}
@@ -295,7 +440,8 @@
     if (host) leave(false)
     const slot = document.querySelector('#root main')
     if (!slot || !entry?.isConnected) return
-    lastFocus=document.activeElement
+    lastFocus=pointerFocus?.isConnected ? pointerFocus : document.activeElement
+    pointerFocus=null
     anchor=slot;host=document.createElement('section')
     host.setAttribute(panel,'');host.setAttribute('aria-label','Studio')
     root=host.attachShadow({mode:'closed'})
@@ -310,18 +456,28 @@
     setTheme();themeWatch.observe(document.documentElement,{attributes:true,attributeFilter:['class','style','data-theme']})
     abort=new AbortController()
     const signal=abort.signal
-    $('return').addEventListener('click',e=>{if(e.isTrusted)leave(true)},{signal})
+    avoidOverlay(signal)
+    $('return').addEventListener('click',e=>{if(e.isTrusted)back()},{signal})
+    $('dismiss').addEventListener('click',e=>{if(e.isTrusted)status()},{signal})
+    $('retry').addEventListener('click',e=>{if(e.isTrusted&&!locked)void retryAction?.()},{signal})
     root.addEventListener('click',e=>{
       e.stopPropagation()
       if (!e.isTrusted) return
       const n=e.target.closest?.('button[data-bind],#copy-swarm')
       if(n) void act(n)
     },{signal})
-    root.addEventListener('input',e=>{if (e.isTrusted&&['swarm-size','swarm-nested'].includes(e.target.id))updateOrder()},{signal})
+    root.addEventListener('input',e=>{
+      if (!e.isTrusted) return
+      if (['swarm-size','swarm-nested'].includes(e.target.id)) updateOrder()
+      if (e.target.hasAttribute('data-thread-format')) {
+        e.target.removeAttribute('aria-invalid')
+        $('thread-error').hidden=true
+      }
+    },{signal})
     root.addEventListener('change',e=>{if(e.isTrusted&&e.target.matches('[data-bind]'))void act(e.target)},{signal})
     root.addEventListener('keydown',e=>{
       if (!e.isTrusted || e.isComposing) return
-      if (e.key==='Escape' && !$('confirm')?.open) {e.preventDefault();e.stopPropagation();leave(true);return}
+      if (e.key==='Escape' && !$('confirm')?.open) {e.preventDefault();e.stopPropagation();back();return}
       if (e.key==='Enter' && e.target.dataset.enter) {e.preventDefault();void act($(e.target.dataset.enter))}
       const pt=e.target.closest?.('[data-tip]')
       if (pt&&['ArrowLeft','ArrowRight'].includes(e.key)) {e.preventDefault();(e.key==='ArrowLeft'?pt.previousElementSibling:pt.nextElementSibling)?.focus()}
@@ -334,7 +490,7 @@
     },{signal})
     document.addEventListener('keydown',e=>{
       if(!e.isTrusted || e.isComposing || $('confirm')?.open)return
-      if(e.key==='Escape'||(e.altKey&&e.key==='ArrowLeft')){e.preventDefault();e.stopImmediatePropagation();leave(true)}
+      if(e.key==='Escape'||(e.altKey&&e.key==='ArrowLeft')){e.preventDefault();e.stopImmediatePropagation();back()}
       else if((e.ctrlKey||e.metaKey)&&['n','k',','].includes(e.key.toLowerCase()))leave(false)
     },{signal,capture:true})
     document.addEventListener('click',e=>{
@@ -399,6 +555,12 @@
       row.className='flex min-w-0 items-center gap-nav-row-content text-base flex-1'
       row.innerHTML='<svg width="16" height="16" viewBox="0 0 20 20" fill="none" aria-hidden="true" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.45"><path d="M2.2 6h3m4.6 0h8m-15.6 8h8m4.6 0h3"/><circle cx="7.5" cy="6" r="2.25"/><circle cx="12.5" cy="14" r="2.25"/></svg><span class="truncate">Studio</span>'
       entry.append(row)
+      entry.addEventListener('pointerdown', e => {
+        if (!e.isTrusted || host || e.button !== 0) return
+        // 只保留用于焦点归还的元素引用，不读取原版编辑器文字或选择区。
+        const from=document.activeElement
+        pointerFocus=from?.closest?.('#root main') ? from : null
+      })
       entry.addEventListener('click',e=>{
         if (!e.isTrusted) return
         e.preventDefault();e.stopPropagation();enter()
