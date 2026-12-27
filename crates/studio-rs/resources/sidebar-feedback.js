@@ -14,9 +14,14 @@
   const time = n => Number.isFinite(n) && n>0 ? new Date(n).toLocaleString('zh-CN',{hour12:false}) : ''
   let panel, view='edit', busy=false, stored=false, source=false
   let text=original(), checked=[], service, preview, receipt, receiptCode, saved, extent
+  let previousDraft=false, initialHelp
   const live = here => Boolean(here && here===panel && here.isConnected && by('panel')===here)
   const set = (name, value) => { if (by(name)) by(name).textContent=value || '' }
   const hide = (name, value) => { if(by(name)) by(name).hidden=value }
+  function inputHelp(){
+    set('input-help',previousDraft?'这是之前未提交的草稿，未附带当前回答。诊断需重新勾选。':
+      source?'来自回答菜单，未附带回答原文。你可以自行粘贴少量文字，预览时会在本机处理常见敏感信息。':initialHelp)
+  }
   function note(message, danger=false) {
     const box=by('notice')
     if (!box) return
@@ -29,6 +34,7 @@
     if (!live(panel)) return
     text={kind:by('kind').value,body:by('body').value}
     checked=diagnostics.filter(key=>by(key).checked)
+    if(previousDraft && !text.body.trim()){previousDraft=false;inputHelp()}
     set('count',Array.from(text.body).length+' / 4000')
   }
   function fillForm(){
@@ -241,7 +247,7 @@
           const data=await call({action})
           if(data.empty){stored=false;throw Error('没有可恢复的本机草稿。')}
           text={body:data.body||'',kind:data.kind||'other'}
-          saved={...text};checked=[];fillForm()
+          saved={...text};checked=[];previousDraft=true;inputHelp();fillForm()
           note('已恢复本机草稿，未发送。附加诊断需重新勾选。')
           break
         }
@@ -372,17 +378,24 @@
   function mount(fromAnswer){
     panel=by('panel')
     if(!live(panel))return
+    initialHelp??=by('input-help').textContent
     busy=false;source=fromAnswer
     if(source && !text.body)text.kind='style'
-    if(source)set('input-help','来自回答菜单，未附带回答原文。你可以自行粘贴少量文字，预览时会在本机处理常见敏感信息。')
+    inputHelp()
     switchPage('edit')
     void perform()
   }
-  function detach(clear=false){
+  function detach(clear=false,leftPage=true){
     extent?.disconnect()
     extent=undefined
     panel=undefined;busy=false;preview=receiptCode=receipt=undefined;service=undefined
-    if(clear){text=original();checked=[];stored=false;saved=undefined}
+    // 诊断授权只属于这一轮编辑。仅重绘、取消确认或返回修改时继续保留。
+    if(clear || leftPage){
+      checked=[]
+      previousDraft=!clear && Boolean(text.body.trim())
+      if(!previousDraft)text=original()
+    }
+    if(clear){stored=false;saved=undefined}
   }
   function back(){
     if(!live(panel)||view==='edit'||busy)return false

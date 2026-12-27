@@ -213,3 +213,48 @@ test('被本机拦下的内容不可导出、复制或发送；回答入口不�
   assert.match(f.field('input-help').textContent,/未附带回答原文/)
   assert.doesNotMatch(source,/clipboard\.read|localStorage|sessionStorage|document\.querySelector|fetch\(|XMLHttpRequest|window\.open/)
 })
+test('离开后从任一反馈入口重进，旧稿保留正文和类别，不沿用诊断或旧回答',async()=>{
+  for(const fromAnswer of [false,true]){
+    const f=await prepare()
+    f.field('kind').value='performance'
+    f.field('body').value='这是第一次手填的合成问题。'
+    f.field('performance').checked=f.field('usage').checked=true
+    f.control.input(f.field('usage'))
+    f.control.detach()
+    f.control.mount(fromAnswer);await idle()
+    assert.equal(f.field('body').value,'这是第一次手填的合成问题。')
+    assert.equal(f.field('kind').value,'performance')
+    for(const id of ['version','performance','usage'])assert.equal(f.field(id).checked,false)
+    assert.equal(f.field('input-help').textContent,'这是之前未提交的草稿，未附带当前回答。诊断需重新勾选。')
+    await f.press('preview')
+    assert.equal(f.calls.filter(v=>v.action==='diagnostics').length,0)
+    assert.equal(f.calls.at(-1).body,'这是第一次手填的合成问题。')
+    await f.press('edit')
+    f.field('body').value=''
+    f.control.input(f.field('body'))
+    assert.doesNotMatch(f.field('input-help').textContent,/之前未提交/)
+    f.control.detach()
+    f.control.mount(true);await idle()
+    assert.equal(f.field('kind').value,'style')
+    assert.match(f.field('input-help').textContent,/未附带回答原文/)
+  }
+})
+test('同一次编辑内取消确认、返回修改或刷新表单，不丢失当次诊断选择',async()=>{
+  const f=await prepare()
+  f.field('version').checked=true
+  f.control.input(f.field('version'))
+  f.mock.preview={body:'合成内容\n\n版本：本机演练'}
+  await f.press('preview')
+  f.mock.confirm=async()=>false
+  await f.press('send')
+  assert.equal(f.control.back(),true)
+  assert.equal(f.field('version').checked,true)
+  f.control.detach(false,false);f.control.mount(false);await idle()
+  assert.equal(f.field('version').checked,true)
+  await f.press('preview');await f.press('edit')
+  assert.equal(f.field('version').checked,true)
+  assert.equal(f.calls.filter(v=>v.action==='diagnostics').length,2)
+  f.control.detach(true);f.control.mount(false);await idle()
+  assert.equal(f.field('version').checked,false)
+  assert.equal(f.field('body').value,'')
+})

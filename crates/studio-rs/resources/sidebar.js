@@ -382,7 +382,11 @@
           if(!feedbackEnabled || !appearanceReady)$('feedback-entry')?.remove()
           revealTab()
         }
-        if (route==='feedback')feedback.detach()
+        if (route==='feedback'){
+          const leftPage=changed || !feedbackEnabled || !appearanceReady
+          feedback.detach(false,leftPage)
+          if(leftPage)feedbackOrigin=false
+        }
         if (view==='feedback' && changed && route)priorPage={route,state,top:scroll.scrollTop}
         if (changed && view!=='feedback')priorPage=null
         layout(main,data.html)
