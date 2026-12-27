@@ -9,6 +9,7 @@ const RECOVERY: &str = r#"要恢复左侧入口，请在安装目录的 desktop 
 
 struct Entry {
     id: &'static str,
+    default_on: bool,
     title: &'static str,
     description: &'static str,
     restart: bool,
@@ -16,26 +17,38 @@ struct Entry {
 const CATALOG: &[Entry] = &[
     Entry {
         id: "F01",
+        default_on: true,
         title: "原版窗口内 Studio",
         description: "在官方窗口左侧显示 Studio。关闭后，用下方命令恢复。",
         restart: true,
     },
     Entry {
         id: "B01",
+        default_on: true,
         title: "原版窗口调优",
         description: "关闭后使用原版的内存与图形缓存预算，保留已选模式。",
         restart: true,
     },
     Entry {
         id: "F02",
+        default_on: true,
         title: "接续与用量易用性",
         description: "提示如何填写会话编号，保留笔记摘录换行并标明删节，为性能图标注时间与单位。",
         restart: false,
     },
     Entry {
         id: "B02",
+        default_on: true,
         title: "用量页按需统计",
         description: "只计算当前要看的分组，减少打开用量页的等待。关闭后恢复完整统计流程。",
+        restart: false,
+    },
+    #[cfg(feature = "storage")]
+    Entry {
+        id: "V01",
+        default_on: false,
+        title: "浅色背景",
+        description: "默认使用原版外观。选择本机图片后可启用，关闭后保留图片供恢复。",
         restart: false,
     },
 ];
@@ -48,59 +61,74 @@ fn entry(id: &str) -> Res<&'static Entry> {
 }
 fn state(all: &V, item: &Entry) -> Res<bool> {
     let Some(overrides) = all.get(FIELD) else {
-        return Ok(true);
+        return Ok(item.default_on);
     };
     let Some(data) = overrides.as_object() else {
         return Err(BAD_STATE.into());
     };
     match data.get(item.id) {
-        None => Ok(true),
+        None => Ok(item.default_on),
         Some(value) => value.as_bool().ok_or_else(|| BAD_STATE.into()),
     }
 }
+pub(crate) fn configured(all: &V, id: &str) -> Res<bool> {
+    state(all, entry(id)?)
+}
 pub fn enabled(ctx: &App, id: &str) -> bool {
-    let read = || state(&settings::original(ctx)?, entry(id)?);
+    let read = || configured(&settings::original(ctx)?, id);
     read().unwrap_or(false)
 }
-fn describe(all: &V) -> Res<V> {
+fn describe(_ctx: &App, all: &V) -> Res<V> {
     let mut items = Vec::with_capacity(CATALOG.len());
     for item in CATALOG {
         let on = state(all, item)?;
+        #[cfg(feature = "storage")]
+        let on = on && (item.id != "V01" || crate::appearance::available(_ctx, all));
         items.push(json!({
             "id":item.id, "title":item.title, "description":item.description,
-            "restart":item.restart, "enabled":on
+            "restart":item.restart, "enabled":on,"defaultEnabled":item.default_on
         }));
     }
     Ok(json!({"items":items,"recovery":RECOVERY}))
 }
 pub fn list(ctx: &App) -> Res<V> {
-    describe(&settings::original(ctx)?)
+    describe(ctx, &settings::original(ctx)?)
 }
-fn change(ctx: &App, id: &str, on: bool) -> Res<V> {
+pub(crate) fn assign(all: &mut V, id: &str, on: bool) -> Res<()> {
+    let item = entry(id)?;
+    // 完整校验所有已知项后再写入，不覆盖未知版本的配置。
+    for known in CATALOG {
+        state(all, known)?;
+    }
+    if state(all, item)? == on {
+        return Ok(());
+    }
+    if on == item.default_on {
+        let flags = all[FIELD].as_object_mut().ok_or(BAD_STATE)?;
+        flags.remove(id);
+        if flags.is_empty() {
+            all.as_object_mut().ok_or(BAD_STATE)?.remove(FIELD);
+        }
+    } else {
+        all[FIELD][id] = V::Bool(on);
+    }
+    Ok(())
+}
+pub(crate) fn change(ctx: &App, id: &str, on: bool) -> Res<V> {
     let item = entry(id)?;
     let bytes = settings::edit(ctx, |all| {
-        // 完整校验所有已知项后再写入，不覆盖未知版本的配置。
-        for known in CATALOG {
-            state(all, known)?;
+        #[cfg(feature = "storage")]
+        if id == "V01" && on {
+            crate::appearance::validate(ctx, all)?;
         }
-        if state(all, item)? == on {
-            return Ok(());
-        }
-        if on {
-            let flags = all[FIELD].as_object_mut().ok_or(BAD_STATE)?;
-            flags.remove(id);
-            if flags.is_empty() {
-                all.as_object_mut().ok_or(BAD_STATE)?.remove(FIELD);
-            }
-        } else {
-            all[FIELD][id] = V::Bool(false);
-        }
-        Ok(())
+        assign(all, id, on)
     })?;
-    let mut result = describe(&parse_json(&bytes)?)?;
+    let mut result = describe(ctx, &parse_json(&bytes)?)?;
     let action = if on { "已启用" } else { "已关闭" };
     let effect = if item.restart {
         "完全退出并重新打开 Studio 后生效。"
+    } else if id == "V01" {
+        "仅用于浅色窗口。"
     } else {
         "下次打开相关页面时生效。"
     };

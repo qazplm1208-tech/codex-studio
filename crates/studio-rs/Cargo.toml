@@ -15,13 +15,14 @@ path = "src/launcher.rs"
 
 [features]
 default = ["storage"]
-storage = ["dep:studio-storage"]
+storage = ["dep:studio-storage", "dep:image", "windows-sys/Win32_UI_Controls_Dialogs"]
 
 [dependencies]
 wmi = {version="=0.18.4", default-features=false}
 studio-release = {path="../release-rs"}
 studio-archive = {path="../archive-rs"}
 studio-storage = { path = "../storage-rs", optional = true }
+image = { version = "=0.25.10", optional = true, default-features = false, features = ["jpeg","png","webp"] }
 serde = { version = "=1.0.228", features = ["derive"] }
 serde_json = { version = "=1.0.157", features = ["raw_value"] }
 chrono = { version = "=0.4.43", features = ["serde"] }

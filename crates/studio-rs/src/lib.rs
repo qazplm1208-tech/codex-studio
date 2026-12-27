@@ -356,6 +356,8 @@ pub fn output(
         std::thread::sleep(Duration::from_millis(12));
     }
 }
+#[cfg(feature = "storage")]
+mod appearance;
 pub mod background;
 /// 仅供本机窗口显示绑定请求和可选的用户窗口，不执行任何交互。
 pub fn background_status(ctx: &App, choose: &V) -> Res<V> {
