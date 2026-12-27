@@ -147,3 +147,28 @@ fn feedback_is_limited_to_the_named_private_operations() {
         assert!(!valid(sample))
     }
 }
+
+#[test]
+fn reopen_carries_no_input_and_cannot_trigger_actions() {
+    for view in ["home", "cache", "performance", "settings"] {
+        let args = json!({"view":view, "reopen":true, "state":{
+            "thread":"合成编号", "text":"合成正文", "code":"合成凭码", "reuse":true,
+            "accept":true, "page":23, "period":"custom"
+        }});
+        assert_eq!(
+            reopened_view(&args, true).unwrap(),
+            json!({"view":view,"state":{"reuse":false}})
+        );
+        assert_eq!(
+            reopened_view(&args, false).unwrap(),
+            json!({"view":"home","state":{"reuse":false}})
+        );
+    }
+    for view in [
+        "resume", "feedback", "routes", "swarm", "computer", "updates", "preview", "",
+    ] {
+        for current in [true, false] {
+            assert!(reopened_view(&json!({"view":view, "reopen":true}), current).is_err());
+        }
+    }
+}

@@ -227,6 +227,7 @@ enum Scope {
     AppearanceRead,
     AppearanceEdit,
     GlassEdit,
+    ReturnEdit,
     Feedback,
 }
 impl Request {
@@ -242,6 +243,7 @@ impl Request {
             "studio_appearance" if self.args["action"] == "state" => Scope::AppearanceRead,
             "studio_appearance" => Scope::AppearanceEdit,
             "studio_revision" if self.args["id"] == "V01" => Scope::AppearanceEdit,
+            "studio_revision" if self.args["id"] == "F05" => Scope::ReturnEdit,
             _ => Scope::Ordinary,
         }
     }
@@ -255,18 +257,42 @@ enum Signal {
     Answer(Ticket, V),
     Closed,
 }
+// 重新打开只允许无参数的只读页。其他窗口撤销 F05 后，以当前设置为准。
+fn reopened_view(args: &V, enabled: bool) -> Res<V> {
+    let view = crate::string(&args["view"]);
+    if !matches!(view, "home" | "cache" | "performance" | "settings") {
+        return Err("不能直接重新打开此页。".into());
+    }
+    Ok(json!({"view":if enabled {view} else {"home"},"state":{"reuse":false}}))
+}
 fn dispatch(ctx: &App, req: &Request) -> Res<V> {
-    let mut value = operations::sidebar_call(ctx, &req.name, &req.args)?;
-    if req.name == "studio_view" {
-        let enabled = crate::revisions::enabled(ctx, "F03");
-        value["feedbackEnabled"] = json!(enabled);
-        if enabled {
-            let entry = crate::page::feedback_entry(req.args["view"] == "feedback");
-            value["actions"] = json!(entry + crate::string(&value["actions"]));
-        }
-        if req.args["view"] == "settings" {
-            value["revisions"] = json!(crate::page::revision_controls(ctx));
-        }
+    if req.name != "studio_view" {
+        return operations::sidebar_call(ctx, &req.name, &req.args);
+    }
+    let settings = crate::settings::original(ctx).ok();
+    let enabled = |id| {
+        settings
+            .as_ref()
+            .is_some_and(|all| crate::revisions::configured(all, id).unwrap_or(false))
+    };
+    let feedback = enabled("F03");
+    let reopen = enabled("F05");
+    let fallback;
+    let args = if req.args["reopen"] == true {
+        fallback = reopened_view(&req.args, reopen)?;
+        &fallback
+    } else {
+        &req.args
+    };
+    let mut value = operations::sidebar_call(ctx, &req.name, args)?;
+    value["feedbackEnabled"] = json!(feedback);
+    value["returnEnabled"] = json!(reopen);
+    if feedback {
+        let entry = crate::page::feedback_entry(args["view"] == "feedback");
+        value["actions"] = json!(entry + crate::string(&value["actions"]));
+    }
+    if args["view"] == "settings" {
+        value["revisions"] = json!(crate::page::revision_controls(ctx))
     }
     Ok(value)
 }
@@ -286,8 +312,8 @@ fn workers(ctx: &App, send: &SyncSender<Signal>, read: bool) -> Res<SyncSender<W
                 Ok(_)=>json!({"id":ticket.id,"ok":false,"error":"本页数据较多，请缩小范围。"}),
                 Err(e)=>json!({"id":ticket.id,"ok":false,"error":e.chars().take(280).collect::<String>()}),
             };
-            // 已完成的外观写入仍需同步给其余主框架，即使发起页面已经关闭。
-            if (matches!(ticket.scope, Scope::AppearanceEdit | Scope::GlassEdit) || ticket.valid.load(Ordering::Acquire))
+            // 已完成的窗口偏好仍同步给其余主框架，即使发起页面已经关闭。
+            if (matches!(ticket.scope, Scope::AppearanceEdit | Scope::GlassEdit | Scope::ReturnEdit) || ticket.valid.load(Ordering::Acquire))
                 && send.send(Signal::Answer(ticket,response)).is_err(){break}
         }
     }).map_err(|_|"无法启动 Studio 本机操作。")?;

@@ -176,3 +176,247 @@ test('匿名编号支持首尾空格和大小写，拒绝多余字符、过短�
     }
   }
 })
+
+// 以下测试只使用合成页签。状态对象一旦被访问就抛错，确保跨次打开从不保留筛选或输入。
+test('F05 只记住当前窗口四个允许的页签及整数滚动位置，不读取会话、草稿或参数',()=>{
+  const c={
+    returnEnabled:true,active:()=>true,suspended:false,locked:false,openingThread:false,
+    feedbackOrigin:false,reading:null,retryAction:null,$:()=>({open:false}),route:'home',
+    state:new Proxy({}, {get(){throw Error('不能读取参数')}}),
+    root:{activeElement:null,querySelector:()=>({scrollTop:691.6})}
+  }
+  const remember=controller('lastPlace',c)
+  for(const view of ['home','cache','performance','settings']){
+    c.route=view
+    assert.deepEqual({...remember()},{view,top:692})
+  }
+  for(const view of ['feedback','resume','routes','swarm','computer','updates','preview','',undefined]){
+    c.route=view
+    assert.equal(remember(),undefined)
+  }
+  c.route='settings'
+  for(const item of ['locked','suspended','feedbackOrigin','openingThread','reading','retryAction']){
+    c[item]=true;assert.equal(remember(),undefined);c[item]=false
+  }
+  c.$=()=>({open:true})
+  assert.equal(remember(),undefined)
+  c.$=()=>({open:false})
+  c.root.activeElement={matches:()=>true}
+  assert.equal(remember(),undefined)
+  c.root.activeElement=null
+  c.returnEnabled=false
+  assert.equal(remember(),undefined)
+})
+test('F05 与页内导航分开；无论 F02 开关，冷启归顶，同窗重开仅复用滚动位置',()=>{
+  for(const enhanced of [false,true]){
+    const c={enhanced,route:'',tabPlaces:new Map()}
+    const position=controller('position',c)
+    assert.equal(position('home',{}, {scrollTop:0}),0)
+    assert.equal(position('performance',{}, {scrollTop:0},{view:'performance',top:317}),317)
+    assert.equal(c.tabPlaces.size,0)
+  }
+})
+test('F05 标记只会触发一次普通页面读取；失败、撤回和换页仍使用本次数据',async()=>{
+  const events=[]
+  const view=(returnEnabled)=>({
+    enhanced:true,returnEnabled,feedbackEnabled:false,nav:'导航',actions:'操作',
+    html:'本次读取',refreshMs:0
+  })
+  const common={remove(){},setAttribute(){},querySelector:()=>null,focus(){},childElementCount:1}
+  const scroll={scrollTop:0}
+  const c={
+    main:common,host:common,root:{querySelector:()=>scroll,activeElement:null},
+    route:'',state:{},poll:null,paused:false,enhanced:true,feedbackEnabled:false,
+    returnEnabled:true,returnEpoch:0,tabPlaces:new Map(),generation:0,active:()=>true,
+    $:()=>common, layout(){},progress(){},clearProgress(){},clearTimeout(){},status(){},
+    revealTab(){},schedule(){},fail(message){throw Error(message)},lastMarkup:'',
+    readView:async(_,q)=>{events.push(q);return view(c.enabled)}
+  }
+  for(const enabled of [true,false]){
+    c.enabled=enabled
+    c.position=controller('position',c)
+    const render=controller('render',c)
+    c.route=''
+    await render('performance',{},false,false,{view:'performance',top:411})
+    assert.equal(c.route,enabled?'performance':'home')
+    assert.equal(scroll.scrollTop,enabled?411:0)
+    assert.deepEqual(JSON.parse(JSON.stringify(events.at(-1))),{view:'performance',state:{reuse:false},reopen:true})
+  }
+  assert.equal(events.length,2)
+})
+
+// 完整挂载、卸载、对话框和回答菜单走产品实际函数。只替换浏览器节点及本机传输。
+function simulatedWindow(){
+  const calls=[],jobs=new Set(),notices=[],windows=new Map(),documents=new Map()
+  const delay=()=>new Promise(r=>setImmediate(r))
+  function node(tag='div'){
+    const handlers=new Map(), attrs={}
+    const n={tag,isConnected:true,style:{},dataset:{},childElementCount:0,scrollTop:0,open:false,
+      setAttribute(k,v){attrs[k]=v},getAttribute:k=>attrs[k],removeAttribute(k){delete attrs[k]},
+      addEventListener(type,fn){handlers.set(type,fn)},fire(type,event){handlers.get(type)?.(event)},
+      remove(){n.isConnected=false},append(item){n.child=item},closest:()=>null,matches:()=>false,
+      querySelector:()=>null,querySelectorAll:()=>[],focus(){if(c.root)c.root.activeElement=n},
+      showModal(){n.open=true},close(){n.open=false;n.onclose?.()},
+      attachShadow(){
+        const s=node('影子根'),scroll=node('滚动区')
+        s.fields=new Map()
+        s.querySelector=q=>q==='.shell'?scroll:null
+        s.activeElement=null
+        return s
+      }}
+    return n
+  }
+  const shell=node(),header=node(),entry=node()
+  const c={calls,delay,jobs,notices,windows,documents,node,
+    document:{activeElement:node(),documentElement:node(),hidden:false,
+      createElement:node,querySelector:()=>shell,getElementById:id=>id==='root'?header:undefined,
+      addEventListener:(k,f)=>documents.set(k,f)},
+    window:{addEventListener:(k,f)=>windows.set(k,f)},
+    CSSStyleSheet:class{replaceSync(){}},requestAnimationFrame:fn=>{fn();return 1},
+    AbortController,
+    setTimeout(fn,ms){const q={fn,ms};jobs.add(q);return q},clearTimeout(q){jobs.delete(q)},
+    suspended:false,attached:true,appearanceReady:true,host:null,root:null,main:null,anchor:null,
+    returnEnabled:false,returnPlace:undefined,returnEpoch:0,panel:'panel',on:'page',entry,place:node(),
+    pointerFocus:null,lastFocus:null,readings:[],generation:0,locked:false,paused:false,
+    route:'',state:{},lastMarkup:'',openingThread:false,enhanced:false,retryAction:null,reading:null,
+    poll:null,toastTimer:null,cancelDialog:null,abort:null,listPlace:null,priorPage:null,feedbackOrigin:false,feedbackEnabled:true,tabPlaces:new Map(),pack:{},enabled:true,
+    active:()=>Boolean(c.host?.isConnected&&c.root&&c.main?.isConnected),
+    $:id=>{
+      if(!c.root)return
+      if(!c.root.fields.has(id))c.root.fields.set(id,node(id))
+      return c.root.fields.get(id)
+    },
+    setTheme(){},themeWatch:{observe(){},disconnect(){}},
+    avoidOverlay(){},appearance:{render(){},saveGlass(){}},
+    feedback:{detach(){},mount(from){notices.push(from?'回答入口':'反馈页')},back(){return false}},
+    flush(){},layout(el,html){el.markup=html;el.childElementCount=1},
+    fail(msg){throw Error(msg)},clearProgress(){},progress(){},status(){},revealTab(){},help(){},
+    call:async(name,args)=>{
+      calls.push({name,...JSON.parse(JSON.stringify(args))})
+      assert.equal(name,'studio_view','不得自动执行实际动作')
+      if(c.stall){const promise=c.stall;c.stall=null;await promise}
+      return {html:'本次读取的 '+args.view,feedbackEnabled:true,returnEnabled:c.enabled,
+        enhanced:true,refreshMs:args.view==='performance'?3000:0}
+    }
+  }
+  for(const name of ['returnPreference','lastPlace','readView','position','render','enter','leave','back','schedule','ask','act','replyMenu']){
+    c[name]=controller(name,c)
+  }
+  return c
+}
+test('F05 同窗从原版其他线程重开性能页，另一窗口冷启为用量，旧定时器不会继续读取',async()=>{
+  const a=simulatedWindow(),b=simulatedWindow()
+  a.enter();await a.delay()
+  assert.equal(a.route,'home')
+  await a.render('performance',{})
+  a.root.querySelector('.shell').scrollTop=343.7
+  assert.equal(a.jobs.size,1)
+  const late=[...a.jobs][0]
+  const side=a.node()
+  const target={closest:q=>q==='#app-shell-sidebar'?side:q.includes('section-toggle')?null:side}
+  a.documents.get('click')({isTrusted:true,target,composedPath:()=>[target]})
+  assert.equal(a.active(),false)
+  assert.equal(a.jobs.size,0)
+  assert.deepEqual({...a.returnPlace},{view:'performance',top:344})
+  assert.equal(a.tabPlaces.size,0)
+  b.enter();await b.delay()
+  assert.equal(b.route,'home');assert.equal(b.calls.length,1)
+  late.fn()
+  assert.equal(a.calls.length,2)
+  a.enter();await a.delay();late.fn()
+  assert.equal(a.route,'performance')
+  assert.equal(a.root.querySelector('.shell').scrollTop,344)
+  assert.equal(a.calls.length,3)
+  assert.ok(a.calls[2].reopen)
+  assert.deepEqual(a.calls[2].state,{reuse:false})
+  a.leave(true);b.leave(true)
+})
+test('F05 换会话后不恢复筛选编号；取消确认和未完成对话框都不会重放动作',async()=>{
+  const a=simulatedWindow()
+  a.enter();await a.delay()
+  await a.render('cache',{thread:'合成编号',period:'custom',from:'2000-01-01'})
+  a.root.querySelector('.shell').scrollTop=476
+  a.leave(true);a.enter();await a.delay()
+  assert.deepEqual(a.calls.at(-1),{name:'studio_view',view:'cache',state:{reuse:false},reopen:true})
+  const action={type:'button',dataset:{bind:JSON.stringify({call:'studio_route_scan',confirm:['演练','不启动测试','确认']})}}
+  let dialog=a.act(action)
+  a.$('deny').onclick({isTrusted:true})
+  await dialog
+  assert.equal(a.locked,false)
+  a.leave(true);a.enter();await a.delay()
+  assert.equal(a.route,'cache')
+  dialog=a.act(action)
+  assert.equal(a.$('confirm').open,true)
+  a.leave(true);await dialog
+  assert.equal(a.returnPlace,undefined)
+  a.enter();await a.delay()
+  assert.equal(a.route,'home')
+  assert.ok(a.calls.every(row=>row.name==='studio_view'))
+})
+test('F05 原版回答菜单优先于已保存的位置，不读取回答，不自动进入查询或确认',async()=>{
+  const a=simulatedWindow()
+  a.enter();await a.delay()
+  await a.render('settings',{})
+  a.leave(false)
+  assert.equal(a.returnPlace.view,'settings')
+  const trigger=a.node(),menu=a.node(),sample=a.node()
+  trigger.setAttribute('aria-controls','testmenu')
+  trigger.setAttribute('aria-expanded','true')
+  for(const key of ['textContent','innerText','outerHTML'])Object.defineProperty(trigger,key,{get(){throw Error('不能读取回答')}})
+  trigger.closest=()=>trigger
+  menu.matches=()=>true
+  menu.querySelector=q=>q==='[role=menuitem]'?sample:null
+  a.document.getElementById=id=>id==='testmenu'?menu:null
+  a.replyMenu({isTrusted:true,type:'pointerdown',button:0,target:trigger})
+  menu.child.fire('click',{isTrusted:true,stopPropagation(){},preventDefault(){}})
+  await a.delay()
+  assert.equal(a.route,'feedback')
+  assert.equal(a.returnPlace,undefined)
+  assert.deepEqual(a.notices,['回答入口'])
+  assert.deepEqual(a.calls.at(-1),{name:'studio_view',view:'feedback',state:{reuse:false}})
+  a.leave(true);a.enter();await a.delay()
+  assert.equal(a.route,'home')
+})
+test('F05 上次导航读取迟到、正在输入、切换开关或关闭页面，都不带回旧内容',async()=>{
+  const a=simulatedWindow()
+  a.enter();await a.delay()
+  let resolve
+  a.stall=new Promise(r=>{resolve=r})
+  const old=a.render('settings',{})
+  a.leave(false)
+  assert.equal(a.returnPlace,undefined)
+  a.enter();await a.delay()
+  resolve();await old
+  assert.equal(a.route,'home')
+  await a.render('cache',{})
+  a.root.activeElement={matches:()=>true}
+  a.leave(true)
+  assert.equal(a.returnPlace,undefined)
+  a.enter();await a.delay();await a.render('settings',{})
+  a.leave(true)
+  a.enabled=false
+  a.enter();await a.delay()
+  assert.equal(a.route,'home')
+  assert.equal(a.returnEnabled,false)
+  a.leave(true)
+  assert.equal(a.returnPlace,undefined)
+})
+test('F05 其他窗口关闭时立即丢弃落点，重新启用或旧请求迟到都不能带回来',async()=>{
+  const a=simulatedWindow()
+  a.enter();await a.delay();await a.render('settings',{})
+  a.leave(true)
+  assert.equal(a.returnPlace.view,'settings')
+  a.returnPreference(false)
+  assert.equal(a.returnPlace,undefined)
+  a.returnPreference(true);a.enter();await a.delay()
+  assert.equal(a.route,'home')
+  await a.render('cache',{})
+  a.leave(true)
+  let unlock
+  a.stall=new Promise(r=>{unlock=r})
+  a.enter()
+  a.returnPreference(false);a.returnPreference(true)
+  unlock();await a.delay()
+  assert.equal(a.route,'home')
+  assert.equal(a.returnPlace,undefined)
+})

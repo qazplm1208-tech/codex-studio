@@ -32,6 +32,27 @@
   let enhanced = false, progressTimer, slowTimer, retryAction, reading, pointerFocus, listPlace
   let suspended = false, appearanceReady = false
   const tabPlaces = new Map()
+  let returnEnabled=false, returnPlace, returnEpoch=0
+  function returnPreference(enabled){
+    returnEpoch++
+    returnEnabled=enabled===true
+    returnPlace=undefined
+    const input=$('revision-F05')
+    if(input?.dataset.bind){
+      const action=JSON.parse(input.dataset.bind)
+      action.args.enabled=!returnEnabled
+      input.dataset.bind=JSON.stringify(action)
+      input.checked=input.defaultChecked=returnEnabled
+    }
+  }
+  // 只在本窗口内记住四个只读落点及整数位置。绝不复用上一次的参数或页面内容。
+  function lastPlace(){
+    if(!returnEnabled || !active() || locked || suspended || openingThread || feedbackOrigin || reading ||
+       retryAction || $('confirm')?.open || !['home','cache','performance','settings'].includes(route))return
+    if(root.activeElement?.matches('textarea,input:not([type=range]):not([type=checkbox])'))return
+    const y=root.querySelector('.shell').scrollTop
+    return {view:route,top:Number.isFinite(y)?Math.max(0,Math.min(1000000,Math.round(y))):0}
+  }
   const held = new Map()
   const $ = id => root && root.getElementById(id)
   const active = () => Boolean(host && host.isConnected && root && main && main.isConnected)
@@ -50,6 +71,10 @@
     catch (_) { clearTimeout(timer); held.delete(id); reject(Error('本机连接已关闭，请重新打开 Studio。')) }
   })
   const reply = message => {
+    if (message.id === 0 && typeof message.returnEnabled==='boolean') {
+      if(appearanceReady && !suspended)returnPreference(message.returnEnabled)
+      return
+    }
     if (message.id === 0 && message.glass) {
       if (appearanceReady && !suspended) appearance.glassChanged(message)
       return
@@ -288,6 +313,7 @@
   // 原版自带的标题、输入区和滚动容器不重建；只记录当前面板内的列表位置和筛选。
   function position(view, next, scroll, revisit) {
     const top = scroll.scrollTop
+    if(!route && revisit)return revisit.top
     if (!enhanced) return route === view ? top : 0
     if (route && route !== view) tabPlaces.set(route, {state, top})
     if (revisit) return revisit.top
@@ -328,8 +354,14 @@
     clearTimeout(poll); paused = false; main.setAttribute('aria-busy', 'true')
     if (!silent) { status(); progress('正在读取本机数据…') }
     try {
-      const data = await readView(seq, {view,state:{...next,reuse}})
+      const reopening=!route && Boolean(revisit), epoch=returnEpoch
+      const query={view,state:{...next,reuse}}
+      if(reopening)query.reopen=true
+      const data = await readView(seq,query)
       if (!active() || seq !== generation) return
+      if (epoch===returnEpoch)returnEnabled=data.returnEnabled===true
+      if(reopening && data.returnEnabled!==true){view='home';revisit=undefined}
+      else if(reopening && epoch!==returnEpoch)return render('home',{})
       enhanced = data.enhanced === true
       const feedbackChanged=feedbackEnabled!==data.feedbackEnabled
       feedbackEnabled=data.feedbackEnabled===true
@@ -509,6 +541,9 @@
         }
         const result=a.call === 'studio_appearance' ? await appearance.update(args.action) : await call(a.call,args)
         const deferred=glassRevision(a.call,args) && appearance.glassChanged(result,args)
+        if(a.call==='studio_revision' && args.id==='F05'){
+          returnPreference(result.items?.find(row=>row.id==='F05')?.enabled)
+        }
         if (host!==view || !active()) return
         if (a.call === 'studio_appearance') {
           toast(result.notice)
@@ -557,6 +592,7 @@
   const themeWatch=new MutationObserver(setTheme)
   function leave(refocus) {
     if (!host) return
+    returnPlace=lastPlace()
     void appearance.saveGlass()
     generation++; clearTimeout(poll);clearTimeout(toastTimer);paused=false
     cancelDialog?.();flush();clearProgress();themeWatch.disconnect();abort?.abort()
@@ -658,7 +694,9 @@
     window.addEventListener('popstate',onNavigate,{signal})
     window.addEventListener('hashchange',onNavigate,{signal})
     $('return').focus({preventScroll:true})
-    void render(first,{})
+    const savedPlace=first==='home' && returnEnabled?returnPlace:null
+    returnPlace=undefined
+    void render(savedPlace?.view || first,{},false,false,savedPlace)
   }
   // 仅观察导航的结构变化。消息流和命令输出不在观察范围内。
   let scheduled=false
@@ -737,7 +775,7 @@
   document.addEventListener('pointerdown',replyMenu,{capture:true,passive:true})
   document.addEventListener('keydown',replyMenu,{capture:true,passive:true})
   window.addEventListener('pagehide',()=>{
-    suspended=true; appearanceReady=false
+    suspended=true; appearanceReady=false;returnPlace=undefined;returnEnabled=false;returnEpoch++
     leave(false);feedback.detach(true);appearance.stop();flush('all');navWatch.disconnect();windowType.disconnect()
     if (attached) emit(JSON.stringify({id:0,name:'suspended',args:{}}))
   })

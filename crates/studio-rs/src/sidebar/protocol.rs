@@ -18,13 +18,21 @@ fn key(value: &str) -> bool {
             .bytes()
             .all(|n| n.is_ascii_alphanumeric() || b"-_".contains(&n))
 }
-// 只转发当前窗口渲染需要的数值。操作回执、其他设置、图片和文件路径均不在通知内。
-fn appearance_notice(scope: Scope, reply: &V) -> Option<V> {
+// 只转发所需的开关和数值。页签、位置、操作回执、图片和文件路径均不在窗口间传递。
+fn window_notice(scope: Scope, reply: &V) -> Option<V> {
     let data = &reply["data"];
     if reply["ok"] != true || data["cancelled"] == true {
         return None;
     }
     match scope {
+        Scope::ReturnEdit => {
+            let item = data["items"]
+                .as_array()?
+                .iter()
+                .find(|v| v["id"] == "F05")?;
+            let enabled = item["enabled"].as_bool()?;
+            Some(json!({"id":0,"returnEnabled":enabled}))
+        }
         Scope::AppearanceEdit => Some(json!({"id":0,"appearanceChanged":true})),
         Scope::GlassEdit => {
             let glass = &data["glass"];
@@ -386,7 +394,7 @@ impl<W: Write> Controller<W> {
     }
     pub(super) fn deliver(&mut self, ticket: &Ticket, value: V) -> Res<()> {
         if self.allow_appearance
-            && let Some(notice) = appearance_notice(ticket.scope, &value)
+            && let Some(notice) = window_notice(ticket.scope, &value)
         {
             // 同次启动且已挂载的其他原版主框架才接收通知。
             let peers: Vec<_> = self
@@ -592,13 +600,32 @@ mod tests {
         );
         let mut retained = data.clone();
         retained["glassEnabled"] = json!(false);
-        let notice =
-            appearance_notice(Scope::GlassEdit, &json!({"ok":true,"data":retained})).unwrap();
+        let notice = window_notice(Scope::GlassEdit, &json!({"ok":true,"data":retained})).unwrap();
         assert_eq!(notice["softEdgeSelected"], true);
         assert_eq!(notice["softEdgeEnabled"], false);
         let mut invalid = data;
         invalid["glass"]["blur"] = json!(37);
-        assert!(appearance_notice(Scope::GlassEdit, &json!({"ok":true,"data":invalid})).is_none());
+        assert!(window_notice(Scope::GlassEdit, &json!({"ok":true,"data":invalid})).is_none());
+    }
+    #[test]
+    fn closing_return_memory_shares_only_the_switch_not_the_destination() {
+        let (mut ui, _) = appearance_fixture();
+        let mut ticket = change_ticket(&ui);
+        ticket.scope = Scope::ReturnEdit;
+        let data = json!({"items":[{"id":"V03","enabled":true},
+            {"id":"F05","enabled":false,"view":"不应共享","top":306}],"notice":"不转发"});
+        ui.deliver(&ticket, json!({"id":7,"ok":true,"data":data}))
+            .unwrap();
+        let packets = sent(&ui);
+        assert_eq!(packets.len(), 2);
+        assert_eq!(packets[0]["sessionId"], "other");
+        assert_eq!(
+            packets[0]["params"]["arguments"][1]["value"],
+            json!({"id":0,"returnEnabled":false})
+        );
+        assert!(
+            window_notice(Scope::ReturnEdit, &json!({"ok":true,"data":{"items":[]}})).is_none()
+        );
     }
     #[test]
     fn errors_cancellation_and_reads_do_not_invalidate_other_frames() {
