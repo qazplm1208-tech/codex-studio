@@ -84,6 +84,10 @@ button[aria-pressed=true]{color:var(--ink)}
  .headline .stat strong{font-size:18px}
 }
 @container (max-width:355px){
+ .filters>.segment{display:flex;flex-wrap:wrap;overflow:visible;width:100%}
+ .filters>.segment button{flex:1 0 28%;padding-inline:3px}
+ .filters input[type=text],.filters input[type=date]{min-width:0;width:100%;flex-basis:100%}
+ .searchline input[type=search]{flex:1 0 min(100%,115px)}
  .headline{grid-template-columns:minmax(0,1fr)}
  .headline .stat{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:2px 6px}
  .headline .stat strong{grid-column:2;grid-row:1 / 3}

@@ -84,6 +84,13 @@
     $('retry').hidden = !retry
     bar.hidden = !message
   }
+  function revealTab() {
+    const nav = $('nav'), chosen = nav?.querySelector('[aria-current=page]')
+    if (!chosen || !nav.clientWidth) return
+    const box = nav.getBoundingClientRect(), pos = chosen.getBoundingClientRect()
+    if (pos.left < box.left) nav.scrollLeft += pos.left - box.left - 10
+    else if (pos.right > box.right) nav.scrollLeft += pos.right - box.right + 10
+  }
   // 首次运行的原版引导会浮在主区左上角。只给真正挡住返回按钮的浮层让位，
   // 不读取气泡内容，不模拟关闭，不写入原版引导状态。
   function avoidOverlay(signal) {
@@ -110,8 +117,12 @@
       host.style.paddingBlockStart = offset ? offset + 'px' : ''
     }
     const request = () => {if (!frame) frame = requestAnimationFrame(check)}
-    const resize = new ResizeObserver(request)
+    const resize = new ResizeObserver(entries => {
+      if (entries.some(entry => entry.target === $('nav'))) revealTab()
+      request()
+    })
     resize.observe(host)
+    resize.observe($('nav'))
     const portals = new MutationObserver(request)
     portals.observe(document.body,{childList:true})
     document.addEventListener('click',request,{capture:true,signal})
@@ -223,11 +234,7 @@
         const toPreview = enhanced && !changed && view === 'resume' && next.thread && !state.thread
         if (changed || !$('nav').childElementCount) {
           layout($('nav'),data.nav);layout($('actions'),data.actions)
-          const chosen=$('nav').querySelector('[aria-current=page]')
-          if (chosen) {
-            const box=$('nav').getBoundingClientRect(), pos=chosen.getBoundingClientRect()
-            if (pos.left<box.left||pos.right>box.right) $('nav').scrollLeft+=pos.left-box.left-10
-          }
+          revealTab()
         }
         layout(main,data.html)
         const backLabel = enhanced && view === 'resume' && next.thread ? '返回接续任务列表' : '返回原页面'
