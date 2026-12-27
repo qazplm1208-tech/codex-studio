@@ -60,6 +60,11 @@ async fn subscription() -> Check<ResponsesClient<codex_api::ReqwestTransport>> {
         return Err("subscription_only");
     }
     let provider=create_model_provider_from_local_config(info.clone(),&cfg).await.map_err(|_|"login")?;
+    // 观测程序只使用当前可用的官方登录。需要刷新、外部凭证或工作身份时直接停止。
+    #[cfg(test)]
+    if provider.auth_manager().is_none_or(|m|m.needs_proactive_refresh()||m.has_external_auth()||m.is_workload_identity_selected()) {
+        return Err("login_required");
+    }
     let account=provider.auth().await.ok_or("login")?;
     if account.auth_mode()!=AuthMode::Chatgpt || account.is_fedramp_account() || !cfg.auth_config().allows_auth(&account) {
         return Err("subscription_only");

@@ -1,0 +1,386 @@
+diff --git a/codex-rs/core/src/studio_budget.rs b/codex-rs/core/src/studio_budget.rs
+--- a/codex-rs/core/src/studio_budget.rs
++++ b/codex-rs/core/src/studio_budget.rs
+@@ -60,7 +60,7 @@
+ }
+
+ #[derive(Default)]
+-pub(crate) struct Book(Mutex<State>);
++pub(crate) struct Book(Mutex<State>, pub(crate) crate::studio_compact::read_delta::Ledger);
+
+ fn limit(window: Option<&RateLimitWindow>, kind: &str) -> Option<Value> {
+     let w = window?;
+diff --git a/codex-rs/core/src/studio_compact.rs b/codex-rs/core/src/studio_compact.rs
+--- a/codex-rs/core/src/studio_compact.rs
++++ b/codex-rs/core/src/studio_compact.rs
+@@ -268,6 +268,8 @@
+
+ use codex_protocol::models::FunctionCallOutputPayload;
+ use std::collections::HashSet;
++#[path="studio_read_delta.rs"]
++pub(crate) mod read_delta;
+ use uuid::Uuid;
+
+ // 纯文本的分段只在工作副本中处理。任何一个非文本段都会使整个结果退出压缩。
+@@ -583,13 +585,14 @@
+
+ enum Change {
+     Preview(String),
++    Page { base:usize, earlier:String, text:String },
+     Notice(String),
+ }
+
+ impl Change {
+     fn write(&self, value: &mut String) {
+         match self {
+-            Self::Preview(text) => value.clone_from(text),
++            Self::Preview(text) | Self::Page { text, .. } => value.clone_from(text),
+             Self::Notice(text) => {
+                 value.push('\n');
+                 value.push_str(text);
+@@ -630,6 +633,8 @@
+             return;
+         }
+         for edit in &self.edits {
++            if let Change::Page{base,earlier,..}=&edit.change
++                && !read_delta::still_present(items,edit.index,*base,earlier) { continue; }
+             let Some(item) = items.get_mut(edit.index) else { continue };
+             let Some((call, output)) = result(item) else { continue };
+             if call != edit.call || text_parts(&output.body).is_none() {
+@@ -652,6 +657,7 @@
+ ) {
+     if !active(t) { return; }
+     book.reset_pending();
++    book.1.apply(items,projection);
+     let pending=take_inputs(t,thread);
+     let prefix = base.len().div_ceil(4);
+     // 没有可投影的工具输出时，不再为整个历史重复估算长度。
+diff --git a/codex-rs/core/src/tools/handlers/dynamic.rs b/codex-rs/core/src/tools/handlers/dynamic.rs
+--- a/codex-rs/core/src/tools/handlers/dynamic.rs
++++ b/codex-rs/core/src/tools/handlers/dynamic.rs
+@@ -126,6 +126,12 @@
+         &self,
+         invocation: ToolInvocation,
+     ) -> Result<Box<dyn crate::tools::context::ToolOutput>, FunctionCallError> {
++        // 代码模式的内层调用编号不是模型看到的编号，只接受原始单元有明确归属的读取。
++        let via_code = self.tool_name.name == crate::studio_read::NAME
++            && matches!(&invocation.source, crate::tools::context::ToolCallSource::CodeMode {..});
++        let outer = if via_code {
++            invocation.originating_call().await.and_then(|o|o.item_id).map(|id|id.to_string())
++        } else { None };
+         let ToolInvocation {
+             session,
+             turn,
+@@ -196,6 +202,12 @@
+             let (text, ok) = crate::studio_read::read(env, &session.thread_id().to_string(), &args)
+                 .or_cancel(&cancellation_token).await
+                 .map_err(|_|FunctionCallError::RespondToModel("已取消工作区阅读。".into()))?;
++            if ok && text.len() >= 1024 {
++                let origin=if via_code {outer.as_deref()} else {Some(call_id.as_str())};
++                if let Some(id)=origin {
++                    session.studio_meter().await.budget().1.record(&turn.sub_id,id,via_code,&args,&text);
++                }
++            }
+             return Ok(boxed_tool_output(FunctionToolOutput::from_text(text, Some(ok))));
+         }
+         if self.tool_name.namespace.is_none()
+diff --git a/codex-rs/core/src/studio_read_delta.rs b/codex-rs/core/src/studio_read_delta.rs
+new file mode 100644
+--- /dev/null
++++ b/codex-rs/core/src/studio_read_delta.rs
+@@ -0,0 +1,295 @@
++//! 只读工具的请求副本去重。用户历史和工具输出保持原样；从不省略实际读取。
++use super::{Change, Projection, ResponseItem, Uuid, completed, result, text_parts};
++use serde_json::Value;
++use std::collections::{HashMap, HashSet};
++use std::sync::Mutex;
++
++const LIMIT: usize = 2048;
++
++#[derive(Clone, Copy)]
++struct Proof {
++    turn: Uuid,
++    source: Uuid,
++    body: Uuid,
++    size: usize,
++    code: bool,
++}
++
++// 每个会话只记本机内置工具实际成功交付的证据，不保存路径、文本或参数。
++// 达到上限时停止登记新项，不淘汰已经保护的前缀。
++#[derive(Default)]
++pub(crate) struct Ledger(Mutex<HashMap<(bool, Uuid), Option<Proof>>>);
++
++fn digest(s: &str) -> Uuid {
++    Uuid::new_v5(&Uuid::NAMESPACE_OID, s.as_bytes())
++}
++fn configured() -> Option<usize> {
++    let prefs = crate::studio_usage::options()?;
++    if !matches!(prefs["mode"].as_str(), Some("hybrid" | "penro"))
++        || !["workspaceRead", "deduplicate"]
++            .iter()
++            .all(|k| prefs.get(*k).is_none_or(|v| v == true))
++        || !prefs
++            .get("studioRevisions")
++            .is_none_or(|flags| flags.is_object() && flags.get("B03").is_none_or(|v| v == true))
++    {
++        return None;
++    }
++    Some(
++        prefs["repeatMinBytes"]
++            .as_u64()
++            .unwrap_or(1024)
++            .clamp(1024, 65536) as usize,
++    )
++}
++
++fn eligible(arguments: &Value) -> bool {
++    arguments.get("known").is_none()
++        && arguments["paths"]
++            .as_array()
++            .is_some_and(|p| (1..=16).contains(&p.len()))
++}
++
++// 代码模式只接受一次直接输出内置阅读结果的纯调用。额外语句、拼接和嵌套输出一律保留。
++fn plain_code(s: &str) -> bool {
++    let expression = s.trim().trim_end_matches(';').trim_end();
++    let Some(args) = expression
++        .strip_prefix("text(await tools.studio_read(")
++        .and_then(|v| v.strip_suffix("))"))
++    else {
++        return false;
++    };
++    if args.len() >= 16384 {
++        return false;
++    }
++    if let Ok(v) = serde_json::from_str::<Value>(args) {
++        return eligible(&v);
++    }
++    // 也接受最常见的 {paths:['…']} 写法。只认路径数组字面量，不求值、不解释表达式。
++    let Some(paths) = args
++        .trim()
++        .strip_prefix('{')
++        .and_then(|s| s.strip_suffix('}'))
++        .and_then(|s| s.trim().strip_prefix("paths"))
++        .and_then(|s| s.trim_start().strip_prefix(':'))
++    else {
++        return false;
++    };
++    let list = paths.trim();
++    let quoted;
++    let json = if list.contains('\'') && !list.contains(['"', '\\']) {
++        quoted = list.replace('\'', "\"");
++        quoted.as_str()
++    } else {
++        list
++    };
++    serde_json::from_str::<Vec<String>>(json).is_ok_and(|v| (1..=16).contains(&v.len()))
++}
++
++fn note(body: &str) -> Option<String> {
++    // 每个文件的页标记和续读位置都要保留；正文总带有行号，不能把文件里的伪标题当作页标记。
++    let mut out = String::new();
++    let mut headers = 0;
++    for line in body.lines() {
++        if let Some((prefix, _)) = line.split_once('|')
++            && !prefix.is_empty()
++            && prefix.bytes().all(|b| b.is_ascii_digit() || b == b':')
++        {
++            continue;
++        }
++        if headers > 0 {
++            out.push('\n');
++        }
++        if headers > 0 && line.starts_with("续读 cursor=") && line.len() <= 120 {
++            out.push_str(line);
++            continue;
++        }
++        if line.len() > 512 || !line.contains(" @") || !line.contains('行') || headers >= 8 {
++            return None;
++        }
++        out.push_str(line);
++        if headers == 0 {
++            out.push_str(" · 已重读，与本轮前面的同标记全文逐字相同。需重发原文可传 known:[]。");
++        }
++        headers += 1;
++    }
++    (headers > 0 && out.len() + 512 < body.len()).then_some(out)
++}
++
++fn content(item: &ResponseItem, code: bool) -> Option<(&str, usize, &str)> {
++    let (id, payload) = result(item)?;
++    let parts = text_parts(&payload.body)?;
++    let (slot, text) = match parts.as_slice() {
++        [only]
++            if !code
++                && matches!(
++                    item,
++                    ResponseItem::FunctionCallOutput {
++                        namespace: None,
++                        ..
++                    }
++                ) =>
++        {
++            *only
++        }
++        [head, body]
++            if code
++                && completed(head.1)
++                && matches!(item, ResponseItem::CustomToolCallOutput { .. }) =>
++        {
++            *body
++        }
++        _ => return None,
++    };
++    Some((id, slot, text))
++}
++
++impl Ledger {
++    pub(crate) fn record(&self, turn: &str, origin: &str, code: bool, args: &Value, text: &str) {
++        if origin.is_empty()
++            || origin.len() > 512
++            || !(1024..=16384).contains(&text.len())
++            || !eligible(args)
++            || text.contains(" · 未读：")
++            || !configured().is_some_and(|min| text.len() >= min)
++        {
++            return;
++        }
++        let Ok(mut entries) = self.0.lock() else {
++            return;
++        };
++        let key = (code, digest(origin));
++        if let Some(entry) = entries.get_mut(&key) {
++            // 一个代码单元里出现多条阅读或编号被复用时，无法证明对应关系。
++            *entry = None;
++        } else if entries.len() < LIMIT {
++            entries.insert(
++                key,
++                Some(Proof {
++                    turn: digest(turn),
++                    source: digest(&args.to_string()),
++                    body: digest(text),
++                    size: text.len(),
++                    code,
++                }),
++            );
++        }
++    }
++
++    // 仅当原页在这份实际输入中仍完整存在，才保留缩写。每次重建均重新逐字核对。
++    pub(super) fn apply(&self, items: &mut [ResponseItem], projection: &mut Projection) {
++        let Ok(entries) = self.0.lock() else { return };
++        if entries.is_empty() {
++            return;
++        }
++        // 只在每次实际读取时决定是否登记。运行中改偏好不能展开或重写已发出的请求前缀。
++        let mut calls = HashMap::new();
++        let mut seen = HashSet::new();
++        let mut printed = HashSet::new();
++        let mut pages: HashMap<(Uuid, Uuid), (&str, usize, &str)> = HashMap::new();
++        let mut edits = Vec::new();
++        for (index, item) in items.iter().enumerate() {
++            if crate::context_manager::is_user_turn_boundary(item) {
++                pages.clear();
++                calls.clear();
++            }
++            let link = match item {
++                ResponseItem::FunctionCall {
++                    call_id,
++                    name,
++                    namespace: None,
++                    encrypted_content: None,
++                    encrypted_function_args: None,
++                    ..
++                } if name == crate::studio_read::NAME => {
++                    Some((call_id.as_str(), false, digest(call_id)))
++                }
++                ResponseItem::CustomToolCall {
++                    call_id,
++                    id: Some(id),
++                    name,
++                    input,
++                    namespace: None,
++                    encrypted_content: None,
++                    ..
++                } if name == "exec" && plain_code(input) => {
++                    Some((call_id.as_str(), true, digest(&id.to_string())))
++                }
++                _ => None,
++            };
++            if let Some((id, code, origin)) = link {
++                if !seen.insert(id) {
++                    return;
++                }
++                calls.insert(id, entries.get(&(code, origin)).copied().flatten());
++                continue;
++            }
++            let id = match item {
++                ResponseItem::FunctionCallOutput {
++                    call_id: Some(id), ..
++                }
++                | ResponseItem::CustomToolCallOutput { call_id: id, .. } => id.as_str(),
++                _ => continue,
++            };
++            let Some(proof) = calls.get(id) else {
++                continue;
++            };
++            if !printed.insert(id) {
++                return;
++            }
++            let Some(proof) = proof else {
++                pages.clear();
++                continue;
++            };
++            let key = (proof.turn, proof.source);
++            let Some((_, slot, text)) = content(item, proof.code)
++                .filter(|(_, _, s)| s.len() == proof.size && digest(s) == proof.body)
++            else {
++                pages.remove(&key);
++                continue;
++            };
++            if let Some(&(earlier, base, full)) = pages.get(&key)
++                && full == text
++                && earlier != id
++                && let Some(replacement) = note(text)
++            {
++                edits.push((
++                    index,
++                    slot,
++                    proof.body,
++                    Change::Page {
++                        base,
++                        earlier: earlier.to_owned(),
++                        text: replacement,
++                    },
++                ));
++            } else {
++                pages.insert(key, (id, index, text));
++            }
++        }
++        drop(entries);
++        for (item, slot, stamp, change) in edits {
++            projection.record(items, item, slot, Some(stamp), change);
++        }
++    }
++}
++
++// 压缩请求可能裁切或移除旧段，必须核对同一份压缩输入中的原件，不能依赖旧位置。
++pub(super) fn still_present(
++    items: &[ResponseItem],
++    index: usize,
++    base: usize,
++    earlier: &str,
++) -> bool {
++    if base >= index || index >= items.len() {
++        return false;
++    }
++    let lookup = |item: &ResponseItem| matches!(item, ResponseItem::CustomToolCallOutput { .. });
++    let Some((id, _, left)) = content(&items[base], lookup(&items[base])) else {
++        return false;
++    };
++    let Some((_, _, right)) = content(&items[index], lookup(&items[index])) else {
++        return false;
++    };
++    id == earlier && left == right
++}

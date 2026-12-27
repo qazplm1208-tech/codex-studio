@@ -12,7 +12,9 @@ function reply(res,n,item,meter,transformations){
  res.writeHead(200,{'Content-Type':'text/event-stream','Cache-Control':'no-cache'})
  write({type:'response.created',response})
  const id='reader_'+n,call_id='readcall_'+n
- if(item?.exec){
+ if(item?.compact){
+    item={type:'compaction',encrypted_content:'local_fixture_checkpoint_'+n}
+ }else if(item?.exec){
     item={id,call_id,name:'exec',type:'custom_tool_call',status:'in_progress',input:item.exec}
     write({type:'response.output_item.added',output_index:0,item:{...item,input:''}})
     write({type:'response.custom_tool_call_input.delta',item_id:id,output_index:0,delta:item.input})
@@ -28,7 +30,7 @@ function reply(res,n,item,meter,transformations){
     write({type:'response.output_text.delta',item_id:id,content_index:0,output_index:0,delta:'离线测试结束'})
     item.content=[{type:'output_text',text:'离线测试结束',annotations:[]}]
  }
- item.status='completed'
+ if(item.type!=='compaction')item.status='completed'
  write({type:'response.output_item.done',output_index:0,item})
  const input=22000+n*360
  write({type:'response.completed',response:{...response,status:'completed',output:[item],input_transformations:transformations,
@@ -64,7 +66,9 @@ async function play(options,route){
   fs.writeFileSync(path.join(home,'config.toml'),['model_provider="local"','model="'+model+'"','check_for_update_on_startup=false',
     'sandbox_mode="read-only"','approval_policy="on-request"',...config,
     '[model_providers.local]','name="本机隔离用例"','base_url="http://127.0.0.1:'+service.address().port+'/v1"',
-    'wire_api="responses"','supports_websockets=false','request_max_retries=0','stream_max_retries=0','[analytics]','enabled=false','[feedback]','enabled=false'].join('\n'))
+    'wire_api="responses"','supports_websockets=false','request_max_retries=0','stream_max_retries=0',
+    ...(options.remoteCompact?['[model_providers.local.capabilities]','remote_compaction="v2"']:[]),
+    '[analytics]','enabled=false','[feedback]','enabled=false'].join('\n'))
   bridge=new Bridge(path.join(source,'engine/bin/codex.exe'),home,cwd,extra,await ctl.adapter(variant))
   bridge.on('request',q=>{
    if(answer?.(q,bridge,data))return

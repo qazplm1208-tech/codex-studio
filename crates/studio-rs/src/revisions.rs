@@ -43,6 +43,13 @@ const CATALOG: &[Entry] = &[
         description: "只计算当前要看的分组，减少打开用量页的等待。关闭后恢复完整统计流程。",
         restart: false,
     },
+    Entry {
+        id: "B03",
+        default_on: true,
+        title: "工作区原页复用",
+        description: "每次仍按原权限重新读取。同一轮内已有完整相同页面时，用标记代替重复正文。显式要求全文仍可重发。",
+        restart: false,
+    },
     #[cfg(feature = "storage")]
     Entry {
         id: "F03",
@@ -167,6 +174,8 @@ pub(crate) fn change(ctx: &App, id: &str, on: bool) -> Res<V> {
         "完全退出并重新打开 Studio 后生效。"
     } else if matches!(id, "V01" | "V02" | "V03") {
         "仅用于浅色窗口。"
+    } else if id == "B03" {
+        "从下一次读取生效，已发送的内容不改写。"
     } else {
         "下次打开相关页面时生效。"
     };
