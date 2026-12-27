@@ -74,7 +74,7 @@ pub(super) fn view(ctx: &App, refresh: &mut i32, enhanced: bool) -> Res<String> 
     let cpu = data["cpu"]
         .as_f64()
         .map(|p| format!("{p:.2}%"))
-        .unwrap_or_else(|| "等待第二个样本".into());
+        .unwrap_or_else(|| esc(label(&data["cpuReason"], "等待第二个样本")));
     let mut rows = vec![
         ("专用工作集", size(&data["total"]["private"])),
         ("提交量", size(&data["total"]["committed"])),
@@ -105,12 +105,14 @@ pub(super) fn view(ctx: &App, refresh: &mut i32, enhanced: bool) -> Res<String> 
     );
     let trend = array(&snapshot["trend"]);
     if trend.len() >= 2 {
-        let peak = trend
-            .iter()
-            .filter_map(|v| v[1].as_u64())
-            .max()
-            .unwrap_or(0)
-            .max(1);
+        // 趋势记录的是时间桶的末次读数，只有旧版本缺少独立峰值时才从这些点估算。
+        let peak = snapshot["peakPrivate"].as_u64().unwrap_or_else(|| {
+            trend
+                .iter()
+                .filter_map(|v| v[1].as_u64())
+                .max()
+                .unwrap_or_default()
+        });
         let first = millis(&trend[0][0]);
         let width = (millis(&data["at"]) - first).max(1) as f64;
         let mut segments = String::new();
@@ -118,7 +120,7 @@ pub(super) fn view(ctx: &App, refresh: &mut i32, enhanced: bool) -> Res<String> 
         for p in trend {
             let at = millis(&p[0]);
             let x = 5. + 630. * (at - first).max(0) as f64 / width;
-            let y = 120. - 108. * p[1].as_u64().unwrap_or(0) as f64 / peak as f64;
+            let y = 120. - 108. * p[1].as_u64().unwrap_or(0) as f64 / peak.max(1) as f64;
             let cmd = if prev == 0 || at.saturating_sub(prev) > 75000 {
                 "M"
             } else {
@@ -134,11 +136,11 @@ pub(super) fn view(ctx: &App, refresh: &mut i32, enhanced: bool) -> Res<String> 
                 "<svg viewBox=\"0 0 640 128\" width=\"100%\" role=\"img\" aria-label=\"内存趋势\"><path d=\"{segments}\" fill=\"none\" stroke=\"#448aff\" stroke-width=\"2.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg>"
             )
         };
-        output += &group(
-            "内存趋势",
-            &card(&svg),
-            &chip(&format!("峰值 {}", size(&json!(peak))), ""),
-        );
+        let mut caption = format!("峰值 {}", size(&json!(peak)));
+        if snapshot["peakPrivate"].is_u64() && millis(&snapshot["peakAt"]) > 0 {
+            let _ = write!(caption, " · {}", sample_time(millis(&snapshot["peakAt"])));
+        }
+        output += &group("内存趋势", &card(&svg), &chip(&caption, ""));
     }
     let t = &snapshot["timing"];
     let lat = |k: &str| {
