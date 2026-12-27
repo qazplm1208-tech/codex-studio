@@ -9,6 +9,7 @@ use crate::{
 use rusqlite::params;
 use std::collections::{BTreeMap, HashMap, HashSet};
 mod economy;
+mod screen;
 pub(crate) use economy::added_detail;
 #[derive(Default, Clone)]
 struct Total {
@@ -221,6 +222,7 @@ fn storage(ctx: &App, range: &Range) -> Option<V> {
 }
 #[derive(Default)]
 struct Statistics {
+    screen: Option<screen::Counts>,
     counts: [u64; 5],
     brief: bool,
     top: usize,
@@ -328,6 +330,20 @@ fn market(x: &Row) -> &str {
     }
 }
 impl Statistics {
+    fn count(&mut self, item: &Combined) {
+        self.counts[if item.shared && item.native {
+            2
+        } else if item.native {
+            0
+        } else {
+            1
+        }] += 1;
+        if item.diff {
+            self.counts[3] += 1
+        }
+        self.all.add(&item.row);
+    }
+
     fn accept(
         &mut self,
         r: &Range,
@@ -337,6 +353,10 @@ impl Statistics {
         whole: bool,
     ) {
         let rows = merge(source, archive, &mut self.dup);
+        if self.screen.is_some() {
+            self.accept_screen(r, &rows, parent);
+            return;
+        }
         let mut prior = None;
         let mut previous_day = (i64::MIN, String::new());
         let detail = matches!(r.detail.as_str(), "requests" | "uncached");
@@ -360,17 +380,7 @@ impl Statistics {
             if !r.version(x) {
                 continue;
             }
-            self.counts[if item.shared && item.native {
-                2
-            } else if item.native {
-                0
-            } else {
-                1
-            }] += 1;
-            if item.diff {
-                self.counts[3] += 1
-            }
-            self.all.add(x);
+            self.count(item);
             if x.kind != "sample" {
                 self.compact.add(x)
             }
@@ -715,9 +725,16 @@ fn bounded(vec: Vec<V>, n: usize) -> V {
     V::Array(vec.into_iter().take(n).collect())
 }
 pub fn collect(ctx: &App, query: &V, whole: bool) -> Res<V> {
+    collect_inner(ctx, query, whole, false)
+}
+pub(crate) fn collect_screen(ctx: &App, query: &V) -> Res<V> {
+    collect_inner(ctx, query, false, true)
+}
+fn collect_inner(ctx: &App, query: &V, whole: bool, screen: bool) -> Res<V> {
     let mut r = Range::read(query)?;
     let config = ctx.config()?;
     let mut stats = Statistics {
+        screen: (screen && screen::supports(&r.detail)).then(screen::Counts::default),
         brief: whole && flag(&query["brief"]),
         top: query["top"].as_u64().unwrap_or(10).clamp(1, 200) as usize,
         issue_limit: if r.detail == "issues" || flag(&query["issues"]) {
@@ -851,6 +868,9 @@ pub fn collect(ctx: &App, query: &V, whole: bool) -> Res<V> {
     };
     if stats.brief {
         return Ok(economy::brief(&mut stats, &r, coverage, names, &failures));
+    }
+    if let Some(counts) = stats.screen.take() {
+        return Ok(stats.summary_screen(counts, &r, coverage, &failures, index, limits));
     }
     let mut after = stats.after.totals();
     after["压缩前总输入"] = json!(stats.pre);

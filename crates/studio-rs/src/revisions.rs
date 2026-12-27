@@ -32,6 +32,12 @@ const CATALOG: &[Entry] = &[
         description: "提示如何填写会话编号，保留笔记摘录换行并标明删节，为性能图标注时间与单位。",
         restart: false,
     },
+    Entry {
+        id: "B02",
+        title: "用量页按需统计",
+        description: "只计算当前要看的分组，减少打开用量页的等待。关闭后恢复完整统计流程。",
+        restart: false,
+    },
 ];
 
 fn entry(id: &str) -> Res<&'static Entry> {
