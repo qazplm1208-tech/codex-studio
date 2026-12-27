@@ -22,6 +22,7 @@ use windows_sys::Win32::Security::Cryptography::{
 
 // 只在托管站点完成公开匿名收件和管理权限验证后切换。用户配置、环境变量不能指定地址。
 const PUBLISHED: bool = !cfg!(test);
+const PRODUCT: &str = "studio";
 const OFFLINE: &str = "尚未配置可用的反馈服务，内容留在本机，未发送。";
 const INVALID: &str = "不支持的反馈操作或参数。";
 const UNSENT: &str = "没有收到服务确认。保留查询码后，可手动查询或重新提交同一份内容。";
@@ -77,7 +78,7 @@ fn preview(ctx: &App, a: &V, service: &str) -> Res<V> {
     Ok(
         json!({"kind":visible.kind,"title":visible.title,"body":visible.body,
         "markdown":visible.markdown(),"digest":key,"blocked":blocked,"notice":note,
-        "configured":!service.is_empty(),"serviceLabel":service}),
+        "configured":!service.is_empty(),"serviceLabel":service,"product":PRODUCT}),
     )
 }
 fn scope(ctx: &App, key: &str) -> String {
@@ -139,7 +140,12 @@ fn valid_id(id: &str) -> bool {
                 .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
     })
 }
-fn request(post: &Post, action: Action, payload: V) -> Res<V> {
+fn request(post: &Post, action: Action, mut payload: V) -> Res<V> {
+    // 共享站点按产品收件。应用固定使用 Studio，页面不能指定或改投其他产品。
+    payload
+        .as_object_mut()
+        .ok_or(INVALID)?
+        .insert("product".into(), json!(PRODUCT));
     let raw = serde_json::to_vec(&payload).map_err(|_| INVALID)?;
     if raw.len() > 24576 {
         return Err("请缩短反馈内容后重试。".into());
@@ -147,7 +153,7 @@ fn request(post: &Post, action: Action, payload: V) -> Res<V> {
     let (status, body) = post(action, &raw).map_err(|_| UNSENT)?;
     if !matches!(status, 200 | 201) {
         return Err(match status {
-            404 => "没有找到反馈，请核对查询码或留存期。",
+            404 => "没有找到 Studio 反馈，请核对产品、查询码或留存期。",
             409 => "反馈内容或状态已经变化，请重新核对。",
             413 => "文字过长，请缩短反馈后重试。",
             422 => "服务检测到可能的敏感信息，请先删除相关字段再预览。",
@@ -161,6 +167,7 @@ fn request(post: &Post, action: Action, payload: V) -> Res<V> {
     }
     let v: V = serde_json::from_slice(&body).map_err(|_| UNSENT)?;
     if v["ok"] != true
+        || v["product"] != PRODUCT
         || !valid_id(string(&v["id"]))
         || !matches!(
             string(&v["status"]),
@@ -175,7 +182,7 @@ fn request(post: &Post, action: Action, payload: V) -> Res<V> {
     {
         return Err(UNSENT.into());
     }
-    let mut data = json!({"id":v["id"],"status":v["status"],"message":v["message"],"updatedAt":v["updatedAt"]});
+    let mut data = json!({"id":v["id"],"product":PRODUCT,"status":v["status"],"message":v["message"],"updatedAt":v["updatedAt"]});
     if let Some(link) = v.get("issueUrl") {
         let valid = string(link).strip_prefix(ISSUE).is_some_and(|n| {
             n.len() <= 10
@@ -208,7 +215,7 @@ fn send(ctx: &App, post: &Post, letter: Letter, hash: String) -> Res<V> {
     })?;
     if receipt.status != "pending" {
         return Ok(
-            json!({"sent":true,"id":receipt.id,"status":receipt.status,"code":receipt.code,"notice":"这份反馈先前已提交，未重复发送。"}),
+            json!({"sent":true,"product":PRODUCT,"id":receipt.id,"status":receipt.status,"code":receipt.code,"notice":"这份反馈先前已提交，未重复发送。"}),
         );
     }
     let mut result = match request(
@@ -326,7 +333,7 @@ fn process(ctx: &App, a: &V, service: &str, post: &Post) -> Res<V> {
             fields(a, &[])?;
             let state = storage::read(ctx)?;
             Ok(
-                json!({"enabled":true,"configured":configured,"serviceLabel":service,"receipts":state.visible(),"hasDraft":state.draft.is_some()}),
+                json!({"enabled":true,"configured":configured,"product":PRODUCT,"serviceLabel":service,"receipts":state.visible(),"hasDraft":state.draft.is_some()}),
             )
         }
         "draft" => {

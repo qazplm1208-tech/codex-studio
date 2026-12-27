@@ -84,6 +84,7 @@ fn approved_path_boundaries_and_explicit_diagnostics() {
         json!({"action":"diagnostics","items":["version","version"]}),
         json!({"action":"feedback"}),
         json!({"action":"preview","body":"一条","file":"任意文件"}),
+        json!({"action":"preview","body":"一条","product":"switch"}),
         json!({"action":"send","body":"一条","url":"https://example.invalid/"}),
     ] {
         assert!(lab.local(invalid).is_err());
@@ -161,19 +162,17 @@ fn interrupted_send_reuses_encrypted_code_and_never_retries_on_its_own() {
     let post = |action: Action, body: &[u8]| -> Res<(u16, Vec<u8>)> {
         assert!(matches!(action, Action::Send));
         let request: V = serde_json::from_slice(body).unwrap();
-        assert!(
-            request
-                .as_object()
-                .unwrap()
-                .keys()
-                .all(|k| matches!(k.as_str(), "kind" | "title" | "body" | "code" | "accept"))
-        );
+        assert!(request.as_object().unwrap().keys().all(|k| matches!(
+            k.as_str(),
+            "product" | "kind" | "title" | "body" | "code" | "accept"
+        )));
+        assert_eq!(request["product"], "studio");
         let mut issued = calls.borrow_mut();
         issued.push(request["code"].clone());
         if issued.len() == 1 {
             return Err("模拟收件后断线".into());
         }
-        Ok((201,serde_json::to_vec(&json!({"ok":true,"id":"CS-1234567890abcdef","status":"received","message":"","updatedAt":now(),"body":"模拟多余字段"})).unwrap()))
+        Ok((201,serde_json::to_vec(&json!({"ok":true,"product":"studio","id":"CS-1234567890abcdef","status":"received","message":"","updatedAt":now(),"body":"模拟多余字段"})).unwrap()))
     };
     let pending = lab.mock(approved.clone(), &post).unwrap();
     assert_eq!(pending["sent"], false);
@@ -217,8 +216,9 @@ fn untrusted_status_fields_and_other_repository_urls_are_not_forwarded() {
         "https://example.invalid/",
         "https://github.com/qazplm1208-tech/codex-studio/issues/3?q=1",
         "https://github.com/other/repo/issues/3",
+        "https://github.com/qazplm1208-tech/phuket-switch/issues/3",
     ] {
-        let response = json!({"ok":true,"id":"CS-1234567890abcdef","status":"working","updatedAt":now(),"message":"已收到","issueUrl":link});
+        let response = json!({"ok":true,"product":"studio","id":"CS-1234567890abcdef","status":"working","updatedAt":now(),"message":"已收到","issueUrl":link});
         assert!(
             request(
                 &|_, _| Ok((200, serde_json::to_vec(&response).unwrap())),
@@ -230,6 +230,44 @@ fn untrusted_status_fields_and_other_repository_urls_are_not_forwarded() {
     }
     assert!(!valid_code("FB1-短码"));
     assert!(!valid_code(&format!("FB1-{}", "A".repeat(43))));
+}
+
+#[test]
+fn shared_service_fixes_the_product_and_rejects_cross_product_receipts() {
+    let lab = Lab::new();
+    let code = generate().unwrap();
+    for mut args in [
+        lab.prepare("synthetic.invalid"),
+        json!({"action":"lookup","code":code}),
+        json!({"action":"result","code":code,"result":"open","accept":true}),
+    ] {
+        args["product"] = json!("switch");
+        assert!(
+            lab.mock(args, &|_, _| panic!("页面不能改投其他产品"))
+                .is_err()
+        );
+    }
+    for action in [Action::Send, Action::Lookup, Action::Result] {
+        for product in [
+            json!(null),
+            json!("switch"),
+            json!("Studio"),
+            json!("studio"),
+        ] {
+            let res = request(
+                &|_, req| {
+                    let outbound: V = serde_json::from_slice(req).unwrap();
+                    assert_eq!(outbound["product"], PRODUCT);
+                    let row = json!({"ok":true,"id":"CS-1234567890abcdef","product":product,"status":"working","message":"合成进展","updatedAt":now()});
+                    Ok((200, serde_json::to_vec(&row).unwrap()))
+                },
+                action,
+                json!({}),
+            );
+            assert_eq!(res.is_ok(), product == PRODUCT);
+        }
+    }
+    assert!(storage::read(&lab.ctx).unwrap().receipts.is_empty());
 }
 
 #[test]
@@ -262,7 +300,9 @@ fn local_worker_roundtrip() {
         std::env::var_os("STUDIO_QA_FEEDBACK_WORKER").expect("请指定本次内存站点脚本。"),
     );
     assert!(
-        script.is_absolute() && script.ends_with("original-ui/sites/feedback/tests/preview.mjs")
+        script.is_absolute()
+            && (script.ends_with("original-ui/sites/feedback/tests/preview.mjs")
+                || script.ends_with("original-ui/shared-feedback-v2/tests/preview.mjs"))
     );
     assert!(crate::plain(&script));
     let mut cmd = Command::new("node.exe");
@@ -323,12 +363,14 @@ fn local_worker_roundtrip() {
     };
     let result = lab.mock(lab.prepare("synthetic.invalid"), &post).unwrap();
     assert_eq!(result["sent"], true);
+    assert_eq!(result["product"], PRODUCT);
     let code = string(&result["code"]);
     assert!(valid_code(code));
     let query = lab
         .mock(json!({"action":"lookup","code":code}), &post)
         .unwrap();
     assert_eq!(query["status"], "received");
+    assert_eq!(query["product"], PRODUCT);
     assert!(query.get("body").is_none() && query.get("code").is_none());
     for outcome in ["resolved", "open"] {
         let row = lab
@@ -338,6 +380,7 @@ fn local_worker_roundtrip() {
             )
             .unwrap();
         assert_eq!(row["status"], outcome);
+        assert_eq!(row["product"], PRODUCT);
     }
     assert!(
         lab.mock(json!({"action":"lookup","code":generate().unwrap()}), &post)

@@ -193,6 +193,7 @@ impl Letter {
                 && (self.body.starts_with("https://") || self.body.starts_with("http://"))
     }
     pub fn digest(&self, service: &str) -> String {
+        // 保留 Studio 旧凭条的产品标识，服务升级后仍复用原本的查询码。
         digest(
             json!([
                 "studio.feedback.v1",
