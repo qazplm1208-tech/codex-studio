@@ -33,12 +33,13 @@
   const $ = id => root && root.getElementById(id)
   const active = () => Boolean(host && host.isConnected && root && main && main.isConnected)
   const call = (name, args) => new Promise((resolve, reject) => {
-    if (!active() || held.size >= 8) return reject(Error('操作较多，请稍后重试。'))
+    const persistent = name === 'studio_appearance' && attached
+    if ((!active() && !persistent) || held.size >= 8) return reject(Error('操作较多，请稍后重试。'))
     const id = ++pendingId
     const timer = setTimeout(() => {
       held.delete(id); reject(Error('本机操作超时，请重试。'))
     }, name === 'studio_view' ? 60000 : 1200000)
-    held.set(id, {resolve, reject, timer})
+    held.set(id, {resolve, reject, timer, persistent})
     try { emit(JSON.stringify({id, name, args})) }
     catch (_) { clearTimeout(timer); held.delete(id); reject(Error('本机连接已关闭，请重新打开 Studio。')) }
   })
@@ -50,10 +51,23 @@
     else item.reject(Error(message.error || '本机操作没有完成。'))
   }
   Object.defineProperty(globalThis, pack.reply, {value: reply, configurable: false})
-  const flush = () => {
-    for (const q of held.values()) { clearTimeout(q.timer); q.reject(Error('Studio 页面已关闭。')) }
-    held.clear()
+  const flush = (all = false) => {
+    for (const [id, q] of held) {
+      if (!all && q.persistent) continue
+      clearTimeout(q.timer); q.reject(Error('Studio 页面已关闭。'));held.delete(id)
+    }
   }
+  function isDark() {
+    const el=document.documentElement
+    return el.classList.contains('dark') || el.dataset.theme==='dark' || getComputedStyle(el).colorScheme==='dark'
+  }
+  const appearance = (
+    __STUDIO_APPEARANCE__
+  )({
+    css:pack.backgroundCss, get:$, dark:isDark,
+    send:action=>call('studio_appearance',{action}),
+    mark:applied=>host?.toggleAttribute('data-studio-glass',applied)
+  })
   const toast = text => {
     if (!text || !active()) return
     clearTimeout(toastTimer)
@@ -245,6 +259,7 @@
           layout(revisions, data.revisions)
           const title = main.querySelector('.title')
           if (title) title.after(revisions); else main.prepend(revisions)
+          appearance.render()
         }
         let target = key ? $(key) : null
         if (enhanced && navFocused && changed) target = $('nav').querySelector('[aria-current=page]') || $('actions').querySelector('.current')
@@ -383,8 +398,12 @@
           pendingLabel = node.textContent
           node.textContent = a.call === 'studio_continue' ? '正在创建…' : '正在打开…'
         }
-        const result=await call(a.call,args)
+        const result=a.call === 'studio_appearance' ? await appearance.update(args.action) : await call(a.call,args)
         if (host!==view || !active()) return
+        if (a.call === 'studio_appearance') {
+          toast(result.notice)
+          return
+        }
         if (opening) {
           if (result.created) {
             // 写入已成功，后续重试只能再次打开，绝不能重复创建。
@@ -403,7 +422,9 @@
     } catch (err) {
       if (host!==view || !active()) return
       if (node.type === 'checkbox') node.checked=node.defaultChecked
-      if (enhanced && ['studio_open','studio_continue'].includes(a.call)) {
+      if (a.call === 'studio_appearance') {
+        status(err.message)
+      } else if (enhanced && ['studio_open','studio_continue'].includes(a.call)) {
         status(err.message, a.call === 'studio_open' || created ? () => act(node) : null)
       } else toast(err.message)
       if (a.setting || a.call === 'studio_revision') await render(route,state,true)
@@ -420,9 +441,7 @@
   }
   function setTheme() {
     if (!host) return
-    const e=document.documentElement, s=getComputedStyle(e)
-    const dark=e.classList.contains('dark') || e.dataset.theme==='dark' || s.colorScheme==='dark'
-    host.dataset.theme=dark?'dark':'light'
+    host.dataset.theme=isDark()?'dark':'light'
     host.style.colorScheme=host.dataset.theme
   }
   const themeWatch=new MutationObserver(setTheme)
@@ -460,7 +479,7 @@
     slot.append(host);slot.setAttribute(on,'')
     document.getElementById('root')?.setAttribute('data-studio-open','')
     entry.setAttribute('aria-current','page');entry.setAttribute('aria-expanded','true')
-    setTheme();themeWatch.observe(document.documentElement,{attributes:true,attributeFilter:['class','style','data-theme']})
+    setTheme();appearance.render();themeWatch.observe(document.documentElement,{attributes:true,attributeFilter:['class','style','data-theme']})
     abort=new AbortController()
     const signal=abort.signal
     avoidOverlay(signal)
@@ -577,6 +596,7 @@
     if(!attached) {
       attached=true
       emit(JSON.stringify({id:0,name:'mounted',args:{}}))
+      appearance.start()
       const visibility=()=>emit(JSON.stringify({id:0,name:'visibility',args:{hidden:document.hidden}}))
       visibility()
       document.addEventListener('visibilitychange', visibility)
@@ -587,7 +607,7 @@
   }
   if (document.documentElement) mount()
   else document.addEventListener('DOMContentLoaded',mount,{once:true})
-  window.addEventListener('pagehide',()=>{leave(false);navWatch.disconnect()},{once:true})
-  window.addEventListener('pageshow',e=>{if(e.persisted)mount()})
+  window.addEventListener('pagehide',()=>{leave(false);appearance.stop();flush(true);navWatch.disconnect()})
+  window.addEventListener('pageshow',e=>{if(e.persisted){mount();if(attached)appearance.start()}})
   return true
 })()

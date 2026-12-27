@@ -25,6 +25,7 @@
 .studio-caption{font-size:var(--body);font-weight:600;gap:4px}
 .studio-caption button{color:var(--muted)}
 .studio-top .actions{margin:0;gap:2px}
+.appearance-actions{margin-top:10px}
 #progress{min-width:0;margin-inline:12px;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
 #status-line{display:flex;align-items:center;flex-wrap:wrap;gap:8px;flex:none;margin:0 14px 6px;padding:8px 12px;border-radius:10px;background:var(--soft);font-size:13px}
 #status-text{min-width:min(100%,165px);flex:1;max-height:5.2em;overflow:auto;user-select:text}
@@ -92,3 +93,19 @@ button[aria-pressed=true]{color:var(--ink)}
  .headline .stat{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:2px 6px}
  .headline .stat strong{grid-column:2;grid-row:1 / 3}
 }
+/* 浅色玻璃只在当前窗口显示图解码完成后启用。固定标签栏单独遮挡滚动正文。 */
+:host([data-studio-glass][data-theme=light]){
+  --bg:rgb(var(--studio-ice) / .67);
+  --card:rgb(var(--studio-ice) / .49);
+  --soft:rgb(var(--studio-ice) / .56);
+  --line:rgb(var(--studio-subtle) / .14);
+  --muted:rgb(var(--studio-subtle));
+  --ink:rgb(var(--studio-foreground));
+  --ring:#7660aa;
+  background:var(--bg);
+  backdrop-filter:blur(18px) saturate(124%);
+}
+:host([data-studio-glass][data-theme=light]) .studio-top{background:transparent}
+:host([data-studio-glass][data-theme=light]) dialog{background:rgb(var(--studio-ice) / .99);backdrop-filter:blur(25px)}
+:host([data-studio-glass][data-theme=light]) .shell>header{background:rgb(249 248 253 / .97);backdrop-filter:blur(30px)}
+:host([data-studio-glass][data-theme=light]) .card{border-color:rgb(var(--studio-ice)/.32);box-shadow:inset 0 1px 0 var(--studio-line-shine),0 3px 10px rgb(var(--studio-shadow)/.05)}

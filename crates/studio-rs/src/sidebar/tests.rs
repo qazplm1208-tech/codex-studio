@@ -35,6 +35,7 @@ fn only_compiled_assets_in_isolated_world() {
     for text in [
         "__STUDIO_PAYLOAD__",
         "__STUDIO_VERSION__",
+        "__STUDIO_APPEARANCE__",
         "http://127.0.0.1",
         "postMessage(",
         "document.cookie",
@@ -49,4 +50,24 @@ fn only_compiled_assets_in_isolated_world() {
     ] {
         assert!(!js.contains(text), "不应包含 {text}")
     }
+}
+
+#[test]
+fn appearance_accepts_only_fixed_local_actions() {
+    for action in ["state", "choose", "enable", "disable", "clear"] {
+        let v = json!({"id":1,"name":"studio_appearance","args":{"action":action}});
+        assert_eq!(decode(&v.to_string()).is_some(), cfg!(feature = "storage"));
+    }
+    for args in [
+        json!({"action":"choose","path":"fake.png"}),
+        json!({"action":"state","extra":true}),
+        json!({"action":"clear","id":"other"}),
+        json!({"action":"set"}),
+        json!({}),
+    ] {
+        let v = json!({"id":1,"name":"studio_appearance","args":args});
+        assert!(decode(&v.to_string()).is_none());
+    }
+    assert_eq!(MAX_RESULT, 640 * 1024);
+    assert_eq!(MAX_REQUEST, 32 * 1024);
 }

@@ -61,6 +61,8 @@ pub fn launch(ctx: &App, cmd: &mut Command, enabled: bool) -> Res<Client> {
 const MAX_FRAME: usize = 2 * 1024 * 1024;
 const MAX_REQUEST: usize = 32 * 1024;
 const MAX_RESULT: usize = 640 * 1024;
+// 仅本机浅色背景的展示图需要更大的出站应答。入站参数和其他页面上限均保持原样。
+const MAX_PICTURE_RESULT: usize = 4 * 1024 * 1024;
 const MAX_PAGES: usize = 8;
 const SIDEBAR: &str = include_str!("../../resources/sidebar.js");
 fn script(binding: &str, reply: &str) -> String {
@@ -72,9 +74,11 @@ fn script(binding: &str, reply: &str) -> String {
         + "\n"
         + include_str!("../../resources/sidebar.css");
     let html = include_str!("../../resources/sidebar.html").replace("__STUDIO_VERSION__", VERSION);
-    SIDEBAR.replace(
+    SIDEBAR.replace("__STUDIO_APPEARANCE__", include_str!("../../resources/sidebar-appearance.js")).replace(
         "__STUDIO_PAYLOAD__",
-        &json!({"binding":binding,"reply":reply,"css":css,"html":html}).to_string(),
+        &json!({"binding":binding,"reply":reply,"css":css,"html":html,
+            "backgroundCss":if cfg!(feature="storage") {include_str!("../../resources/sidebar-appearance.css")} else {""}
+        }).to_string(),
     )
 }
 
@@ -99,6 +103,15 @@ fn decode(text: &str) -> Option<Request> {
                 && req.args["hidden"].is_boolean()
                 && req.args.as_object()?.len() == 1);
         return ok.then_some(req);
+    }
+    if req.name == "studio_appearance" {
+        let allowed = cfg!(feature = "storage")
+            && req.args.as_object()?.len() == 1
+            && matches!(
+                req.args["action"].as_str(),
+                Some("state" | "choose" | "clear" | "enable" | "disable")
+            );
+        return allowed.then_some(req);
     }
     if !matches!(
         req.name.as_str(),
@@ -156,8 +169,9 @@ fn workers(ctx: &App, send: &SyncSender<Signal>, read: bool) -> Res<SyncSender<W
             if !ticket.valid.load(Ordering::Acquire){continue}
             let value=std::panic::catch_unwind(||dispatch(&ctx,&req))
                 .unwrap_or_else(|_|Err("本机操作未完成，请重试。".into()));
+            let limit=if req.name=="studio_appearance"{MAX_PICTURE_RESULT}else{MAX_RESULT};
             let response=match value{
-                Ok(data) if serde_json::to_vec(&data).is_ok_and(|v|v.len()<=MAX_RESULT)=>json!({"id":ticket.id,"ok":true,"data":data}),
+                Ok(data) if serde_json::to_vec(&data).is_ok_and(|v|v.len()<=limit)=>json!({"id":ticket.id,"ok":true,"data":data}),
                 Ok(_)=>json!({"id":ticket.id,"ok":false,"error":"本页数据较多，请缩小范围。"}),
                 Err(e)=>json!({"id":ticket.id,"ok":false,"error":e.chars().take(280).collect::<String>()}),
             };

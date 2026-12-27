@@ -393,6 +393,18 @@ pub(crate) fn revision_controls(ctx: &App) -> String {
         let title = text(&item["title"]);
         let desc = text(&item["description"]);
         let enabled = flag(&item["enabled"]);
+        if id == "V01" {
+            let choose = bind(&json!({"call":"studio_appearance","args":{"action":"choose"}}));
+            let clear = bind(
+                &json!({"call":"studio_appearance","args":{"action":"clear"},
+                "confirm":["移除浅色背景？","将恢复原版外观，并清除本机保存的背景副本。不会删除原图。","移除背景"]}),
+            );
+            let _ = write!(
+                body,
+                r#"<div class="row"><div><h3><label for="revision-V01">V01 · 浅色玻璃背景</label></h3><p id="appearance-info">仅在官方浅色模式下显示。选择图片后立即应用。</p><div class="line appearance-actions"><button class="btn" type="button" id="appearance-choose" {choose}>选择图片…</button><button class="link" type="button" id="appearance-clear" {clear} hidden>移除背景…</button></div></div><label class="switch"><input type="checkbox" role="switch" id="revision-V01" aria-label="浅色玻璃背景" aria-describedby="appearance-info" disabled></label></div>"#
+            );
+            continue;
+        }
         let when = if flag(&item["restart"]) {
             "重启应用后生效。"
         } else {
