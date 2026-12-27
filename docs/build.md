@@ -110,6 +110,19 @@ cargo test --release --locked --manifest-path .\crates\bootstrap-rs\Cargo.toml -
 
 测试只操作新建并登记的便携副本。它在另一个不可见的 Windows 桌面运行旧版客户端和新版向导。第一次确认后，在等待退出时取消，核对旧版和客户端未受影响；第二次在等待时结束测试客户端的专用进程组，核对向导自动装完。随后检查快捷方式、原配置、固定引擎与备份，执行真实回退并卸载样本。测试桌面不切换到前台，不使用日常窗口。启动器与本机操作间的抢占、取消和中断恢复由 `studio-rs` 的 `update_bridge` 单测覆盖。
 
+### c15 原版页面、独立外观与用量等待
+
+```powershell
+$env:LC_RUNTIME_EXE = Join-Path $env:LC_RUN_ROOT 'desktop\resources\app\StudioRuntime.exe'
+node --test tests/sidebar-navigation.cjs tests/sidebar-appearance.cjs
+node --no-warnings tests/resume-preview.cjs
+node --no-warnings tests/usage-page-equivalence.cjs
+cargo test --release --locked --manifest-path crates/studio-rs/Cargo.toml --lib -- --ignored --nocapture actual_process_sampling_survives_nearby_wakes
+cargo test --release --locked --manifest-path crates/studio-rs/Cargo.toml --test usage_screen -- --ignored --nocapture benchmark_screen
+```
+
+预览测试可设置 `STUDIO_C13_ROOT` 指向 c13 隔离载荷，对照笔记正文、字节数和摘要。性能测试启动两个临时运行时，退出其中一个后检查实际峰值及相邻刷新。用量页对照以同一运行时交替开关 B02，读同样的 16,000 条合成有效计数，另混入重复行和异常行。计时范围是本机查询，不含网络和模型生成；逻辑结果字节不是模型输入 Token。外观测试验证首次不加载图片、开启后选择与清除、关闭与深色模式恢复以及对象地址释放。
+
 ### 对话风格与跨版续接
 
 单跑 `node tests/style-contract.cjs` 即可逐字对照[四段英文](../prompts/conversation.en.md)和引擎补丁，检查其余章节、旧模板完整指纹和用量归类。修改指令时，应同步更新这两处和历史指纹，不能把新文字再叠加到旧版上。

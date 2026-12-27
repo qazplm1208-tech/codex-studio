@@ -15,7 +15,7 @@ function main(){
  const files=fs.readdirSync(__dirname).filter(x=>x.endsWith('.cjs')).map(x=>'tests/'+x)
  files.push('crates/studio-rs/resources/host.js','crates/studio-rs/resources/sidebar.js','crates/studio-rs/src/background/snapshot.js')
  for(const f of files)check(process.execPath,['--check',f])
- check(process.execPath,['--test','tests/sidebar-navigation.cjs'])
+ check(process.execPath,['--test','tests/sidebar-navigation.cjs','tests/sidebar-appearance.cjs'])
  const config=path.resolve(process.env.LC_RUN_ROOT||path.join(root,'dist/Codex-0.177.4'))
  const runtime=path.resolve(process.env.LC_RUNTIME_EXE||path.join(config,'desktop/resources/app/StudioRuntime.exe'))
  if(!fs.existsSync(runtime))throw Error('请提供 LC_RUNTIME_EXE 或安装到隔离的 LC_RUN_ROOT')
