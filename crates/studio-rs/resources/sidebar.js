@@ -385,12 +385,12 @@
         if (route==='feedback'){
           const leftPage=changed || !feedbackEnabled || !appearanceReady
           feedback.detach(false,leftPage)
-          if(leftPage)feedbackOrigin=false
         }
         if (view==='feedback' && changed && route)priorPage={route,state,top:scroll.scrollTop}
         if (changed && view!=='feedback')priorPage=null
         layout(main,data.html)
-        if (view==='feedback' && feedbackEnabled && appearanceReady)feedback.mount(feedbackOrigin)
+        // 回答菜单发起的整次访问不记落点；期间从其他页手动再进反馈，仍按普通表单提示。
+        if (view==='feedback' && feedbackEnabled && appearanceReady)feedback.mount(feedbackOrigin && !priorPage)
         const backLabel = view==='feedback' && priorPage ? '返回上一个 Studio 页面' : enhanced && view === 'resume' && next.thread ? '返回接续任务列表' : '返回原页面'
         $('return').setAttribute('aria-label',backLabel)
         $('return').title = backLabel + ' (Esc)'

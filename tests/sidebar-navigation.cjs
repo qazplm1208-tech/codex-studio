@@ -420,3 +420,18 @@ test('F05 其他窗口关闭时立即丢弃落点，重新启用或旧请求迟�
   assert.equal(a.route,'home')
   assert.equal(a.returnPlace,undefined)
 })
+test('F05 回答菜单发起的整次访问都是临时入口，普通入口中的手动切换才记住设置',async()=>{
+  for(const temporary of [true,false]){
+    const a=simulatedWindow()
+    if(!temporary){a.enter();await a.delay()}
+    a.feedbackOrigin=temporary
+    if(temporary){a.enter('feedback');await a.delay()}
+    else await a.render('feedback',{})
+    await a.render('settings',{})
+    await a.render('feedback',{})
+    assert.equal(a.notices.at(-1),'反馈页')
+    await a.render('settings',{})
+    a.leave(true);a.enter();await a.delay()
+    assert.equal(a.route,temporary?'home':'settings')
+  }
+})
