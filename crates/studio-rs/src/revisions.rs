@@ -105,6 +105,14 @@ const CATALOG: &[Entry] = &[
         description: "开启浅色背景后，避免窗口变宽时反而挤压输入框、表格或批准方式。关闭后恢复原来的背景留白。",
         restart: false,
     },
+    #[cfg(feature = "storage")]
+    Entry {
+        id: "F05",
+        default_on: true,
+        title: "记住上次页签",
+        description: "仅当前窗口记住用量、缓存、性能或设置及滚动位置，不保存输入和筛选。重新启动仍从用量打开。",
+        restart: false,
+    },
 ];
 
 fn entry(id: &str) -> Res<&'static Entry> {
@@ -132,6 +140,16 @@ pub fn enabled(ctx: &App, id: &str) -> bool {
     let read = || configured(&settings::original(ctx)?, id);
     read().unwrap_or(false)
 }
+fn effect(item: &Entry) -> &'static str {
+    match item.id {
+        _ if item.restart => "完全退出并重新打开 Studio 后生效。",
+        "V01" | "V02" | "V03" | "F04" => "仅用于浅色窗口。",
+        "F05" => "下次打开 Studio 页时生效。",
+        "B03" => "从下一次读取生效，已发送的内容不改写。",
+        "B04" => "下一次压缩、新会话或重新打开会话后生效。",
+        _ => "下次打开相关页面时生效。",
+    }
+}
 fn describe(_ctx: &App, all: &V) -> Res<V> {
     let mut items = Vec::with_capacity(CATALOG.len());
     for item in CATALOG {
@@ -140,7 +158,7 @@ fn describe(_ctx: &App, all: &V) -> Res<V> {
         let on = on && (item.id != "V01" || crate::appearance::available(_ctx, all));
         items.push(json!({
             "id":item.id, "title":item.title, "description":item.description,
-            "restart":item.restart, "enabled":on,"defaultEnabled":item.default_on
+            "restart":item.restart, "enabled":on,"defaultEnabled":item.default_on,"effect":effect(item)
         }));
     }
     Ok(json!({"items":items,"recovery":RECOVERY}))
@@ -185,17 +203,7 @@ pub(crate) fn change(ctx: &App, id: &str, on: bool) -> Res<V> {
         result = crate::appearance::controls(&all, result)?;
     }
     let action = if on { "已启用" } else { "已关闭" };
-    let effect = if item.restart {
-        "完全退出并重新打开 Studio 后生效。"
-    } else if matches!(id, "V01" | "V02" | "V03" | "F04") {
-        "仅用于浅色窗口。"
-    } else if id == "B03" {
-        "从下一次读取生效，已发送的内容不改写。"
-    } else if id == "B04" {
-        "下一次任务生效。"
-    } else {
-        "下次打开相关页面时生效。"
-    };
+    let effect = effect(item);
     result["notice"] = json!(format!("{id} {}{action}。{effect}", item.title));
     Ok(result)
 }
