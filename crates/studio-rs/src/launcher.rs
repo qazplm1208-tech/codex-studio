@@ -1,7 +1,7 @@
 #![windows_subsystem = "windows"]
 // 原版和备用界面的共同入口。网络检查与固定文件核验并行，慢网不占用首窗等待时间。
 use codex_studio_runtime::{
-    App, Res, V, VERSION, flag, jobs, mkdir, now, official, sidebar, string,
+    App, Res, V, VERSION, flag, jobs, mkdir, now, official, revisions, sidebar, string,
     update_bridge::{self, Wake},
     wide,
 };
@@ -250,6 +250,11 @@ fn requested(args: &[String]) -> Option<&str> {
 fn start() -> Res<()> {
     let app = App::discover()?;
     let args: Vec<_> = env::args().skip(1).collect();
+    if args.first().is_some_and(|v| v == "--revision") {
+        let result = revisions::cli(&app, &args[1..])?;
+        println!("{result}");
+        return Ok(());
+    }
     if let Some(n) = args.iter().position(|s| s == "--studio-maintenance") {
         let arg = args.get(n + 1).ok_or("维护请求不完整。")?;
         if matches!(arg.as_str(), "update" | "window") {
@@ -341,9 +346,10 @@ fn start() -> Res<()> {
         return Ok(());
     }
     let receiver = update_bridge::Receiver::listen(&app);
-    let in_shell =
+    let original =
         matches!(mode, "official" | "dot" | "skydive") && !args.iter().any(|a| a == "--plain-ui");
-    let mut command = official::launch_plan_with_profile(&app, mode, thread, in_shell)?;
+    let in_shell = original && revisions::enabled(&app, "F01");
+    let mut command = official::launch_plan_with_profile(&app, mode, thread, original)?;
     let client = sidebar::launch(&app, &mut command, in_shell)?;
     if normal {
         official::prefetch(&app);
@@ -393,7 +399,9 @@ fn start() -> Res<()> {
 }
 fn main() {
     if let Err(e) = start() {
-        if !env::args().any(|s| s == "--verify-only") {
+        if env::args().nth(1).is_some_and(|s| s == "--revision") {
+            eprintln!("单项回退未完成：{e}");
+        } else if !env::args().any(|s| s == "--verify-only") {
             message(&format!("启动未完成。\n{e}"), MB_ICONERROR);
         }
         std::process::exit(1)

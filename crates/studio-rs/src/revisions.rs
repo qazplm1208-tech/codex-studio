@@ -1,0 +1,198 @@
+//! 单项回退只控制独立功能，不允许恢复已修复的故障、插件注册或旧版权限。
+use crate::{App, Res, V, json, parse_json, settings};
+
+const FIELD: &str = "studioRevisions";
+const BAD_STATE: &str = "单项回退设置格式无效，未覆盖原配置。";
+const BAD_ID: &str = "没有这个迭代编号，请先查看单项回退列表。";
+const HELP: &str = "用法：--revision list、--revision off F01 或 --revision on F01。";
+const RECOVERY: &str = r#"要恢复左侧入口，请在安装目录的 desktop 文件夹中打开 PowerShell，运行 & '.\Codex Studio.exe' --revision on F01，然后完全退出并重新打开 Studio。"#;
+
+struct Entry {
+    id: &'static str,
+    title: &'static str,
+    description: &'static str,
+    restart: bool,
+}
+const CATALOG: &[Entry] = &[
+    Entry {
+        id: "F01",
+        title: "原版窗口内 Studio",
+        description: "关闭后，下次启动不再挂载左侧 Studio 入口。不重新登记旧插件。",
+        restart: true,
+    },
+    Entry {
+        id: "B01",
+        title: "原版窗口调优",
+        description: "关闭后，下次启动使用原版的内存与图形缓存预算，保留已选的资源模式。",
+        restart: true,
+    },
+    Entry {
+        id: "F02",
+        title: "接续与用量易用性",
+        description: "显示会话编号填写说明、标明笔记摘录删节，并为性能曲线标出时间与单位。",
+        restart: false,
+    },
+];
+
+fn entry(id: &str) -> Res<&'static Entry> {
+    CATALOG
+        .iter()
+        .find(|item| item.id == id)
+        .ok_or_else(|| BAD_ID.into())
+}
+fn state(all: &V, item: &Entry) -> Res<bool> {
+    let Some(overrides) = all.get(FIELD) else {
+        return Ok(true);
+    };
+    let Some(data) = overrides.as_object() else {
+        return Err(BAD_STATE.into());
+    };
+    match data.get(item.id) {
+        None => Ok(true),
+        Some(value) => value.as_bool().ok_or_else(|| BAD_STATE.into()),
+    }
+}
+pub fn enabled(ctx: &App, id: &str) -> bool {
+    let read = || state(&settings::original(ctx)?, entry(id)?);
+    read().unwrap_or(false)
+}
+fn describe(all: &V) -> Res<V> {
+    let mut items = Vec::with_capacity(CATALOG.len());
+    for item in CATALOG {
+        let on = state(all, item)?;
+        items.push(json!({
+            "id":item.id, "title":item.title, "description":item.description,
+            "restart":item.restart, "enabled":on
+        }));
+    }
+    Ok(json!({"items":items,"recovery":RECOVERY}))
+}
+pub fn list(ctx: &App) -> Res<V> {
+    describe(&settings::original(ctx)?)
+}
+fn change(ctx: &App, id: &str, on: bool) -> Res<V> {
+    let item = entry(id)?;
+    let bytes = settings::edit(ctx, |all| {
+        // 完整校验所有已知项后再写入，不覆盖未知版本的配置。
+        for known in CATALOG {
+            state(all, known)?;
+        }
+        if state(all, item)? == on {
+            return Ok(());
+        }
+        if on {
+            let flags = all[FIELD].as_object_mut().ok_or(BAD_STATE)?;
+            flags.remove(id);
+            if flags.is_empty() {
+                all.as_object_mut().ok_or(BAD_STATE)?.remove(FIELD);
+            }
+        } else {
+            all[FIELD][id] = V::Bool(false);
+        }
+        Ok(())
+    })?;
+    let mut result = describe(&parse_json(&bytes)?)?;
+    let action = if on { "已启用" } else { "已关闭" };
+    let effect = if item.restart {
+        "完全退出并重新打开 Studio 后生效。"
+    } else {
+        "下次打开相关页面时生效。"
+    };
+    result["notice"] = json!(format!("{id} {}{action}。{effect}", item.title));
+    Ok(result)
+}
+pub(crate) fn sidebar(ctx: &App, args: &V) -> Res<V> {
+    if !args.as_object().is_some_and(|data| data.len() == 2) {
+        return Err("请指定一个迭代编号和开关状态。".into());
+    }
+    let id = args["id"].as_str().ok_or(BAD_ID)?;
+    let on = args["enabled"].as_bool().ok_or("开关状态无效。")?;
+    change(ctx, id, on)
+}
+pub fn cli(ctx: &App, args: &[String]) -> Res<V> {
+    match args {
+        [action] if action == "list" => list(ctx),
+        [action, id] if matches!(action.as_str(), "on" | "off") => change(ctx, id, action == "on"),
+        _ => Err(HELP.into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    fn fixture() -> (tempfile::TempDir, App) {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().to_owned();
+        let app = App {
+            root: root.clone(),
+            home: root.clone(),
+            sqlite: root.clone(),
+            local: root.clone(),
+            store: root,
+        };
+        fs::write(app.prefs(),br#"{"custom":[2,1],"performanceMode":"light","studioRevisions":{"Z01":{"choice":"unknown"}}}"#).unwrap();
+        (temp, app)
+    }
+    #[test]
+    fn switches_are_independent_and_can_restore_the_sidebar_without_a_window() {
+        let (_temp, app) = fixture();
+        let before = settings::original(&app).unwrap();
+        for id in ["F01", "B01", "F02"] {
+            assert!(enabled(&app, id));
+            sidebar(&app, &json!({"id":id,"enabled":false})).unwrap();
+            assert!(!enabled(&app, id));
+            let bytes = fs::read(app.prefs()).unwrap();
+            cli(&app, &["off".to_owned(), id.to_owned()]).unwrap();
+            assert_eq!(fs::read(app.prefs()).unwrap(), bytes);
+        }
+        settings::change(&app, &json!({"set":{"quotaFloor":22}})).unwrap();
+        for (step, id) in ["F01", "F02", "B01"].iter().enumerate() {
+            cli(&app, &["on".to_owned(), id.to_string()]).unwrap();
+            assert!(enabled(&app, id));
+            assert_eq!(enabled(&app, "B01"), step == 2);
+        }
+        let mut after = settings::original(&app).unwrap();
+        assert_eq!(
+            after.as_object_mut().unwrap().remove("quotaFloor").unwrap(),
+            22
+        );
+        assert_eq!(after, before);
+    }
+    #[test]
+    fn invalid_or_busy_settings_are_not_rewritten() {
+        let (_temp, app) = fixture();
+        let original = fs::read(app.prefs()).unwrap();
+        for args in [
+            json!({"id":"F01","enabled":true,"key":1}),
+            json!({"id":"F01","enabled":1}),
+            json!({"id":"../F01","enabled":true}),
+            json!({"id":"F09","enabled":false}),
+        ] {
+            assert!(sidebar(&app, &args).is_err());
+        }
+        assert!(
+            crate::operations::call(
+                &app,
+                "studio_revision",
+                &json!({"id":"F01","enabled":false})
+            )
+            .is_err()
+        );
+        assert!(settings::change(&app, &json!({"set":{"studioRevisions":{"F01":false}}})).is_err());
+        let lock = crate::file_lock(&app.root.join(".studio-settings.lock")).unwrap();
+        assert!(change(&app, "F01", false).is_err());
+        drop(lock);
+        assert_eq!(fs::read(app.prefs()).unwrap(), original);
+        for bad in [
+            r#"{"studioRevisions":null}"#,
+            r#"{"studioRevisions":{"B01":"0"}}"#,
+            "[]",
+        ] {
+            fs::write(app.prefs(), bad).unwrap();
+            assert!(list(&app).is_err());
+            assert!(change(&app, "F01", false).is_err());
+            assert_eq!(fs::read_to_string(app.prefs()).unwrap(), bad);
+        }
+    }
+}

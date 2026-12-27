@@ -390,6 +390,7 @@ pub mod official;
 pub mod operations;
 pub mod page;
 pub mod performance;
+pub mod revisions;
 pub mod routes;
 pub mod sidebar;
 pub mod update_bridge;

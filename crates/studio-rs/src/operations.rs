@@ -107,6 +107,9 @@ pub fn query(ctx: &App, a: &V) -> Res<V> {
 }
 /// 只有本进程原版主框架可请求导航。不接收真实 UUID，不启动第二个窗口。
 pub fn sidebar_call(ctx: &App, name: &str, a: &V) -> Res<V> {
+    if name == "studio_revision" {
+        return crate::revisions::sidebar(ctx, a);
+    }
     #[cfg(feature = "storage")]
     if matches!(name, "studio_open" | "studio_continue") {
         settings::validate(name, a)?;

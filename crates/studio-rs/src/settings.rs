@@ -99,8 +99,22 @@ fn parse(raw: &[u8]) -> Res<(V, V)> {
 pub fn values(ctx: &App) -> Res<V> {
     Ok(parse(&small(ctx.prefs(), 32768)?)?.1)
 }
+pub(crate) fn original(ctx: &App) -> Res<V> {
+    Ok(parse(&small(ctx.prefs(), 32768)?)?.0)
+}
 pub fn change(ctx: &App, args: &V) -> Res<V> {
     validate("studio_settings_update", args)?;
+    let data = edit(ctx, |all| {
+        for (k, v) in args["set"].as_object().ok_or("没有要保存的设置。")? {
+            all[k] = v.clone()
+        }
+        Ok(())
+    })?;
+    Ok(parse(&data)?.1)
+}
+
+/// 偏好与单项回退共享同一个锁、版本检查和写入上限。只修改指定键，保留其他版本的配置。
+pub(crate) fn edit(ctx: &App, apply: impl FnOnce(&mut V) -> Res<()>) -> Res<Vec<u8>> {
     let _guard = LOCK.lock().map_err(|_| "写入设置暂不可用。")?;
     // 跨进程互斥，避免两个原版窗口在同一时刻覆盖对方的设置。
     let p = ctx.prefs();
@@ -108,8 +122,10 @@ pub fn change(ctx: &App, args: &V) -> Res<V> {
     let _handle = crate::file_lock(&lock)?;
     let raw = small(&p, 32768)?;
     let (mut all, _) = parse(&raw)?;
-    for (k, v) in args["set"].as_object().ok_or("没有要保存的设置。")? {
-        all[k] = v.clone()
+    let previous = all.clone();
+    apply(&mut all)?;
+    if previous == all {
+        return Ok(raw);
     }
     let mut data = serde_json::to_vec_pretty(&all).map_err(|_| "保存设置失败。")?;
     data.push(b'\n');
@@ -117,7 +133,7 @@ pub fn change(ctx: &App, args: &V) -> Res<V> {
         return Err("设置过大，未保存。".into());
     }
     atomic(&p, &data, Some(&raw))?;
-    values(ctx)
+    Ok(data)
 }
 pub fn visible(values: &V) -> V {
     json!({"schema":PREFS["schema"],"layout":PREFS["layout"],"values":values})

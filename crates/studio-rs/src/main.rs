@@ -196,6 +196,7 @@ fn cli() -> Res<()> {
     let args: Vec<_> = env::args().skip(1).collect();
     if args.iter().any(|s| s == "--help" || s == "-h") {
         println!("{HELP}");
+        println!("单项回退：revision list、revision off 编号、revision on 编号。");
         return Ok(());
     }
     if args.first().is_some_and(|x| x == "--version") {
@@ -227,6 +228,7 @@ fn cli() -> Res<()> {
     }
     let mut out = io::BufWriter::new(io::stdout().lock());
     let result = match args.first().map(String::as_str) {
+        Some("revision" | "--revision") => codex_studio_runtime::revisions::cli(&app, &args[1..])?,
         Some("usage" | "--usage") => {
             let mut query = usage_args(&args[1..])?;
             let plain = !args.iter().any(|s| s == "--json");
@@ -257,7 +259,7 @@ fn cli() -> Res<()> {
             history::clear(&app)?
         }
         Some("version") => json!({"version":VERSION,"engine":"0.177.4"}),
-        _ => return Err("请指定 mcp、usage、gui 或 backup。".into()),
+        _ => return Err("请指定 mcp、usage、gui、backup 或 revision。".into()),
     };
     serde_json::to_writer(&mut out, &result).map_err(|_| "无法输出本机报告。")?;
     writeln!(&mut out).map_err(|_| "本机管道已关闭。".into())

@@ -537,7 +537,7 @@ pub fn launch_plan_with_profile(
         cmd.env("CODEX_ELECTRON_USER_DATA_PATH", &data)
             .arg(format!("--user-data-dir={}", data.display()));
         // 只调整原版的缓存预算；不降低纹理精度、不改字体或缩放，不禁用 GPU。
-        if tune && !stock {
+        if tune && !stock && crate::revisions::enabled(ctx, "B01") {
             match string(&ctx.config()?["performanceMode"]) {
                 "balanced" => {
                     cmd.arg("--js-flags=--optimize-for-size");
