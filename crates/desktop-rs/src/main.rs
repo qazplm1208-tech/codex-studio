@@ -1,17 +1,14 @@
 #![cfg_attr(not(test), windows_subsystem = "windows")]
-//! Studio 的 Rust 首选窗口。保留原版和早期 Rust 入口，使用同一套本地应用服务。
+//! Studio 的备用原生窗口。只由本机启动器启动，默认入口仍使用官方窗口。
 mod app;
-mod bridge;
 mod icons;
 mod jobs;
 mod legacy;
 mod markdown;
-mod native;
 mod panels;
 mod protocol;
 #[cfg(test)]
 mod tests;
-mod timeline;
 mod view;
 mod voice;
 
@@ -71,14 +68,7 @@ fn fatal(text: &str) {
         );
     }
 }
-static UI_WAKE: std::sync::OnceLock<native::api::Wake> = std::sync::OnceLock::new();
-fn native_wake() {
-    if let Some(w) = UI_WAKE.get() {
-        w.notify()
-    }
-}
 fn main() {
-    let startup = std::time::Instant::now();
     let paths = match protocol::Paths::detect() {
         Ok(p) => p,
         Err(e) => {
@@ -91,16 +81,6 @@ fn main() {
             .filter(|id| protocol::valid(id))
             .map(str::to_owned)
     });
-    if !std::env::args().any(|a| a == "--classic") {
-        let result =
-            bridge::Host::new(paths, id, startup).and_then(|host| native::run(Box::new(host)));
-        if let Err(e) = result {
-            fatal(&format!(
-                "Rust 界面启动失败：{e}。可从开始菜单打开原版界面。"
-            ));
-        }
-        return;
-    }
     let native = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
             .with_title("Codex Studio")

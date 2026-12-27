@@ -1,4 +1,4 @@
-# c14 安装与回退验收。仅向新建的便携测试目录安装，不接受已有用户安装目录。
+# c13 安装与回退验收。仅向新建的便携测试目录安装，不接受已有用户安装目录。
 # smoke 保留可测的独立副本；cleanup 只运行同一份已核验的测试卸载器。
 [CmdletBinding()]
 param(
@@ -55,13 +55,11 @@ if($Mode -ne 'cleanup'){
     if($Mode -eq 'rollback'){
         if(!$Previous){throw '回退验收需要指定上一正式版。'}
         $previousFile=(Resolve-Path -LiteralPath $Previous).Path
-        if((Split-Path -Leaf $previousFile) -cnotmatch '^Codex-Studio-Setup-(0\.177\.4-c(?:[6789]|1[0123]))-x64\.exe$'){
-            throw '只接受 c6、c7、c8、c9、c10、c11、c12 或 c13 正式安装器。'
+        if((Split-Path -Leaf $previousFile) -cnotmatch '^Codex-Studio-Setup-(0\.177\.4-c(?:[6789]|1[012]))-x64\.exe$'){
+            throw '只接受 c6、c7、c8、c9、c10、c11 或 c12 正式安装器。'
         }
         $previousVersion=$Matches[1]
-        $previousDigest=if($previousVersion -eq '0.177.4-c13'){
-            'dcb87b8a28a624a5095b1dfa0eb183c3d361ee99a4b9766533fe6485e2a2a00c'
-        }elseif($previousVersion -eq '0.177.4-c12'){
+        $previousDigest=if($previousVersion -eq '0.177.4-c12'){
             '8bec1bf08a5beb9689afec022924497855c6cf18a8419001b8b773803dfb8ea7'
         }elseif($previousVersion -eq '0.177.4-c11'){
             '9e2f9d05241770953e68e50a2b9ba3f980fecc676e9fd110bd3bfbfa6ec1522e'
@@ -245,7 +243,7 @@ function Test-RustInstalledComponents {
     if($mcp.command -ne "$ui\StudioRuntime.exe" -or $mcp.args.Count -ne 1 -or $mcp.args[0] -cne 'mcp' -or
         $mcp.cwd -ne "$destination\desktop" -or $mcp.env.ELECTRON_RUN_AS_NODE){throw '原生插件必须使用最终安装路径和 mcp 子命令。'}
     $shell=New-Object -ComObject WScript.Shell
-    foreach($pair in @(@('Codex Studio','--rust'),@('原版界面（备用）','--official'),@('Skydive','--skydive'),@('更新 Codex Studio','--studio-maintenance update'))){
+    foreach($pair in @(@('Codex Studio','--official'),@('自制界面（备用）','--custom'),@('Skydive','--skydive'),@('更新 Codex Studio','--studio-maintenance update'))){
         $file=Join-Path $destination ($pair[0]+'.lnk')
         Confirm-RustPlainPath $file
         $link=$shell.CreateShortcut($file)
@@ -254,9 +252,7 @@ function Test-RustInstalledComponents {
     $p=Start-Process -FilePath "$destination\desktop\Codex Studio.exe" -ArgumentList @('--official','--verify-only') -WindowStyle Hidden -Environment $envTrial -WorkingDirectory $destination -Wait -PassThru -RedirectStandardOutput "$trial\verify-out.log" -RedirectStandardError "$trial\verify-err.log"
     if($p.ExitCode){throw "Rust 启动器离线验证失败，返回码 $($p.ExitCode)。"}
     Write-Output '界面来源、46 个固定文件、6 个覆盖项、两个专用服务、7 个原生辅助程序、MCP 入口和四个快捷方式（含独立更新）通过。'
-    $p=Start-Process -FilePath "$destination\desktop\Codex Studio.exe" -ArgumentList @('--rust','--verify-only') -WindowStyle Hidden -Environment $envTrial -WorkingDirectory $destination -Wait -PassThru
-    if($p.ExitCode){throw 'Rust 主窗口组件只读核验失败。'}
-    Write-Output 'Rust 主界面与官方备用窗口 --verify-only 均通过，未进入真实聊天。'
+    Write-Output 'Rust 启动器 --official --verify-only 通过，未进入真实聊天。'
 }
 
 function Remove-IsolatedStudio([string]$ExpectedVersion,[string]$RecordedHash){
@@ -414,7 +410,7 @@ if($Mode -eq 'smoke'){
         throw '回退后的配置、旧版插件清单或启动器不一致。'
     }
     $restored=(Get-Content -LiteralPath "$destination\$pluginFile" -Raw|ConvertFrom-Json).mcpServers.codex_studio_ui
-    if($previousVersion -in '0.177.4-c8','0.177.4-c9','0.177.4-c10','0.177.4-c11','0.177.4-c12','0.177.4-c13'){
+    if($previousVersion -in '0.177.4-c8','0.177.4-c9','0.177.4-c10','0.177.4-c11','0.177.4-c12'){
         if($restored.command -ne "$destination\$appModules\StudioRuntime.exe" -or
            $restored.args.Count -ne 1 -or $restored.args[0] -cne 'mcp' -or
            $restored.cwd -ne "$destination\desktop" -or $restored.env.ELECTRON_RUN_AS_NODE -or

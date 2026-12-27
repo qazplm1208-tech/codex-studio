@@ -190,8 +190,6 @@ pub struct Model {
 }
 #[derive(Default)]
 pub struct Message {
-    pub images: Vec<PathBuf>,
-    pub detail: Option<crate::timeline::Detail>,
     pub formatted: std::cell::OnceCell<crate::markdown::Document>,
     pub height: std::cell::Cell<(f32, f32)>,
     pub id: String,
@@ -260,8 +258,6 @@ pub enum Job {
     Panel(bool),
     AddProject(PathBuf),
     Read(String, bool),
-    Timeline(crate::timeline::Query),
-    Retire(String),
     Resolve(String),
     Rename(String, String),
     Archive(String, bool),
@@ -285,7 +281,6 @@ pub struct Studio {
     pub events: mpsc::Receiver<Event>,
     pub engine: Client,
     pub online: bool,
-    pub timeline: crate::timeline::Timeline,
     pub seq: u64,
     pub pending: HashMap<u64, Pending>,
     pub preferences: Preferences,
@@ -526,18 +521,6 @@ impl Message {
             id,
             kind: kind.to_owned(),
             title,
-            images: if kind == "userMessage" {
-                v["content"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter(|v| v["type"] == "localImage")
-                    .filter_map(|v| v["path"].as_str().map(PathBuf::from))
-                    .take(12)
-                    .collect()
-            } else {
-                Vec::new()
-            },
             text: message,
             pending,
             ..Default::default()
@@ -597,7 +580,6 @@ impl Studio {
             preferences,
             initializing: initial,
             online: false,
-            timeline: Default::default(),
             seq: 0,
             pending: HashMap::new(),
             selected: Target::default(),
@@ -659,7 +641,7 @@ impl Studio {
         app
     }
     fn handshake(&mut self) {
-        self.rpc("initialize",json!({"clientInfo":{"name":"codex_studio_local","title":"Codex Studio","version":"0.177.4"},"capabilities":{"experimentalApi":true}}),Job::Init);
+        self.rpc("initialize",json!({"clientInfo":{"name":"codex_studio_local","title":"Codex 自制界面","version":"0.177.4"},"capabilities":{"experimentalApi":true}}),Job::Init);
     }
     pub fn toast(&mut self, msg: impl Into<String>) {
         self.toast = Some((msg.into(), Instant::now() + Duration::from_secs(4)));
@@ -1030,7 +1012,6 @@ impl Studio {
                 },
                 access: String::new(),
             });
-        self.timeline.invalidate();
         self.history_cursor.clear();
         self.messages.clear();
         self.plan.clear();
@@ -1054,10 +1035,6 @@ impl Studio {
         }
     }
     pub fn load_history(&mut self, more: bool) {
-        if self.timeline.native {
-            self.begin_page(more);
-            return;
-        }
         if !self.online || self.loading || self.selected.id.is_empty() {
             return;
         }
@@ -1161,7 +1138,6 @@ impl Studio {
             }
             return;
         }
-        self.timeline.sent();
         let send = Submission {
             target: self.selected.clone(),
             options: self.options.clone(),
@@ -1232,8 +1208,6 @@ impl Studio {
         send.params["threadId"] = json!(id);
         let params = send.params.take();
         self.submitted.insert(id.clone());
-        self.timeline.in_transit = Some(Instant::now());
-        self.timeline.accepted = Some(id.clone());
         self.rpc("turn/start", params, Job::Sending);
     }
 
@@ -1261,11 +1235,6 @@ impl Studio {
                 self.online = false;
                 self.engine.stop();
                 self.error = why;
-            }
-            Job::Timeline(q) => self.failed_page(q, why),
-            Job::Retire(id) => {
-                // 取消订阅失败不把该线程误当作已连接，下一次发送将重新核对策略。
-                self.timeline.pulse.remove(&id);
             }
             Job::Read(id, _) => {
                 if id == self.selected.id {
@@ -1309,9 +1278,7 @@ impl Studio {
     fn finished_send(&mut self) {
         if let Some(sub) = self.inflight.take() {
             if self.selected.key() == sub.origin {
-                if self.draft.text == sub.draft.text && self.draft.files == sub.draft.files {
-                    self.draft = Draft::default();
-                }
+                self.draft = Draft::default();
                 if self.selected.id != sub.target.id {
                     self.selected = sub.target.clone();
                     self.navigation.truncate(self.index + 1);
@@ -1520,10 +1487,6 @@ impl Studio {
                     true,
                 );
             }
-            Job::Timeline(q) => self.received_page(q, value),
-            Job::Retire(id) => {
-                self.timeline.pulse.remove(&id);
-            }
             Job::Read(id, more) => {
                 if id != self.selected.id {
                     return;
@@ -1658,12 +1621,6 @@ impl Studio {
                 self.send_turn(id);
             }
             Job::Sending => {
-                if let Some(start) = self.timeline.in_transit.take() {
-                    self.timeline.mark(
-                        codex_studio_runtime::performance::Mark::Accepted,
-                        start.elapsed(),
-                    );
-                }
                 if let Some(d) = self.inflight.as_ref()
                     && value["turn"]["status"] == "inProgress"
                 {
@@ -1745,10 +1702,6 @@ impl Studio {
                 self.receive_limits(p)
             }
             "serverRequest/resolved" => self.approvals.retain(|q| q.msg["id"] != p["requestId"]),
-            "thread/closed" => {
-                self.loaded.remove(id);
-                self.timeline.pulse.remove(id);
-            }
             "thread/started" => {
                 if let Some(t) = Topic::from(&p["thread"]) {
                     self.upsert(t);
@@ -1814,11 +1767,6 @@ impl Studio {
                 }
             }
             "item/started" | "item/completed" => {
-                if field(&p["item"], "type") == "agentMessage"
-                    && !field(&p["item"], "text").is_empty()
-                {
-                    self.timeline.first_text(id);
-                }
                 if let Some(it) = Message::from(&p["item"], method == "item/started") {
                     self.merge(it);
                 }
@@ -1826,9 +1774,6 @@ impl Studio {
             "item/agentMessage/delta" | "item/plan/delta" | "item/commandExecution/outputDelta" => {
                 let key = field(p, "itemId");
                 let delta = field(p, "delta");
-                if method == "item/agentMessage/delta" && !delta.is_empty() {
-                    self.timeline.first_text(id)
-                }
                 let cmd = method.ends_with("outputDelta");
                 if let Some(it) = self.messages.iter_mut().rev().find(|r| r.id == key) {
                     it.formatted.take();
@@ -1950,8 +1895,6 @@ impl Studio {
                     self.pending.clear();
                     self.approvals.clear();
                     self.active.clear();
-                    self.timeline.invalidate();
-                    self.timeline.pulse.clear();
                     self.loaded.clear();
                     self.inflight = None;
                     self.submitted.clear();
@@ -1960,7 +1903,6 @@ impl Studio {
                     self.cancel_voice();
                     self.error = reason.into();
                 }
-                Event::Board(pulse) => self.timeline.pulse(pulse),
                 Event::Pipe(data) => self.message(data),
                 Event::Archive(result) => {
                     let _ = self.engine.write(result);
@@ -1978,21 +1920,15 @@ impl Studio {
             }
             changed = true;
             if clock.elapsed() > Duration::from_millis(7) {
-                if self.timeline.native {
-                    crate::native_wake();
-                }
                 self.ctx.request_repaint();
                 break;
             }
         }
-        self.timeline.dirty |= changed;
-        self.idle_cleanup(clock);
         if changed && self.scroll {
             self.ctx.request_repaint();
         }
         let now = Instant::now();
         if self.toast.as_ref().is_some_and(|t| now >= t.1) {
-            self.timeline.dirty = true;
             self.toast = None;
         }
         if self.need_save.is_some_and(|t| now >= t) {
@@ -2012,7 +1948,6 @@ impl Studio {
             .collect::<Vec<_>>();
         for key in expired {
             if let Some(t) = self.pending.remove(&key) {
-                self.timeline.dirty = true;
                 self.failed(t.job, "本机请求超时，请核对会话状态再重试。".into());
             }
         }

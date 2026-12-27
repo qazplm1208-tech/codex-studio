@@ -21,7 +21,7 @@ function row(n,opts={}){
  return {v:1,at:Date.now()-120000+n,thread:'1'.repeat(32),turn:'2'.repeat(32),root:'3'.repeat(32),
   response:key('response','test-'+n),client:'official',role:'main',model:main,effort:'low',kind:'sample',
   input,cached:Math.min(input,7300),write:0,output,reasoning:Math.min(output,25),total:input+output,
-  template:'v3',tier:'default',build:'0.177.4-c14',incomplete:false,...opts}
+  template:'v3',tier:'default',build:'0.177.4-c13',incomplete:false,...opts}
 }
 class Runtime{
  constructor(label,options={}){

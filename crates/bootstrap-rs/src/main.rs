@@ -358,7 +358,7 @@ fn execute(o: &Options) -> Result<()> {
         let launcher = o.target.join("desktop").join("Codex Studio.exe");
         Command::new(launcher)
             .current_dir(&o.target)
-            .arg("--rust")
+            .arg("--official")
             .spawn()
             .map_err(|_| {
                 Failure::new(

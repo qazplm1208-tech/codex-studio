@@ -247,19 +247,7 @@ impl<'a> Service<'a> {
                 if attempted || completed > 0 {
                     slot.last = Last::default()
                 }
-                // 选项刚关闭时在返回拒绝结果前释放已有实例，不能让后续错误请求一直重置空闲时钟。
-                let disabled = self.ctx.config().map_or(true, |c| {
-                    c[if a.web() {
-                        "backgroundWeb"
-                    } else {
-                        "backgroundControls"
-                    }] != true
-                });
-                if disabled && !a.web() {
-                    let _ = authorization::clear(self.ctx, &self.session);
-                }
-                if disabled
-                    || e.contains("弹窗")
+                if e.contains("弹窗")
                     || e.contains("浏览器响应超时")
                     || e.contains("浏览器连接已断开")
                 {

@@ -56,7 +56,7 @@ async function main(){
           assert.equal((await w.call('read',{revision:bottom.data.revision})).data.full,true)
           lab.settings({backgroundWeb:false})
           assert.equal((await w.call('read')).ok,false)
-          // 收到拒绝后就应完成清理，不接受靠下一轮心跳碰巧通过。
+          await pause(1250)
           assert.equal(profiles().length,0)
           lab.settings({backgroundWeb:true,snapshotDelta:true})
         }else if(mode==='idle'){

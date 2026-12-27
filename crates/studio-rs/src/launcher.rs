@@ -247,23 +247,6 @@ fn requested(args: &[String]) -> Option<&str> {
         .find_map(|v| v.strip_prefix("--studio-thread="))
         .filter(|v| v.len() == 36 && uuid::Uuid::parse_str(v).is_ok())
 }
-/// 无参数和 --rust 首选 Direct2D；--custom 保留原先手工创建的经典 Rust 入口。
-fn select_ui(args: &[String]) -> (&'static str, bool) {
-    for (name, flag) in [
-        ("official", "--official"),
-        ("skydive", "--skydive"),
-        ("dot", "--dot"),
-        ("stock", "--stock"),
-    ] {
-        if args.iter().any(|v| v == flag) {
-            return (name, false);
-        }
-    }
-    (
-        "custom",
-        args.iter().any(|s| s == "--custom" || s == "--classic"),
-    )
-}
 fn start() -> Res<()> {
     let app = App::discover()?;
     let args: Vec<_> = env::args().skip(1).collect();
@@ -288,7 +271,10 @@ fn start() -> Res<()> {
         let _ = jobs::worker(&app, arg);
         return Ok(());
     }
-    let (mode, classic) = select_ui(&args);
+    let mode = ["custom", "skydive", "dot", "stock"]
+        .into_iter()
+        .find(|s| args.iter().any(|x| x == &format!("--{s}")))
+        .unwrap_or("official");
     let thread = requested(&args);
     let custom = mode == "custom";
     let verify = args.iter().any(|x| x == "--verify-only");
@@ -356,9 +342,6 @@ fn start() -> Res<()> {
     }
     let receiver = update_bridge::Receiver::listen(&app);
     let mut command = official::launch_plan(&app, mode, thread)?;
-    if classic {
-        command.arg("--classic");
-    }
     let client = start_child(&mut command)?;
     if normal {
         official::prefetch(&app);
@@ -429,15 +412,6 @@ mod tests {
         ));
         tx.send(1).unwrap();
         assert_eq!(rx.recv().unwrap(), 1)
-    }
-    #[test]
-    fn primary_and_fallback() {
-        assert_eq!(select_ui(&[]), ("custom", false));
-        assert_eq!(select_ui(&["--rust".into()]), ("custom", false));
-        assert_eq!(select_ui(&["--custom".into()]), ("custom", true));
-        for original in ["official", "skydive", "dot", "stock"] {
-            assert_eq!(select_ui(&[format!("--{original}")]), (original, false));
-        }
     }
     #[test]
     fn thread_links() {

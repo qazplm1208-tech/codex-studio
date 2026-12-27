@@ -331,7 +331,7 @@ dependencies = [
 
 [[package]]
 name = "codex-studio-runtime"
-version = "0.177.4-c14"
+version = "0.177.4-c13"
 dependencies = [
  "base64",
  "chrono",
@@ -345,7 +345,6 @@ dependencies = [
  "sha2",
  "studio-archive",
  "studio-release",
- "studio-storage",
  "tempfile",
  "url",
  "uuid",
@@ -2438,13 +2437,11 @@ dependencies = [
 name = "studio-desktop"
 version = "0.177.4"
 dependencies = [
- "arboard",
  "chrono",
  "codex-studio-runtime",
  "crc32c",
  "eframe",
  "hex",
- "image",
  "pulldown-cmark",
  "regex",
  "rfd",
@@ -2455,8 +2452,6 @@ dependencies = [
  "tempfile",
  "url",
  "uuid",
- "windows",
- "windows-numerics",
  "windows-sys 0.61.2",
 ]
 
@@ -2468,24 +2463,6 @@ dependencies = [
  "sha2",
  "uuid",
  "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "studio-storage"
-version = "0.177.4"
-dependencies = [
- "chrono",
- "hex",
- "regex",
- "rusqlite",
- "serde",
- "serde_json",
- "sha2",
- "studio-archive",
- "uuid",
- "windows-sys 0.61.2",
- "zeroize",
- "zstd",
 ]
 
 [[package]]

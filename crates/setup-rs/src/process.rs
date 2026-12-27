@@ -481,68 +481,7 @@ fn ready_log(text: &[u8]) -> bool {
     })
 }
 
-// 冷启动遇到系统繁忙或安全软件扫描时，前 28 秒并不总能完成握手。
-// 启动和一次重试共用等待窗口；每次都要核对签名、版本、父进程、作业和命令行。
-const SLOW_PROBE: Duration = Duration::from_secs(20);
-const PROBE_BUDGET: Duration = Duration::from_secs(90);
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Handshake {
-    Waiting,
-    Verified,
-    Stopped,
-    Silent,
-    NoLocalConnection,
-    IdentityMissing,
-}
-fn handshake(elapsed: Duration, alive: bool, output: bool, local: bool, owned: bool) -> Handshake {
-    if !alive {
-        return Handshake::Stopped;
-    }
-    if local && owned {
-        return Handshake::Verified;
-    }
-    if elapsed < PROBE_BUDGET {
-        return Handshake::Waiting;
-    }
-    if local {
-        Handshake::IdentityMissing
-    } else if output {
-        Handshake::NoLocalConnection
-    } else {
-        Handshake::Silent
-    }
-}
-fn probe_log(path: &Path, buf: &mut Vec<u8>) -> bool {
-    use std::io::{Seek, SeekFrom};
-    let Ok(mut file) = File::open(path) else {
-        return false;
-    };
-    const WINDOW: u64 = 2 * 1024 * 1024;
-    let len = file.metadata().map_or(0, |m| m.len());
-    buf.clear();
-    if len > WINDOW && file.seek(SeekFrom::Start(len - WINDOW)).is_err() {
-        return false;
-    }
-    if file.take(WINDOW).read_to_end(buf).is_err() {
-        return false;
-    }
-    // 从文件尾部读取时不信任被截断首行。
-    let start = if len > WINDOW {
-        buf.iter()
-            .position(|b| *b == b'\n')
-            .map_or(buf.len(), |n| n + 1)
-    } else {
-        0
-    };
-    ready_log(&buf[start..])
-}
-
 pub fn probe(dir: &Path) -> Result<()> {
-    probe_with_status(dir, |_| {})
-}
-
-fn checked_probe_paths(dir: &Path) -> Result<(PathBuf, PathBuf)> {
     let root = parent(dir)?;
     let isolated = files::special(dir, ".studio-stage-", 16)
         || (files::special(dir, ".cs-ui-", 12) && files::special(root, ".cs-new-", 12));
@@ -566,91 +505,42 @@ fn checked_probe_paths(dir: &Path) -> Result<(PathBuf, PathBuf)> {
     )?;
     let exe = under(dir, "ChatGPT.exe")?;
     crate::package::components(dir)?;
-    Ok((exe, native))
-}
-
-// 仅对独立窗口在握手前自行退出的情形重试一次。归属不符或持续无响应时绝不重新计时。
-fn retry_stopped(status: Handshake, local: bool, tried: bool, elapsed: Duration) -> bool {
-    status == Handshake::Stopped
-        && !local
-        && !tried
-        && elapsed < PROBE_BUDGET - Duration::from_secs(5)
-}
-
-pub fn probe_with_status(dir: &Path, mut report: impl FnMut(&str)) -> Result<()> {
-    let mut paths = checked_probe_paths(dir)?;
     let scope = files::local_root()?.join("CodexPinned-0.177.4");
-    let begin = Instant::now();
-    let mut tried = false;
-    let mut slow = false;
-    loop {
-        // 每次使用新的私有目录和作业；不能把旧窗口的日志与新服务拼成一次成功握手。
-        let (exe, native) = &paths;
-        let profile = scope.join(format!("probe-{}", files::uuid(32)));
-        platform::private_dir(&profile, false)?;
-        let result = (|| -> Result<(Handshake, bool)> {
-            let window = Probe::launch(exe, &profile, native)?;
-            let log = profile.join("client.txt");
-            let mut buf = Vec::new();
-            let mut saw_output = false;
-            let mut local = false;
-            let status = loop {
-                thread::sleep(Duration::from_millis(if slow { 600 } else { 250 }));
-                let alive = match unsafe { WaitForSingleObject(window.process.0, 0) } {
-                    WAIT_TIMEOUT => true,
-                    WAIT_OBJECT_0 => false,
-                    _ => return Err(win_error("确认独立验证窗口状态")),
-                };
-                if !local {
-                    local = probe_log(&log, &mut buf);
-                    saw_output |= !buf.is_empty();
-                }
-                let matched = alive && local && window.connected(native, exe)?;
-                let state = handshake(begin.elapsed(), alive, saw_output, local, matched);
-                if state != Handshake::Waiting {
-                    break state;
-                }
-                if !slow && begin.elapsed() >= SLOW_PROBE {
-                    slow = true;
-                    report(
-                        "本机首次启动较慢，正在等待独立验证窗口与 0.177.4 服务完成连接。请保留此向导。",
-                    );
-                }
-            };
-            window.stop()?;
-            Ok((status, local))
-        })();
-        for _ in 0..5 {
-            if files::discard(&profile, &scope, "probe-", 32).is_ok() || !profile.exists() {
+    let profile = scope.join(format!("probe-{}", files::uuid(32)));
+    platform::private_dir(&profile, false)?;
+    let result = (|| -> Result<()> {
+        let window = Probe::launch(&exe, &profile, &native)?;
+        let begin = Instant::now();
+        let log = profile.join("client.txt");
+        let mut confirmed = false;
+        while begin.elapsed() <= Duration::from_secs(28) {
+            thread::sleep(Duration::from_millis(330));
+            if unsafe { WaitForSingleObject(window.process.0, 0) } != WAIT_TIMEOUT {
                 break;
             }
-            thread::sleep(Duration::from_millis(240));
-        }
-        let (status, local) = result?;
-        if retry_stopped(status, local, tried, begin.elapsed()) && !profile.exists() {
-            tried = true;
-            report("独立验证窗口提前退出。正在重新核验组件并用新临时目录重试一次，请保留此向导。");
-            thread::sleep(Duration::from_millis(400));
-            paths = checked_probe_paths(dir)?;
-            if begin.elapsed() < PROBE_BUDGET {
-                continue;
+            let mut buf = Vec::new();
+            if let Ok(output) = File::open(&log) {
+                let _ = output.take(2048 * 1024).read_to_end(&mut buf);
+            }
+            if ready_log(&buf) && window.connected(&native, &exe)? {
+                confirmed = true;
+                break;
             }
         }
-        let message = match status {
-            Handshake::Verified => return Ok(()),
-            Handshake::Stopped => "独立验证窗口在完成握手前已退出。",
-            Handshake::Silent => "等待 90 秒后，独立验证窗口仍无启动记录。",
-            Handshake::NoLocalConnection => "等待 90 秒后，未收到固定的 0.177.4 本地连接记录。",
-            Handshake::IdentityMissing => {
-                "已看到本地连接记录，但 90 秒内未核实服务进程所属的安装位置和验证作业。"
-            }
-            Handshake::Waiting => "独立验证尚未完成。",
-        };
-        return Err(Fault::new(
+        window.stop()?;
+        check(
+            confirmed,
             16,
-            format!("{message}未切换现有版本。请稍后重试。"),
-        ));
+            "候选窗口未能与固定的 0.177.4 引擎建立连接，已保留当前版本。",
+        )
+    })();
+    for _ in 0..5 {
+        if files::discard(&profile, &scope, "probe-", 32).is_ok() || !profile.exists() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(240));
     }
+    result
 }
 
 #[cfg(test)]
@@ -670,79 +560,6 @@ mod tests {
         assert!(!ready_log(
             b"appServerVersion=0.177.4 hostId=local \n state=connected"
         ));
-    }
-    #[test]
-    fn slow_start_preserves_both_checks() {
-        let sec = Duration::from_secs;
-        assert_eq!(
-            handshake(sec(29), true, true, false, false),
-            Handshake::Waiting
-        );
-        assert_eq!(
-            handshake(sec(47), true, true, true, true),
-            Handshake::Verified
-        );
-        assert_eq!(
-            handshake(sec(1), false, true, true, true),
-            Handshake::Stopped
-        );
-        assert_eq!(
-            handshake(sec(14), true, true, true, false),
-            Handshake::Waiting
-        );
-        assert_eq!(
-            handshake(sec(90), true, false, false, false),
-            Handshake::Silent
-        );
-        assert_eq!(
-            handshake(sec(91), true, true, false, true),
-            Handshake::NoLocalConnection
-        );
-        assert_eq!(
-            handshake(sec(90), true, true, true, false),
-            Handshake::IdentityMissing
-        );
-    }
-
-    #[test]
-    fn isolated_window_exit_can_only_retry_before_a_local_connection() {
-        let t = Duration::from_secs(34);
-        assert!(retry_stopped(Handshake::Stopped, false, false, t));
-        assert!(!retry_stopped(Handshake::Stopped, true, false, t));
-        for status in [
-            Handshake::Waiting,
-            Handshake::Verified,
-            Handshake::Silent,
-            Handshake::NoLocalConnection,
-            Handshake::IdentityMissing,
-        ] {
-            assert!(!retry_stopped(status, false, false, t));
-        }
-    }
-
-    #[test]
-    fn retries_share_the_deadline_and_do_not_loop() {
-        let sec = Duration::from_secs;
-        assert!(!retry_stopped(Handshake::Stopped, false, true, sec(44)));
-        assert!(!retry_stopped(Handshake::Stopped, false, false, sec(85)));
-        assert!(!retry_stopped(Handshake::Stopped, false, false, sec(91)));
-        assert_eq!(
-            handshake(sec(90), true, false, false, false),
-            Handshake::Silent
-        );
-    }
-
-    #[test]
-    fn late_log_is_detected_after_verbose_startup() {
-        let dir = std::env::temp_dir().join(format!("probe-log-{}", files::uuid(16)));
-        fs::create_dir(&dir).unwrap();
-        let file = dir.join("probe.txt");
-        let mut bytes = vec![b'x'; 2 * 1024 * 1024 + 400];
-        bytes.extend_from_slice(b"\nappServerVersion=0.177.4 hostId=local state=connected\n");
-        fs::write(&file, &bytes).unwrap();
-        assert!(probe_log(&file, &mut Vec::new()));
-        fs::remove_file(&file).unwrap();
-        fs::remove_dir(dir).unwrap();
     }
     #[test]
     #[ignore = "只启动独立候选目录的样本，不读取本机账号"]

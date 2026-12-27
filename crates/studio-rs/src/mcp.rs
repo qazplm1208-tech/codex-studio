@@ -133,11 +133,6 @@ fn line(r: &mut impl BufRead, b: &mut Vec<u8>) -> io::Result<bool> {
         }
     }
 }
-/// Rust 首选窗口没有常驻的桌面插件进程，复用同一个有跨窗口互斥与额度保护的统计时钟。
-pub fn start_desktop_clock(ctx: App) {
-    static START: std::sync::Once = std::sync::Once::new();
-    START.call_once(move || start_clock(ctx));
-}
 fn start_clock(ctx: App) {
     thread::spawn(move || {
         thread::sleep(Duration::from_millis(9500));

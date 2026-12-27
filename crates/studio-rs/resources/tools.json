@@ -19,7 +19,7 @@
         "visibility": [
           "app"
         ],
-        "resourceUri": "ui://codex-studio/0.177.4-c14/workspace"
+        "resourceUri": "ui://codex-studio/0.177.4-c13/workspace"
       },
       "openai/ui": {
         "entrypoints": [
@@ -50,7 +50,7 @@
         "visibility": [
           "app"
         ],
-        "resourceUri": "ui://codex-studio/0.177.4-c14/workspace"
+        "resourceUri": "ui://codex-studio/0.177.4-c13/workspace"
       }
     }
   },
@@ -74,7 +74,7 @@
         "visibility": [
           "app"
         ],
-        "resourceUri": "ui://codex-studio/0.177.4-c14/workspace"
+        "resourceUri": "ui://codex-studio/0.177.4-c13/workspace"
       }
     }
   },
@@ -276,7 +276,7 @@
         "visibility": [
           "app"
         ],
-        "resourceUri": "ui://codex-studio/0.177.4-c14/workspace"
+        "resourceUri": "ui://codex-studio/0.177.4-c13/workspace"
       }
     }
   },
@@ -300,7 +300,7 @@
         "visibility": [
           "app"
         ],
-        "resourceUri": "ui://codex-studio/0.177.4-c14/workspace"
+        "resourceUri": "ui://codex-studio/0.177.4-c13/workspace"
       }
     }
   },
@@ -324,7 +324,7 @@
         "visibility": [
           "app"
         ],
-        "resourceUri": "ui://codex-studio/0.177.4-c14/workspace"
+        "resourceUri": "ui://codex-studio/0.177.4-c13/workspace"
       }
     }
   },
@@ -431,8 +431,7 @@
             "preview",
             "status",
             "snapshots",
-            "verify",
-            "performance"
+            "verify"
           ]
         },
         "period": {
@@ -751,7 +750,7 @@
         "visibility": [
           "app"
         ],
-        "resourceUri": "ui://codex-studio/0.177.4-c14/workspace"
+        "resourceUri": "ui://codex-studio/0.177.4-c13/workspace"
       }
     }
   },
@@ -835,30 +834,6 @@
         "visibility": [
           "app"
         ]
-      }
-    }
-  },
-  {
-    "name": "studio_performance",
-    "title": "查看桌面性能",
-    "description": "查看桌面性能",
-    "inputSchema": {
-      "type": "object",
-      "properties": {},
-      "additionalProperties": false
-    },
-    "annotations": {
-      "title": "查看桌面性能",
-      "readOnlyHint": true,
-      "destructiveHint": false,
-      "openWorldHint": false
-    },
-    "_meta": {
-      "ui": {
-        "visibility": [
-          "app"
-        ],
-        "resourceUri": "ui://codex-studio/0.177.4-c14/workspace"
       }
     }
   }

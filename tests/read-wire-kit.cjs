@@ -54,7 +54,7 @@ async function play(options,route){
    const pieces=[];for await(const chunk of req)pieces.push(chunk)
    const body=Buffer.concat(pieces),payload=JSON.parse(req.headers['content-encoding']==='zstd'?zlib.zstdDecompressSync(body):body)
    const n=++data.received
-   if(n>Math.min(192,options.fixtureBudget??50))throw Error('合成回环请求次数超限')
+   if(n>50)throw Error('合成回环请求次数超限')
    const next=await route(payload,n,data,req.headers)
    reply(res,n,next,options.meter?.(n),options.transformations?.(n))
   }catch(e){problem??=e;res.writeHead(500);res.end()}
@@ -86,9 +86,6 @@ async function play(options,route){
   if(problem)throw problem
   assert.deepEqual(data.errors,[])
   assert.ok(data.events.some(([id,status])=>id===data.thread&&status==='completed'),'没有收到完整主请求')
-  if(options.afterTurn)await options.afterTurn(data,bridge)
-  if(problem)throw problem
-  assert.deepEqual(data.errors,[])
   return data
  }finally{
   bridge?.stop()

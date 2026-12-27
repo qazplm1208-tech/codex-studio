@@ -30,25 +30,9 @@ pub const UNINSTALL: &str = "Uninstall.exe";
 const KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\CodexStudio01774";
 const UPDATE_LINK: &str = "更新 Codex Studio.lnk";
 const UPDATE_ARGS: &str = "--studio-maintenance update";
-const OFFICIAL_LINK: &str = "原版界面（备用）.lnk";
-const PREVIOUS_LINK: &str = "自制界面（备用）.lnk";
-fn rust_default(version: &str) -> bool {
-    version
-        .strip_prefix("0.177.4-c")
-        .and_then(|v| v.parse::<u32>().ok())
-        .is_some_and(|n| n >= 14)
-}
-fn primary(version: &str) -> &'static str {
-    if rust_default(version) {
-        "--rust"
-    } else {
-        "--official"
-    }
-}
-const LINKS: [(&str, &str); 5] = [
-    ("Codex Studio.lnk", "--rust"),
-    (OFFICIAL_LINK, "--official"),
-    (PREVIOUS_LINK, "--custom"),
+const LINKS: [(&str, &str); 4] = [
+    ("Codex Studio.lnk", "--official"),
+    ("自制界面（备用）.lnk", "--custom"),
     ("Skydive.lnk", "--skydive"),
     (UPDATE_LINK, UPDATE_ARGS),
 ];
@@ -200,23 +184,13 @@ pub fn check_links(target: &Path, portable: bool, desktop: bool) -> Result<()> {
 fn links(target: &Path, dir: &Path, version: &str, remove: bool) -> Result<()> {
     let exe = under(target, DESKTOP)?;
     for (name, arg) in LINKS {
-        let arg = if name == "Codex Studio.lnk" {
-            primary(version)
-        } else {
-            arg
-        };
-        let obsolete = if rust_default(version) {
-            name == PREVIOUS_LINK
-        } else {
-            name == OFFICIAL_LINK
-        };
         update_link(
             target,
             &dir.join(name),
             &exe,
             arg,
             version,
-            remove || obsolete || (name == UPDATE_LINK && !supports_updater(version)),
+            remove || (name == UPDATE_LINK && !supports_updater(version)),
         )?;
     }
     if !same(target, dir) {
@@ -270,14 +244,7 @@ pub fn register(
     check_links(target, portable, desktop)?;
     links(target, &programs, version, false)?;
     if desktop {
-        update_link(
-            target,
-            &desktop_link()?,
-            &exe,
-            primary(version),
-            version,
-            false,
-        )?;
+        update_link(target, &desktop_link()?, &exe, "--official", version, false)?;
         update_link(
             target,
             &update_desktop_link()?,
@@ -328,14 +295,6 @@ mod tests {
         let current = root.join("Codex Studio.lnk");
         assert!(points_to(&current, &exe).unwrap());
         assert!(points_to(&root.join(UPDATE_LINK), &exe).unwrap());
-        assert!(points_to(&root.join(OFFICIAL_LINK), &exe).unwrap());
-        assert!(!root.join(PREVIOUS_LINK).exists());
-        assert_eq!(primary("0.177.4-c13"), "--official");
-        assert_eq!(primary(crate::build_version()), "--rust");
-        local(&root, "0.177.4-c13").unwrap();
-        assert!(points_to(&root.join(PREVIOUS_LINK), &exe).unwrap());
-        assert!(!root.join(OFFICIAL_LINK).exists());
-        local(&root, crate::build_version()).unwrap();
         assert!(supports_updater("0.177.4-c8") && !supports_updater("0.177.4-c7"));
         assert!(
             update_link(

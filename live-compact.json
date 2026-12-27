@@ -52,10 +52,5 @@
   "backgroundWeb": true,
   "backgroundControls": true,
   "snapshotDelta": true,
-  "backgroundIdleMinutes": 5,
-  "performanceMode": "balanced",
-  "performanceHistory": true,
-  "lazyHistory": true,
-  "recycleTools": true,
-  "agentSwarm": true
+  "backgroundIdleMinutes": 5
 }

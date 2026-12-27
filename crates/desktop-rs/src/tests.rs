@@ -437,35 +437,6 @@ enabled=false
     );
     assert_eq!(id, gui.selected.id);
     assert!(gui.messages.iter().any(|m| m.text == "本地回环消息 2"));
-    // 同一真实会话再通过新主窗口的轻量分页路径打开。浏览和卸载都不发送新推理请求。
-    gui.timeline.native = true;
-    gui.timeline.mode = crate::timeline::Mode::Light;
-    let target = gui.selected.clone();
-    gui.select(Target::default(), true);
-    let clock = Instant::now();
-    gui.idle_cleanup(clock);
-    gui.idle_cleanup(clock + Duration::from_secs(15));
-    wait(
-        &mut gui,
-        |s| {
-            s.pending
-                .values()
-                .all(|v| !matches!(v.job, app::Job::Retire(_)))
-        },
-        "释放空闲订阅",
-    );
-    assert!(!gui.loaded.contains_key(&id));
-    gui.select(target, true);
-    wait(
-        &mut gui,
-        |s| !s.loading && s.timeline.current_latency.is_some(),
-        "原生历史分页",
-    );
-    for text in ["本地回环消息 1", "本地回环消息 2"] {
-        assert_eq!(gui.messages.iter().filter(|m| m.text == text).count(), 1);
-    }
-    assert!(!gui.loaded.contains_key(&id));
-    assert!(gui.approvals.is_empty());
     gui.engine.stop();
     wait(&mut gui, |s| !s.online, "主动关闭");
     stop.store(true, Ordering::Relaxed);
@@ -476,7 +447,7 @@ enabled=false
         config.as_bytes()
     );
     println!(
-        "Rust 主窗口与兼容窗口：服务握手、默认隐藏 dot、读取配置与指定只读权限、创建、流式响应、归档回读、续发、历史恢复、按需读取、取消空闲订阅、关闭均通过；合成请求 2 条。"
+        "Rust 备用窗口：服务握手、默认隐藏 dot、读取配置与指定只读权限、创建、流式响应、归档回读、续发、历史恢复、关闭均通过；合成请求 2 条。"
     );
 }
 
