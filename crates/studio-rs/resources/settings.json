@@ -22,7 +22,7 @@
       "reduceIdleMemory": {
         "type": "boolean",
         "title": "后台空闲内存回收",
-        "description": "仅在内存紧张、全部窗口在后台且空闲时，整理渲染进程工作集。需要用量统计来判断空闲；回到窗口时可能短暂停顿。"
+        "description": "Rust 窗口最小化且没有运行任务时回收可重建缓存。官方备用窗口仍只在系统内存紧张时整理。"
       },
       "historyIndex": {
         "type": "boolean",
@@ -237,6 +237,36 @@
         "description": "连续空闲达到此时长，退出本次后台进程并释放网页和窗口授权。",
         "minimum": 1,
         "maximum": 30
+      },
+      "performanceMode": {
+        "type": "string",
+        "title": "桌面性能模式",
+        "description": "均衡兼顾响应与内存；轻量缩小首屏和缓存；完整保留较大的历史页。工具驻留设置在下次连接时生效。",
+        "enum": [
+          "balanced",
+          "light",
+          "full"
+        ]
+      },
+      "performanceHistory": {
+        "type": "boolean",
+        "title": "本机性能趋势",
+        "description": "仅在本机保留最近一小时内存、CPU 和延迟数字，不记录正文或路径。关闭后停止采集。"
+      },
+      "lazyHistory": {
+        "type": "boolean",
+        "title": "按需读取长会话",
+        "description": "优先显示最近的轮次。成功的工具输出按需展开；继续向上可加载更早的原文。"
+      },
+      "recycleTools": {
+        "type": "boolean",
+        "title": "按需回收工具",
+        "description": "浏览历史不启动会话工具。只释放已切走且无任务、待答或输入的空闲订阅；有状态工具不跨会话合并。"
+      },
+      "agentSwarm": {
+        "type": "boolean",
+        "title": "蜂群工作板",
+        "description": "同一根任务中的平级成员可共享短消息并认领工作。工作板随任务结束而释放，不能授权嵌套或扩大并发。"
       }
     },
     "required": [
@@ -277,7 +307,12 @@
       "backgroundWeb",
       "backgroundControls",
       "snapshotDelta",
-      "backgroundIdleMinutes"
+      "backgroundIdleMinutes",
+      "performanceMode",
+      "performanceHistory",
+      "lazyHistory",
+      "recycleTools",
+      "agentSwarm"
     ]
   },
   "layout": [
@@ -478,6 +513,37 @@
     },
     {
       "kind": "group",
+      "title": "性能与协作",
+      "items": [
+        {
+          "kind": "property",
+          "property": "performanceMode"
+        },
+        {
+          "kind": "property",
+          "property": "performanceHistory"
+        },
+        {
+          "kind": "property",
+          "property": "lazyHistory"
+        },
+        {
+          "kind": "property",
+          "property": "recycleTools"
+        },
+        {
+          "kind": "property",
+          "property": "agentSwarm"
+        },
+        {
+          "kind": "tool",
+          "tool": "studio_performance",
+          "description": "查看这份安装的进程分布、内存曲线和实际响应时间。"
+        }
+      ]
+    },
+    {
+      "kind": "group",
       "title": "更新和备份",
       "items": [
         {
@@ -538,6 +604,11 @@
     "backgroundWeb": true,
     "backgroundControls": true,
     "snapshotDelta": true,
-    "backgroundIdleMinutes": 5
+    "backgroundIdleMinutes": 5,
+    "performanceMode": "balanced",
+    "performanceHistory": true,
+    "lazyHistory": true,
+    "recycleTools": true,
+    "agentSwarm": true
   }
 }

@@ -204,6 +204,8 @@ fn engine(paths: &Paths) -> Result<Child> {
         .env("CODEX_STUDIO_LIVE_COMPACT", "1")
         .env("CODEX_STUDIO_DESKTOP", "1")
         .env("CODEX_STUDIO_LC_HOME", &paths.context)
+        .env("CODEX_STUDIO_BOARD_EVENTS", "1")
+        .stderr(Stdio::piped())
         .args(["--listen", "stdio://"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped());
@@ -333,6 +335,11 @@ pub fn decide(
             }
             json!({"answers":answers})
         }
+        "mcpServer/elicitation/request"
+            if yes && let Some(content) = form_answer(p, mutable_answers) =>
+        {
+            json!({"action":"accept","content":content,"_meta":null})
+        }
         "mcpServer/elicitation/request" => json!({"action":"decline","content":null,"_meta":null}),
         _ => json!({"decision":"denied"}),
     }
@@ -340,6 +347,7 @@ pub fn decide(
 
 pub enum Event {
     Pipe(V),
+    Board(V),
     Offline(&'static str),
     Voice(u64, V),
     Git(String, String),
@@ -356,6 +364,7 @@ impl Emitter {
         let ok = self.tx.send(event).is_ok();
         if ok {
             self.ctx.request_repaint();
+            crate::native_wake();
         }
         ok
     }
@@ -411,6 +420,38 @@ fn run(
     queue: Receiver<Vec<u8>>,
 ) -> Result<()> {
     let mut child = engine(&paths)?;
+    // 严格识别本地服务的短计数行，其余诊断丢弃。不要把 stderr 混入会话消息。
+    if let Some(errors) = child.stderr.take() {
+        let pulse = output.clone();
+        let _ = thread::Builder::new()
+            .name("studio-team".into())
+            .spawn(move || {
+                let mut source = BufReader::new(errors);
+                let mut bytes = Vec::with_capacity(768);
+                let mut skip = false;
+                loop {
+                    bytes.clear();
+                    match (&mut source).take(4096).read_until(b'\n', &mut bytes) {
+                        Ok(0) | Err(_) => break,
+                        _ => (),
+                    }
+                    if !bytes.ends_with(b"\n") {
+                        skip = true;
+                        continue;
+                    }
+                    if skip {
+                        skip = false;
+                        continue;
+                    }
+                    if let Some(body) = bytes.strip_prefix(b"STUDIO_BOARD_V1 ")
+                        && let Ok(v) = serde_json::from_slice::<V>(body)
+                        && !pulse.fire(Event::Board(v))
+                    {
+                        break;
+                    }
+                }
+            });
+    }
     let out = child.stdout.take().ok_or(START)?;
     let mut input = child.stdin.take().ok_or(START)?;
     let stream = output.clone();
@@ -467,4 +508,85 @@ fn run(
     let _ = child.kill();
     let _ = child.wait();
     Err(READ)
+}
+
+/// 仅接受可逐个向用户展示、重新验证的普通 MCP 表单。URL 授权在官方窗口处理。
+pub(super) fn form_fields(p: &V) -> Option<Vec<(&str, &V, bool)>> {
+    if p["mode"] == "url" || p["url"].is_string() {
+        return None;
+    }
+    let schema = &p["requestedSchema"];
+    if schema["type"] != "object" {
+        return None;
+    }
+    let properties = schema["properties"].as_object()?;
+    if properties.len() > 10 {
+        return None;
+    }
+    let required = schema["required"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    if required
+        .iter()
+        .any(|k| k.as_str().is_none_or(|name| !properties.contains_key(name)))
+    {
+        return None;
+    }
+    properties
+        .iter()
+        .map(|(key, field)| {
+            if key.is_empty()
+                || key.len() > 100
+                || !matches!(
+                    command_word(field, "type"),
+                    "string" | "integer" | "number" | "boolean"
+                )
+                || field["enum"]
+                    .as_array()
+                    .is_some_and(|v| v.len() > 10 || v.iter().any(|x| !x.is_string()))
+            {
+                return None;
+            }
+            Some((key.as_str(), field, required.iter().any(|s| s == key)))
+        })
+        .collect()
+}
+pub(super) fn form_answer(p: &V, values: &std::collections::HashMap<String, String>) -> Option<V> {
+    let mut output = json!({});
+    for (key, field, required) in form_fields(p)? {
+        let s = values.get(key).map(String::as_str).unwrap_or_default();
+        if s.is_empty() && !required {
+            continue;
+        }
+        if s.is_empty() || s.len() > 65536 {
+            return None;
+        }
+        let v = match command_word(field, "type") {
+            "boolean" => json!(s.parse::<bool>().ok()?),
+            "integer" => json!(s.parse::<i64>().ok()?),
+            "number" => json!(s.parse::<f64>().ok()?),
+            "string" => json!(s),
+            _ => return None,
+        };
+        if v.is_null() || field["enum"].as_array().is_some_and(|a| !a.contains(&v)) {
+            return None;
+        }
+        if let Some(n) = v.as_f64()
+            && (field["minimum"].as_f64().is_some_and(|k| n < k)
+                || field["maximum"].as_f64().is_some_and(|k| n > k))
+        {
+            return None;
+        }
+        if let Some(s) = v.as_str() {
+            let len = s.chars().count() as u64;
+            if len < field["minLength"].as_u64().unwrap_or(0)
+                || len > field["maxLength"].as_u64().unwrap_or(65536)
+            {
+                return None;
+            }
+        }
+        output[key] = v;
+    }
+    Some(output)
 }

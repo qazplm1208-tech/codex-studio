@@ -68,7 +68,7 @@ pub(super) fn welcome(o: &Options) -> bool {
     let details = if update {
         "这是独立安装向导。点击“更新”后，请保存工作并从系统托盘退出 Studio 和 Skydive。向导会等待它们退出并自动继续，无需重新打开 Codex。\n\n等待时可以取消。升级保留聊天、配置和上一版程序，默认先备份。"
     } else {
-        "默认使用原版窗口，固定引擎 0.177.4。安装器通过官方直链验证并提取界面，不依赖 Microsoft Store。与本机 Codex 共享聊天及配置；本地用量统计可关闭。"
+        "默认使用 Rust 窗口，保留官方备用窗口和 Skydive。固定引擎 0.177.4。安装器通过官方直链验证并提取界面，不依赖 Microsoft Store。与本机 Codex 共享聊天及配置；本地用量统计可关闭。"
     };
     let info = format!(
         "{details}\n\n请预留 10 GB 磁盘空间。安装位置：\n{}",
@@ -86,7 +86,7 @@ pub(super) fn success(o: &Options, message: &str) -> bool {
     dialog(
         "Codex Studio 已就绪",
         &format!(
-            "{message}\n\n程序位置：{}\n\n在原版界面的应用菜单里选择 Codex Studio，可查看用量、路由、缓存和备份。",
+            "{message}\n\n程序位置：{}\n\n默认进入 Rust 窗口。可从设置切换官方窗口，或使用开始菜单的“原版界面（备用）”。",
             o.target.display()
         ),
         "打开 Studio",

@@ -1,23 +1,23 @@
 # Windows x64 安装版
 
-从 [GitHub Releases](https://github.com/qazplm1208-tech/codex-studio/releases) 下载 `Codex-Studio-Setup-0.177.4-c13-x64.exe` 和同版本 `SHA256SUMS.txt`。
+从 [GitHub Releases](https://github.com/qazplm1208-tech/codex-studio/releases) 下载 `Codex-Studio-Setup-0.177.4-c14-x64.exe` 和同版本 `SHA256SUMS.txt`。
 
 本版重点验证从 c6、c7 直接升级。无需清空会话、登录信息或本地归档。更新后，旧会话在后续普通请求中会建立当前窗口使用的预览记录；不会补回已经消耗的用量。
 
 ## 安装前
 
-- 需要 Windows x64。安装、维护和备用窗口都是原生程序，无需另装 PowerShell、.NET、Python、Node 或 Electron。无需预装 Codex，也不用打开 Microsoft Store。
+- 需要 Windows x64。安装、维护和首选窗口都是原生程序，无需另装 PowerShell、.NET、Python、Node 或 Electron。无需预装 Codex，也不用打开 Microsoft Store。
 - 首次安装需联网下载约 820 MiB 的[官方 x64 MSIX](https://persistent.oaistatic.com/codex-app-prod/ChatGPT-x64.msix)，可使用 Windows 系统代理。请预留至少 10 GiB 可用空间；如果用户历史数据库较大，还需留出数据库快照和新增备份块的空间。交互式向导可以先打开，再等待旧版退出。新版本通过检查前保留旧安装。
 - 这是非官方安装器，当前发行文件没有代码签名。请从项目发布页获取文件，并在 PowerShell 中核对 SHA-256。摘要应与发布页和校验文件一致。
 
 ```powershell
-Get-FileHash -Algorithm SHA256 -LiteralPath '.\Codex-Studio-Setup-0.177.4-c13-x64.exe'
+Get-FileHash -Algorithm SHA256 -LiteralPath '.\Codex-Studio-Setup-0.177.4-c14-x64.exe'
 ```
 
 可另外使用以下命令独立检查自解压内容。只在新建的临时目录展开并逐项核对当前程序中绑定的摘要，不联网、不运行安装助手、不创建正式安装目录。成功的退出码是 0。这一步不替代从发布渠道独立核对下载文件。
 
 ```powershell
-$setup = (Resolve-Path -LiteralPath '.\Codex-Studio-Setup-0.177.4-c13-x64.exe').Path
+$setup = (Resolve-Path -LiteralPath '.\Codex-Studio-Setup-0.177.4-c14-x64.exe').Path
 $test = Start-Process -FilePath $setup -ArgumentList '/VERIFY' -WindowStyle Hidden -PassThru -Wait
 $test.ExitCode
 ```
@@ -27,9 +27,15 @@ $test.ExitCode
 1. 双击安装程序，核对向导显示的安装位置。核验与解压期间可取消；开始装配后会停用取消，以免中断切换。默认安装到 `%LOCALAPPDATA%\Programs\Codex Studio`，只对当前用户生效。
 2. 安装器从 [OpenAI 官方 Windows 部署渠道](https://learn.chatgpt.com/docs/enterprise/windows-deployment)获取最新原包，检查 Windows 发行签名、产品标识、发布者、架构和 SHA-256 分块校验表，再验证桌面程序与 Skydive 的 OpenAI 签名。不会安装 MSIX、读取本机商店版、改动其目录权限或注册服务。
 3. 安装器核对固定引擎与专用服务文件，并以临时用户目录测试窗口能否连接 0.177.4。该步骤可能短暂显示原版窗口，不发送对话请求。如果失败会停止，保留已安装的版本。
-4. 从开始菜单或桌面打开 **Codex Studio**。默认使用本机装配的原版窗口。进入 **插件 → 管理 → Codex Studio**。原版插件页面提供用量、缓存、续接与更新操作；保留既有的备用窗口和 Skydive 入口。覆盖 c4 时会移除属于旧版的管理工具快捷方式，不影响其他程序或用户文件。
+4. 从桌面或开始菜单打开 **Codex Studio**，默认进入 Rust 主窗口。点左下角账号进入设置、性能与资源、蜂群和独立更新。需要完整官方客户端时，选 **在官方窗口中打开**，或从开始菜单/安装目录打开 **原版界面（备用）**。也可单独启动 Skydive。
 
-安装器已包含 0.177.4 引擎、两套 Studio 服务、Rust 备用窗口及运行依赖。**GitHub 发布内容不含 MSIX、OpenAI 桌面界面、Skydive 或用户数据。** 不需要另装 Node.js、Python、Rust 或 Git。模型、账号和特定桌面功能仍取决于上游服务与授权。
+安装器已包含 0.177.4 引擎、两套 Studio 服务、Rust 主窗口及运行依赖。**GitHub 发布内容不含 MSIX、OpenAI 桌面界面、Skydive 或用户数据。** 不需要另装 Node.js、Python、Rust 或 Git。模型、账号和特定桌面功能仍取决于上游服务与授权。
+
+## 入口和兼容性
+
+标准安装保留桌面的启动与独立更新两个入口。开始菜单及安装目录另有 **原版界面（备用）** 和 **Skydive**。升级到 c14 后默认启动 Rust；回退到 c13 或更早版本时恢复原版首选。曾手动固定到任务栏并显式使用 `--official` 的旧快捷方式仍然打开官方窗口。
+
+首次登录、账号切换、Dot、Skydive 和依赖官方宿主的功能需要官方组件。安装器仍会下载或复用并核对签名。关闭 Rust 窗口不会卸载官方文件，使用官方备用入口也不更换引擎。
 
 ## 从旧版升级
 
@@ -46,11 +52,11 @@ c8 至 c12 的标准安装如果没有更新快捷方式，也可以用 PowerShe
 
 ## 保留数据的边界
 
-原版聊天、附件与账号仍在原来的用户目录。程序回退不回滚共享数据库；对需要跨设备保存的附件、原始聊天文件，请另做备份。首次打开 Rust 备用窗口时，仅尝试读取旧版应用自己的界面偏好（如主题、置顶顺序、项目折叠、模型和听写方式）。如果旧配置被占用、已删除、损坏或不兼容，保留原件并使用默认值，不改正式聊天和权限。新偏好一旦存在就不会被旧值覆盖。
+原版聊天、附件与账号仍在原来的用户目录。程序回退不回滚共享数据库；对需要跨设备保存的附件、原始聊天文件，请另做备份。首次打开 Rust 主窗口时，仅尝试读取旧版应用自己的界面偏好（如主题、置顶顺序、项目折叠、模型和听写方式）。如果旧配置被占用、已删除、损坏或不兼容，保留原件并使用默认值，不改正式聊天和权限。新偏好一旦存在就不会被旧值覆盖。
 
-从 c6、c7、c8、c9、c10、c11 或 c12 覆盖升级时，原有 `live-compact.json` 保持不变。旧配置若没有 c9 的新字段，运行时按默认值启用工作区阅读、普通子代理优化和连续请求前缀保护；原来关闭的总开关仍有效。更新不会自动开启新的定时订阅测试。
+从 c6、c7、c8、c9、c10、c11、c12 或 c13 覆盖升级时，原有 `live-compact.json` 保持不变。旧配置若没有 c9 的新字段，运行时按默认值启用工作区阅读、普通子代理优化和连续请求前缀保护；原来关闭的总开关仍有效。更新不会自动开启新的定时订阅测试。
 
-c13 沿用 c10 的[对话风格](usage.md#默认对话风格)。打开 **插件 → 管理 → Codex Studio**，在“缓存与工具结果”中调整“精简子代理汇报”和“保持压缩后的开头稳定”，在“任务续接”中调整“长间隔后智能续接”。新安装或配置中缺失的开关默认为开。已经写入 `idleTrim: false` 的旧配置仍为关，需要时再开启。升级不覆盖聊天或用户自定义基础指令。
+c14 沿用 c10 的[对话风格](usage.md#默认对话风格)。打开 **插件 → 管理 → Codex Studio**，在“缓存与工具结果”中调整“精简子代理汇报”和“保持压缩后的开头稳定”，在“任务续接”中调整“长间隔后智能续接”。新安装或配置中缺失的开关默认为开。已经写入 `idleTrim: false` 的旧配置仍为关，需要时再开启。升级不覆盖聊天或用户自定义基础指令。
 
 c12 增加“电脑操作”。升级后默认拦截已识别的前台电脑操作调用；想继续用原来的前台工具，可在此关闭“不打扰工作”。后台网页需要本机标准目录安装的 Microsoft Edge，安装器不会替你安装浏览器。后台窗口必须由你选定，安装本身不授予任何窗口权限。[使用示例与限制](usage.md#电脑操作)
 

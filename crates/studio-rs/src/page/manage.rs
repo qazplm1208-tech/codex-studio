@@ -322,6 +322,7 @@ pub fn settings_page(ctx: &App) -> Res<String> {
                     "studio_computer" => "computer",
                     "studio_updates" => "updates",
                     "studio_cache" => "cache",
+                    "studio_performance" => "performance",
                     _ => continue,
                 };
                 shortcut = apply(tab, json!({}), "查看");
@@ -368,6 +369,9 @@ pub fn settings_page(ctx: &App) -> Res<String> {
                     for v in array(&spec["enum"]) {
                         let caption = match string(v) {
                             "none" => "不设对照",
+                            "full" => "完整",
+                            "balanced" => "均衡",
+                            "light" => "轻量",
                             "low" => "低",
                             "medium" => "中",
                             "high" => "高",

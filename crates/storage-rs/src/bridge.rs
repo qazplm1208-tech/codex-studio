@@ -258,7 +258,7 @@ fn open(root: &Path, home: &Path, sqlite: &Path, thread: &str) -> Result<()> {
     safe::regular(&app)?.ok_or(OPEN)?;
     subprocess(&app, home, sqlite)
         .current_dir(root)
-        .args(["--official", &format!("--studio-thread={thread}")])
+        .args(["--rust", &format!("--studio-thread={thread}")])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .spawn()

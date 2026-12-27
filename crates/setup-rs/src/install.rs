@@ -203,7 +203,9 @@ impl Install {
         }
         // 版本探测目录不应出现在最终程序清单里。
         discard_version_home(stage, &location)?;
-        process::probe(&candidate)?;
+        process::probe_with_status(&candidate, |message| {
+            let _ = crate::report(exe, message);
+        })?;
         rename_checked(stage, &candidate, &stage.join("app"))?;
         Ok(verified)
     }

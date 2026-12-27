@@ -104,6 +104,19 @@ fn begin(paths: Paths, out: Emitter, token: u64, start: V) -> Result<Sender<bool
 }
 
 impl Studio {
+    fn voice_focused(&self) -> bool {
+        if !self.timeline.native {
+            return self.ctx.input(|i| i.focused);
+        }
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            GetForegroundWindow, GetWindowThreadProcessId,
+        };
+        let mut pid = 0;
+        unsafe {
+            GetWindowThreadProcessId(GetForegroundWindow(), &mut pid);
+        }
+        pid == std::process::id()
+    }
     pub fn toggle_voice(&mut self) {
         if !self.online || self.inflight.is_some() {
             return;
@@ -121,7 +134,7 @@ impl Studio {
             }
             return;
         }
-        if !self.ctx.input(|i| i.focused) {
+        if !self.voice_focused() {
             self.toast("请先切回当前窗口。");
             return;
         }
@@ -141,7 +154,7 @@ impl Studio {
         if !self.voice.active() {
             return;
         }
-        if !self.ctx.input(|i| i.focused) {
+        if !self.voice_focused() {
             self.cancel_voice();
             return;
         }
@@ -225,7 +238,7 @@ impl Studio {
                 return;
             }
         };
-        if !self.ctx.input(|i| i.focused) {
+        if !self.voice_focused() {
             self.cancel_voice();
             return;
         }
@@ -267,7 +280,7 @@ impl Studio {
         if id != self.voice.generation || !self.voice.active() {
             return;
         }
-        if !self.ctx.input(|i| i.focused) {
+        if !self.voice_focused() {
             self.cancel_voice();
             return;
         }

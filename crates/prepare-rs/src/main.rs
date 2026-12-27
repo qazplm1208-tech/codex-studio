@@ -55,6 +55,7 @@ const LAYOUT: &[Target] = &[
             "22-context-efficiency.patch",
             "23-quiet-and-context.patch",
             "24-official-tools.patch",
+            "25-studio-swarm.patch",
         ],
     },
     Target {
@@ -82,6 +83,7 @@ const LAYOUT: &[Target] = &[
             "22-context-efficiency.patch",
             "23-quiet-and-context.patch",
             "24-custom-tools.patch",
+            "25-studio-swarm.patch",
         ],
     },
     Target {

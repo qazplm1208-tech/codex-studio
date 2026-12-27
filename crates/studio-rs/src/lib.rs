@@ -357,6 +357,10 @@ pub fn output(
     }
 }
 pub mod background;
+/// 仅供本机窗口显示绑定请求和可选的用户窗口，不执行任何交互。
+pub fn background_status(ctx: &App, choose: &V) -> Res<V> {
+    background::authorization::status(ctx, choose)
+}
 pub mod settings;
 
 pub fn file_lock(path: &Path) -> Res<File> {
@@ -385,6 +389,7 @@ pub mod monitor;
 pub mod official;
 pub mod operations;
 pub mod page;
+pub mod performance;
 pub mod routes;
 pub mod update_bridge;
 #[path = "../../windows-update.rs"]
