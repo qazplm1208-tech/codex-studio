@@ -2,6 +2,12 @@
 
 当前规则见 [AGENTS.md](../AGENTS.md)。按发行版本记录已检查的官方组件，而非只看当前机器安装的版本。
 
+## 2026-12-27 · 0.177.4-c15 本地试用
+
+20:37（台北）复核 [Windows x64 直链](https://persistent.oaistatic.com/codex-app-prod/ChatGPT-x64.msix)：ETag `"0x8DF614B1C6697CB"`，855,231,348 字节，最后修改 2026-12-23 23:18:53 UTC。另下载一份到隔离目录，Windows 发行签名有效，SHA-256 为 `d98ac5f5b85e76103f81706838c31a6efb944c6ae358f1cfad10b2970bbdf912`，与 c13 所用的 26.1218.6710.0 原包一致。
+
+[Codex 更新日志](https://developers.openai.com/codex/changelog/)的 0.180.0 是 CLI 更新，不换固定引擎。[ChatGPT 更新说明](https://help.openai.com/en/articles/6825453-chatgpt-release-notes)的声音生成、Dot 会议等仍由官方服务按账号提供。c15 改的是 Studio 的本机入口和运行方式，不把这些服务列为本机新增能力。
+
 ## 2026-12-27 · 恢复 0.177.4-c13
 
 c14 已撤回，正式版恢复为 [c13](https://github.com/qazplm1208-tech/codex-studio/releases/tag/v0.177.4-c13)，默认打开官方完整界面。两版使用同一个官方 Windows 原包。已安装 c14 的用户可以打开“原版界面（备用）”，或在“更新和备份”中回退到保留的 c13。撤回发布不会自动降级已安装的程序。
