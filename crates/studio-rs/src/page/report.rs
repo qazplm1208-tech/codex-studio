@@ -608,7 +608,7 @@ pub fn view(ctx: &App, s: &V, is_cache: bool, enhanced: bool) -> Res<String> {
             args[key] = json!(label(&s[key], &d))
         }
     }
-    let r = operations::query(ctx, &args)?;
+    let r = operations::usage_page(ctx, &args, is_cache)?;
     let date = format!(
         "{} 至 {} · 后台和共享历史按响应去重",
         string(&r["开始日期"]),
