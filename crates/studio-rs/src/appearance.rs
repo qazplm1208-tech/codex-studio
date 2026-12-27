@@ -75,8 +75,9 @@ fn glass_values(all: &V) -> Res<V> {
 pub(crate) fn controls(all: &V, mut response: V) -> Res<V> {
     let glass = glass_values(all)?;
     response["glassEnabled"] = glass["enabled"].clone();
-    response["softEdgeEnabled"] =
-        json!(glass["enabled"] == true && revisions::configured(all, "V03")?);
+    let selected = revisions::configured(all, "V03")?;
+    response["softEdgeSelected"] = json!(selected);
+    response["softEdgeEnabled"] = json!(glass["enabled"] == true && selected);
     response["readingWidthEnabled"] = json!(revisions::configured(all, "F04")?);
     response["glass"] = glass;
     Ok(response)

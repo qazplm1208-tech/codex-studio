@@ -182,7 +182,13 @@ fn soft_edge_depends_on_glass_but_preserves_independent_preferences() {
     let changed = revisions::sidebar(&ctx, &json!({"id":"V03","enabled":false})).unwrap();
     let off = state(&ctx.clone()).unwrap();
     assert_eq!(off["softEdgeEnabled"], false);
-    for name in ["softEdgeEnabled", "glassEnabled", "glass"] {
+    assert_eq!(off["softEdgeSelected"], false);
+    for name in [
+        "softEdgeEnabled",
+        "softEdgeSelected",
+        "glassEnabled",
+        "glass",
+    ] {
         assert_eq!(changed[name], off[name]);
     }
     assert!(changed.get("previewUrl").is_none());
@@ -194,7 +200,10 @@ fn soft_edge_depends_on_glass_but_preserves_independent_preferences() {
     assert_eq!(changed["softEdgeEnabled"], false);
     assert_eq!(changed["glass"]["transparency"], 42);
     assert!(changed.get("previewUrl").is_none());
-    revisions::change(&ctx, "V03", true).unwrap();
+    let changed = revisions::change(&ctx, "V03", true).unwrap();
+    assert_eq!(changed["softEdgeSelected"], true);
+    assert_eq!(changed["softEdgeEnabled"], false);
+    assert_eq!(state(&ctx.clone()).unwrap()["softEdgeSelected"], true);
     assert!(revisions::enabled(&ctx, "V03"));
     assert_eq!(state(&ctx).unwrap()["softEdgeEnabled"], false);
     revisions::change(&ctx, "V02", true).unwrap();
