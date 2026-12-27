@@ -1,6 +1,6 @@
 # Windows x64 安装版
 
-从 [GitHub Releases](https://github.com/qazplm1208-tech/codex-studio/releases) 下载 `Codex-Studio-Setup-0.177.4-c10-x64.exe` 和同版本 `SHA256SUMS.txt`。
+从 [GitHub Releases](https://github.com/qazplm1208-tech/codex-studio/releases) 下载 `Codex-Studio-Setup-0.177.4-c11-x64.exe` 和同版本 `SHA256SUMS.txt`。
 
 本版重点验证从 c6、c7 直接升级。无需清空会话、登录信息或本地归档。更新后，旧会话在后续普通请求中会建立当前窗口使用的预览记录；不会补回已经消耗的用量。
 
@@ -11,13 +11,13 @@
 - 这是非官方安装器，当前发行文件没有代码签名。请从项目发布页获取文件，并在 PowerShell 中核对 SHA-256。摘要应与发布页和校验文件一致。
 
 ```powershell
-Get-FileHash -Algorithm SHA256 -LiteralPath '.\Codex-Studio-Setup-0.177.4-c10-x64.exe'
+Get-FileHash -Algorithm SHA256 -LiteralPath '.\Codex-Studio-Setup-0.177.4-c11-x64.exe'
 ```
 
 可另外使用以下命令独立检查自解压内容。只在新建的临时目录展开并逐项核对当前程序中绑定的摘要，不联网、不运行安装助手、不创建正式安装目录。成功的退出码是 0。这一步不替代从发布渠道独立核对下载文件。
 
 ```powershell
-$setup = (Resolve-Path -LiteralPath '.\Codex-Studio-Setup-0.177.4-c10-x64.exe').Path
+$setup = (Resolve-Path -LiteralPath '.\Codex-Studio-Setup-0.177.4-c11-x64.exe').Path
 $test = Start-Process -FilePath $setup -ArgumentList '/VERIFY' -WindowStyle Hidden -PassThru -Wait
 $test.ExitCode
 ```
@@ -29,15 +29,15 @@ $test.ExitCode
 3. 安装器核对固定引擎与专用服务文件，并以临时用户目录测试窗口能否连接 0.177.4。该步骤可能短暂显示原版窗口，不发送对话请求。如果失败会停止，保留已安装的版本。
 4. 从开始菜单或桌面打开 **Codex Studio**。默认使用本机装配的原版窗口。进入 **插件 → 管理 → Codex Studio**。原版插件页面提供用量、缓存、续接与更新操作；保留既有的备用窗口和 Skydive 入口。覆盖 c4 时会移除属于旧版的管理工具快捷方式，不影响其他程序或用户文件。
 
-安装器已包含 0.177.4 引擎、两套 Studio 服务、Electron 及运行依赖。**GitHub 发布内容不含 MSIX、OpenAI 桌面界面、Skydive 或用户数据。** 不需要另装 Node.js、Python、Rust 或 Git。模型、账号和特定桌面功能仍取决于上游服务与授权。
+安装器已包含 0.177.4 引擎、两套 Studio 服务、Rust 备用窗口及运行依赖。**GitHub 发布内容不含 MSIX、OpenAI 桌面界面、Skydive 或用户数据。** 不需要另装 Node.js、Python、Rust 或 Git。模型、账号和特定桌面功能仍取决于上游服务与授权。
 
 ## 保留数据的边界
 
 原版聊天、附件与账号仍在原来的用户目录。程序回退不回滚共享数据库；对需要跨设备保存的附件、原始聊天文件，请另做备份。首次打开 Rust 备用窗口时，仅尝试读取旧版应用自己的界面偏好（如主题、置顶顺序、项目折叠、模型和听写方式）。如果旧配置被占用、已删除、损坏或不兼容，保留原件并使用默认值，不改正式聊天和权限。新偏好一旦存在就不会被旧值覆盖。
 
-从 c6、c7、c8 或 c9 覆盖升级时，原有 `live-compact.json` 保持不变。旧配置若没有 c9 的新字段，运行时按默认值启用工作区阅读、普通子代理优化和连续请求前缀保护；原来关闭的总开关仍有效。更新不会自动开启新的定时订阅测试。
+从 c6、c7、c8、c9 或 c10 覆盖升级时，原有 `live-compact.json` 保持不变。旧配置若没有 c9 的新字段，运行时按默认值启用工作区阅读、普通子代理优化和连续请求前缀保护；原来关闭的总开关仍有效。更新不会自动开启新的定时订阅测试。
 
-c10 的[对话风格](usage.md#默认对话风格)随新版引擎生效，不需要另导入提示词。更新后重新打开 Studio 即可继续原会话。
+c11 沿用 c10 的[对话风格](usage.md#默认对话风格)。打开 **插件 → 管理 → Codex Studio**，在“缓存与工具结果”中调整“精简子代理汇报”和“保持压缩后的开头稳定”，在“任务续接”中调整“长间隔后智能续接”。新安装或配置中缺失的开关默认为开。已经写入 `idleTrim: false` 的旧配置仍为关，需要时再开启。升级不覆盖聊天或用户自定义基础指令。
 
 ## 插件加载
 

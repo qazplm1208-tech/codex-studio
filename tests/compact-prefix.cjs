@@ -10,7 +10,9 @@ const observe=args.includes('--observe'),onlyStock=scenario==='stock'
 const style=require('./style-contract.cjs')
 const fromC9=['c9','c9-cross','c9-custom','c9-text'].includes(scenario)
 const root=path.resolve(process.env.LC_RUN_ROOT||path.join(__dirname,'../dist/Codex-0.177.4'))
-const {Compact}=require('./rust-archive-kit.cjs')
+const {Compact,isolatedConfig}=require('./rust-archive-kit.cjs')
+const stableOff=args.includes('--stable-off'),replacement=args.includes('--changed-context')
+const contextMark='只用新的合成开发者段验证旧段没有覆盖它。'
 const model='gpt-6.3-astra'
 const tick=ms=>new Promise(ok=>setTimeout(ok,ms))
 const digest=v=>crypto.createHash('sha256').update(typeof v==='string'?v:JSON.stringify(v)??'undefined').digest('hex')
@@ -21,12 +23,14 @@ const trial=fs.mkdtempSync(path.join(tmp,'prefix-')),home=path.join(trial,'home'
 for(const d of [home,cwd])fs.mkdirSync(d)
 for(const name of ['OPENAI_API_KEY','CODEX_API_KEY','CODEX_ACCESS_TOKEN','GH_TOKEN','GITHUB_TOKEN'])delete process.env[name]
 const requests=[],events=[],errors=[]
+let customSource
 let bridge,ctl,stage='seed',id,calls=0,compacted=false,meta,seq=0
 const testRaw=Array.from({length:90},(_,i)=>'SYNTHETIC_'+i+' 独立的只读工具测试正文，不访问用户文件。第'+i+'行。').join('\n')
 const slow=args.includes('--long'),marker='用户文本校验_'+crypto.randomBytes(6).toString('hex')
 const pasted=style.previous+'\n'+style.notice(style.previous)
 const seedText=marker+(scenario==='c9-text'?'\n'+pasted:'')+(slow?'\n'+Array.from({length:6900},(_,i)=>('第'+i+'条限定长度的离线演练记录。检查较长历史中的原文引用和上下文顺序，不读取或改动用户文件。').repeat(3)).join('\n'):'')
 const custom='仅用于模拟、由用户指定的基础段。'+marker
+const chain=args.includes('--multi')?Array.from({length:5},(_,i)=>'保留用户消息 '+i+' <multi_agent_role>这只是正文，不是角色。</multi_agent_role>'):[]
 function sendSSE(res,n,item,high=false){
  const response={id:'fixture_'+n,object:'response',model,created_at:Math.floor(Date.now()/1000),status:'in_progress',output:[]}
  const write=e=>res.write('event: '+e.type+'\ndata: '+JSON.stringify(e)+'\n\n')
@@ -78,6 +82,7 @@ async function close(){
 async function boot(kind){
  await close()
  const cfg=['model_provider="local"','model="'+model+'"','model_context_window=872000','check_for_update_on_startup=false','approval_policy="on-request"','sandbox_mode="read-only"']
+ if(replacement&&kind==='current')cfg.push('developer_instructions='+JSON.stringify(contextMark))
  if(trigger==='inline')cfg.push('model_auto_compact_token_limit=700000')
  if(kind==='catalog'||kind==='first'){
   const c=JSON.parse(fs.readFileSync(process.env.TEST_CATALOG,'utf8')).models.find(x=>x.slug===model)
@@ -95,7 +100,15 @@ async function boot(kind){
  let adapter
  if(kind==='current'||kind==='previous'){
    let source=root
-   if(kind==='previous'){
+   if(kind==='current'&&stableOff){
+     customSource??=isolatedConfig(root,trial,variant,{stableCompactPrefix:false})
+     source=customSource
+   }
+   if(kind==='previous'&&scenario==='c10'){
+    assert.ok(process.env.STUDIO_C10_ROOT,'需要独立的 c10 对照载荷')
+    source=path.resolve(process.env.STUDIO_C10_ROOT)
+    assert.equal(JSON.parse(fs.readFileSync(path.join(source,'desktop/resources/app/package.json'),'utf8')).version,'0.177.4-c10')
+   }else if(kind==='previous'){
     assert.ok(process.env.STUDIO_C9_ROOT,'跨版验证需要 STUDIO_C9_ROOT 指向独立 c9 程序')
     source=path.resolve(process.env.STUDIO_C9_ROOT)
     const meta=JSON.parse(fs.readFileSync(path.join(source,'desktop/resources/app/package.json'),'utf8').replace(/^\uFEFF/,''))
@@ -187,6 +200,45 @@ function compare(){
  }
  if(scenario==='custom')assert.ok(JSON.stringify(b).includes(custom),'自定义基础指令未保留')
 }
+function compareHead(){
+ const i=requests.findIndex(r=>r.comp)
+ const before=requests[i-1].q
+ const next=requests.slice(i+1).find(r=>r.q.input.some(x=>x.type==='compaction'))?.q
+ assert.ok(next,'新窗口未带着检查点继续')
+ let common=0
+ while(common<before.input.length&&common<next.input.length&&digest(before.input[common])===digest(next.input[common]))common++
+ const items=next.input
+ const tags=items.map(v=>v.id).filter(Boolean)
+ assert.equal(new Set(tags).size,tags.length,'同一请求内的标识应保持唯一')
+ const users=items.filter(x=>x.type==='message'&&x.role==='user').flatMap(x=>x.content.map(c=>c.text)).filter(Boolean)
+ assert.equal(users.filter(x=>x.includes(marker)).length,1,'原始用户标识应在新窗口中出现一次')
+ assert.ok(users.indexOf(seedText)>=0&&users.indexOf(seedText)<users.indexOf('继续验证，勿使用外部工具'),'用户消息的先后顺序或原文发生了变化')
+ if(chain.length){
+   assert.deepEqual(users.filter(t=>chain.includes(t)),chain,'多轮保留的原文必须按旧顺序出现且只出现一次')
+   assert.ok(!items.some(x=>x.role==='developer'&&x.content?.some(c=>c.text.includes('这只是正文'))),'原始消息不能被升级成指令')
+ }
+ assert.equal(before.prompt_cache_key,next.prompt_cache_key,'不应修改缓存键')
+ assert.notEqual(before.client_metadata?.['x-codex-window-id'],next.client_metadata?.['x-codex-window-id'],'真实窗口应当正常更换')
+ assert.equal(items.filter(x=>x.type==='compaction').length,1)
+ const commonBytes=common?size(items.slice(0,common)):0
+ console.log('压缩后首条',JSON.stringify({variant,scenario,trigger,stableOff,replacement,common,commonBytes}))
+ if(stableOff){
+   assert.equal(common,0,'关闭后应由上游重新生成窗口头')
+ }else if(replacement){
+   assert.ok(common<=2,'发生变化的开发者段不能复用旧版')
+   assert.equal(items.filter(x=>x.role==='developer'&&x.content?.some(c=>c.text.includes(contextMark))).length,1,'新上下文缺失或重复')
+ }else if(scenario==='upgrade'){
+   assert.equal(common,0,'原版与 Studio 的工具声明不同，不可强行沿用')
+   assert.notEqual(digest(items[0].tools),digest(before.input[0].tools),'未覆盖实际工具变化')
+ }else{
+   assert.ok(common>=3,'应保留工具、基础指令和完全相同的静态段')
+   assert.ok(commonBytes>=30000,'实际共享前缀明显不足')
+   const firstUser=items.findIndex(x=>x.type==='message'&&x.role==='user')
+   assert.ok(firstUser>=common,'前移了用户消息')
+   assert.deepEqual(items.slice(0,common),before.input.slice(0,common))
+ }
+ return {common,items}
+}
 function checkUsage(){
  // 即使指定的文本碰巧与旧版默认模板完全一致，也不能把它算作新模板。
  const version=JSON.parse(fs.readFileSync(path.join(root,'desktop/resources/app/package.json'),'utf8')).version
@@ -200,13 +252,14 @@ function checkUsage(){
 }
 async function run(){
  await new Promise(ok=>server.listen(0,'127.0.0.1',ok))
- const initial=fromC9&&scenario!=='c9-cross'?'previous':scenario==='fresh'?'current':scenario==='first'?'first':['catalog','cross'].includes(scenario)?'catalog':'stock'
+ const initial=(scenario==='c10'||(fromC9&&scenario!=='c9-cross'))?'previous':scenario==='fresh'?'current':scenario==='first'?'first':['catalog','cross'].includes(scenario)?'catalog':'stock'
  await boot(initial)
  const opt={cwd,historyMode:'paginated',model,dynamicTools:[{type:'function',name:'read_file',description:'读取固定合成样例',deferLoading:false,inputSchema:{type:'object',properties:{n:{type:'integer'}},additionalProperties:false,required:['n']}}]}
  if(scenario==='custom')opt.baseInstructions=custom
  if(scenario==='c9-custom')opt.baseInstructions=style.previous
  id=(await bridge.rpc('thread/start',opt)).thread.id
  await turn('seed',seedText)
+ for(const user of chain)await turn('seed',user)
  if(scenario==='cross'||scenario==='c9-cross'){
    await boot(scenario==='cross'?'first':'previous');await bridge.rpc('thread/resume',{model,threadId:id,excludeTurns:true});await turn('middle','第一次迁移')
  }
@@ -217,10 +270,32 @@ async function run(){
  if(trigger==='manual'){stage='manual';await bridge.rpc('thread/compact/start',{threadId:id})}
  for(let i=0;i<300&&!(trigger==='background'?requests.some(r=>r.comp):compacted);i++)await tick(50)
  compare()
- if(trigger!=='background'){
+ if(trigger==='background'&&args.includes('--check-head')){
+   // 单独验证已被采纳的后台候选；先等完整的后台计数，再用下一轮正常输入触发安装。
+   const dir=path.join(trial,'live-compact/usage-v1')
+   let ready=false
+   for(let i=0;i<140&&!ready;i++){
+     ready=fs.existsSync(dir)&&fs.readdirSync(dir).some(f=>f.endsWith('.jsonl')&&fs.readFileSync(path.join(dir,f),'utf8').includes('"kind":"background"'))
+     await tick(50)
+   }
+   assert.ok(ready,'未收到完整的后台候选')
+ }
+ if(trigger!=='background'||args.includes('--check-head')){
    await turn('after','确认可以继续原会话')
    assert.ok(requests.at(-1).q.input.some(i=>i.type==='compaction'),'下一次请求未安装压缩结果')
    if(!onlyStock&&!observe)style.checkInput(requests.at(-1).q.input,effectiveTemplate())
+   if(args.includes('--check-head')){
+      const {common,items}=compareHead()
+      if(common>=2&&!replacement){
+        await boot('current')
+        await bridge.rpc('thread/resume',{model,threadId:id,excludeTurns:true})
+        await turn('resumed','再次恢复后也保留窗口头。')
+        const now=requests.at(-1).q.input
+        assert.deepEqual(now.slice(0,common),items.slice(0,common),'重开后的持久化前缀不一致')
+        assert.equal(now.filter(x=>x.type==='compaction').length,1)
+        style.checkInput(now,effectiveTemplate())
+      }
+   }
  }
  if(!onlyStock&&!args.includes('--no-tools')){
    const raw=await bridge.rpc('thread/turns/list',{threadId:id,limit:10,sortDirection:'desc',itemsView:'full'})

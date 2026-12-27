@@ -418,11 +418,11 @@ fn legacy_compatibility() {
         &lab.sqlite,
         &lab.store.join("live-compact"),
         &lab.out,
-        "0.177.4-c10",
+        "0.177.4-c11",
         3,
     )
     .unwrap();
-    run("v10");
+    run("v11");
 }
 
 #[test]

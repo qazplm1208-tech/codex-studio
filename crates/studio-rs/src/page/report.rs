@@ -481,9 +481,23 @@ fn cache(ctx: &App, s: &V, r: &V) -> String {
         ("原加权误差", pct(&h["原加权误差"])),
         ("校准后误差", pct(&h["校准加权误差"])),
         ("已校准", num(&h["已校准"])),
-        ("长间隔整理", num(&h["长间隔整理"])),
+        ("长间隔整理段数", num(&h["长间隔整理"])),
     ]);
     out += &group("请求完成与上下文校准", &card(&health), "");
+    if millis(&h["长间隔评估"]) > 0 {
+        let decisions = pairs(&[
+            ("评估请求", num(&h["长间隔评估"])),
+            ("实际缩短", num(&h["长间隔缩短请求"])),
+            ("少发送正文", savings::bytes(&h["长间隔缩短字节"])),
+        ]);
+        out += &group(
+            "长间隔续接",
+            &card(&format!(
+                "{decisions}<p class=\"help\">只计本次新增的缩短量，重复沿用不再累计。字节数不等于节省的 Token。</p>"
+            )),
+            "",
+        );
+    }
     let mut compare = String::new();
     for name in ["压缩合计", "压缩后首条"] {
         let x = &r[name];
@@ -498,10 +512,19 @@ fn cache(ctx: &App, s: &V, r: &V) -> String {
             ])
         );
     }
+    let prefix_note = if millis(&h["压缩后可比"]) > 0 {
+        format!(
+            "<p class=\"help\">前两项一致：{} / {} 次。这里只核对请求开头；实际命中见缓存读取。</p>",
+            num(&h["压缩后前两项一致"]),
+            num(&h["压缩后可比"])
+        )
+    } else {
+        String::new()
+    };
     out += &group(
         "压缩前后",
         &card(&format!(
-            "<div class=\"double\">{compare}</div><p class=\"help\">配对输入缩短比例：{}。压缩请求和压缩后的第一条请求分别计量。</p>",
+            "<div class=\"double\">{compare}</div>{prefix_note}<p class=\"help\">配对输入缩短比例：{}。压缩请求和压缩后的第一条请求分别计量。</p>",
             pct(&r["压缩后首条"]["输入缩短比例百分比"])
         )),
         "",

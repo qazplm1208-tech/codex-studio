@@ -128,7 +128,13 @@ mod tests {
     #[test]
     fn validate_fields() {
         let m = &PREFS["defaults"];
-        assert_eq!(m.as_object().unwrap().len(), 28);
+        assert_eq!(m.as_object().unwrap().len(), 30);
+        for option in ["briefAgentReports", "stableCompactPrefix", "idleTrim"] {
+            assert_eq!(m[option], true);
+            let (_, disabled) =
+                parse(&serde_json::to_vec(&json!({(option):false})).unwrap()).unwrap();
+            assert_eq!(disabled[option], false);
+        }
         assert!(!m["autoProbe"].as_bool().unwrap());
         for (k, v) in m.as_object().unwrap() {
             assert!(matches(&PREFS["schema"]["properties"][k], v), "{k}")

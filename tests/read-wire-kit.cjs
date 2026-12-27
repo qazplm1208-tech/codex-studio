@@ -95,4 +95,4 @@ async function play(options,route){
   await new Promise(done=>service.close(done))
  }
 }
-module.exports={play,output,model,delay}
+module.exports={play,output,model,delay,reply}

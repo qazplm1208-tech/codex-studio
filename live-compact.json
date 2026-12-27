@@ -17,7 +17,9 @@
   "repeatMinBytes": 1024,
   "protectPrefix": true,
   "cacheFirst": true,
+  "stableCompactPrefix": true,
   "subagentTools": true,
+  "briefAgentReports": true,
   "workspaceRead": true,
   "minCutBenefit": 2000,
   "lazyInputs": true,
@@ -40,7 +42,7 @@
   "probeEffort": "low",
   "lowerModel": "gpt-6-luna",
   "dynamicBudget": true,
-  "idleTrim": false,
+  "idleTrim": true,
   "quotaFloor": 10,
   "reduceIdleMemory": true
 }

@@ -1,7 +1,7 @@
 //! 缓存页和工具明细共用同一份本地计数。字节、Token 和服务端额度分开显示。
 use super::*;
 
-fn bytes(v: &V) -> String {
+pub(super) fn bytes(v: &V) -> String {
     let Some(n) = v.as_u64() else {
         return "—".into();
     };

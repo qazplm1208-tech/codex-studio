@@ -52,6 +52,7 @@ const LAYOUT: &[Target] = &[
             "19-cache-evidence.patch",
             "20-desktop-full-access.patch",
             "21-conversation-style.patch",
+            "22-context-efficiency.patch",
         ],
     },
     Target {
@@ -76,6 +77,7 @@ const LAYOUT: &[Target] = &[
             "19-cache-evidence.patch",
             "20-desktop-full-access.patch",
             "21-conversation-style.patch",
+            "22-context-efficiency.patch",
         ],
     },
     Target {

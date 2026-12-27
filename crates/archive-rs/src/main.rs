@@ -11,6 +11,7 @@ mod policy;
 mod preview;
 mod project;
 mod recall;
+mod resume;
 mod vault;
 mod write_gate;
 

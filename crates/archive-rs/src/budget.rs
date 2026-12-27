@@ -166,45 +166,11 @@ impl Plan {
         Ok(Some(json!({
             "seal":seal(docs,count,Some(edits))?, "local":local, "estimate":estimate,
             "anchored":anchored, "added":added, "idle":stats["idle"].as_u64().unwrap_or(0),
+            "idleBytes":stats["idleBytes"].as_u64().unwrap_or(0),
+            "resumeMinutes":stats["resumeMinutes"].as_u64().unwrap_or(0),
             "protected":stats["protected"].as_u64().unwrap_or(0), "savedBytes":saved_bytes,
             "joinedBytes":stats["wire"]["joined"].as_u64().unwrap_or(0)
         })))
-    }
-
-    pub fn idle(
-        &self,
-        q: &Request,
-        docs: &[Doc],
-        cfg: &Settings,
-        state: &State,
-        mid: bool,
-    ) -> Result<(bool, Option<Value>)> {
-        let turn = q.turn.as_deref().unwrap_or("");
-        if !self.wire || !cfg.idleTrim || !cfg.cut() || turn.is_empty() || q.group == 0 {
-            return Ok((false, None));
-        }
-        let values: Vec<_> = docs
-            .iter()
-            .map(|d| (&d.key, d.w.group, d.w.round, &d.w.source))
-            .collect();
-        let stamp = hash(serde_json::to_vec(&values)?);
-        let next = json!({"turn":hash(turn),"group":q.group,"stamp":stamp});
-        let prev = &state.last;
-        let age = now().saturating_sub(self.prior_at.max(prev["at"].as_u64().unwrap_or(0)));
-        let allow = !mid
-            && !state.force
-            && prev["model"] == q.model
-            && q.window.is_some()
-            && prev["window"].as_i64() == q.window
-            && prev["resume"]["turn"] != next["turn"]
-            && prev["resume"]["group"]
-                .as_u64()
-                .is_some_and(|g| g < q.group as u64)
-            && prev["resume"]["stamp"] == next["stamp"]
-            && age >= cfg.resumeIdleMinutes as u64 * 60000
-            && self.estimate >= cfg.resumeMinTokens
-            && prev["current"].as_u64().unwrap_or(0) >= cfg.resumeMinTokens as u64;
-        Ok((allow, Some(next)))
     }
 }
 

@@ -1,0 +1,313 @@
+diff --git a/codex-rs/core/src/lib.rs b/codex-rs/core/src/lib.rs
+--- a/codex-rs/core/src/lib.rs
++++ b/codex-rs/core/src/lib.rs
+@@ -6,6 +6,7 @@
+ #![deny(clippy::print_stdout, clippy::print_stderr)]
+
+ mod studio_compact;
++mod studio_efficiency;
+ mod studio_read;
+ mod studio_usage;
+ mod studio_diagnostics;
+diff --git a/codex-rs/core/src/studio_efficiency.rs b/codex-rs/core/src/studio_efficiency.rs
+new file mode 100644
+--- /dev/null
++++ b/codex-rs/core/src/studio_efficiency.rs
+@@ -0,0 +1,179 @@
++//! 只在 Studio 的原生对话中使用。保留可逐项核验的同一窗口头，不复用旧的工具能力。
++use crate::context::BaseInstructionsFragment;
++use codex_history::ResponseItemEnvelope;
++use codex_protocol::models::{ContentItem, ResponseItem};
++use codex_protocol::protocol::{SessionSource, SubAgentSource};
++
++pub(crate) const HANDOFF: &str = "Report only new facts. Default: one sentence covering outcome, evidence and failures or blockers. Honor requested detail and format.";
++
++// Astra 内置开头重复说明身份与交付方式。只识别这一整段，不搜索替换任意文本。
++const OLD_INTRO: &str = "You are an agent in a team of agents collaborating to fulfill the user's goals.\n\nAt the start of your turn, you are the active agent. Your final answer will be delivered to your parent agent\n";
++const INTRO: &str =
++    "You’re the active agent on a team serving the user. Your parent gets your final answer.";
++
++pub(crate) fn brief(base: &mut String) {
++    if let Some(rest) = base.strip_prefix(OLD_INTRO) {
++        *base = format!("{INTRO}\n{HANDOFF}\n{rest}");
++    } else {
++        // 其他模型保留完整的角色和协作约束。
++        base.push_str("\n\n");
++        base.push_str(HANDOFF);
++    }
++}
++
++pub(crate) fn enabled(option: &str) -> bool {
++    std::env::var_os("CODEX_STUDIO_LIVE_COMPACT").as_deref() == Some(std::ffi::OsStr::new("1"))
++        && std::env::var_os("CODEX_STUDIO_LC_HOME")
++            .is_some_and(|d| !std::path::Path::new(&d).join("disabled").exists())
++        && crate::studio_usage::feature(option)
++}
++
++fn client_heading(item: &ResponseItem, index: usize) -> bool {
++    if index == 0 {
++        return matches!(item, ResponseItem::AdditionalTools { role, tools, .. }
++            if role == "developer" && !tools.is_empty());
++    }
++    let ResponseItem::Message {
++        role,
++        content,
++        encrypted_content: None,
++        status: None,
++        phase: None,
++        internal_chat_message_metadata_passthrough: Some(m),
++        ..
++    } = item
++    else {
++        return false;
++    };
++    if role != "developer"
++        || content.is_empty()
++        || m.cell_id.is_some()
++        || m.executed_tool_calls.is_some()
++        || !content
++            .iter()
++            .all(|x| matches!(x, ContentItem::InputText { .. }))
++    {
++        return false;
++    }
++    if index == 1 {
++        return BaseInstructionsFragment::text_from_item(item).is_some_and(|t| !t.is_empty());
++    }
++    // 只允许引擎生成的静态段。用户内容、时间、运行状态和审批记录不属于可复用的头。
++    m.content_item_kinds.as_deref().is_some_and(|kinds| {
++        kinds.len() == content.len()
++            && kinds.iter().all(|k| {
++                matches!(
++                    k.as_str(),
++                    "generic.developer_instructions"
++                        | "memories.instructions"
++                        | "host_skills.instructions"
++                        | "permissions.instructions"
++                        | "persistent_mode.instructions"
++                        | "tools.deferred_namespaces"
++                        | "multi_agent.role_instructions"
++                        | "multi_agent.mode_instructions"
++                )
++            })
++    })
++}
++
++fn same_heading(old: &ResponseItem, next: &ResponseItemEnvelope, i: usize) -> bool {
++    if next.item.id().is_some()
++        || next
++            .metadata
++            .as_ref()
++            .is_some_and(|m| m.history_sequence.is_some())
++        || old.id().is_none_or(|id| id.is_empty())
++        || !client_heading(old, i)
++        || !client_heading(&next.item, i)
++    {
++        return false;
++    }
++    // 只忽略重建时新分配的编号和产生时刻。分类、内容、属性、工具顺序与参数必须全部相同。
++    let mut check = next.item.clone();
++    check.set_id(old.id().cloned());
++    if let (
++        ResponseItem::Message {
++            internal_chat_message_metadata_passthrough: Some(a),
++            ..
++        },
++        ResponseItem::Message {
++            internal_chat_message_metadata_passthrough: Some(b),
++            ..
++        },
++    ) = (old, &mut check)
++    {
++        b.turn_id.clone_from(&a.turn_id);
++        b.create_time.clone_from(&a.create_time);
++    }
++    &check == old
++}
++
++fn retained_user(entry: &ResponseItemEnvelope) -> bool {
++    matches!(&entry.item,
++        ResponseItem::Message { role, content, encrypted_content:None,
++            internal_chat_message_metadata_passthrough:Some(m), .. }
++        if role=="user" && entry.item.id().is_some()
++        && !content.is_empty() && content.iter().all(|v|matches!(v,ContentItem::InputText{..}))
++        && m.content_item_kinds.as_deref().is_some_and(|kinds|
++            kinds.len()==content.len() && kinds.iter().all(|k|k.as_str()=="user.text")))
++}
++
++/// 只用于同一会话接受的新检查点。用旧头替代逐项相同的新头；保留新检查点的序号与旁路元数据。
++/// 不改窗口号、会话标识、缓存键、工具参数、用户消息、加密摘要或服务端生成的项目。
++pub(crate) fn retain_head(
++    source: &SessionSource,
++    old: &[ResponseItemEnvelope],
++    next: &mut [ResponseItemEnvelope],
++) {
++    if !matches!(
++        source,
++        SessionSource::VSCode
++            | SessionSource::Cli
++            | SessionSource::Exec
++            | SessionSource::SubAgent(SubAgentSource::ThreadSpawn { .. })
++    ) || old.len() < 2
++        || next.len() < 2
++        || !same_heading(&old[0].item, &next[0], 0)
++        || !same_heading(&old[1].item, &next[1], 1)
++    {
++        return;
++    }
++    // 旧窗口中原本位于用户输入之前的连续静态头，压缩器有时会插到最后一条用户输入之前。
++    // 只有跨过的每一项都是旧窗口中同序、未经截断的真实用户文本时，才恢复它原有的位置。
++    let start = 2 + next[2..].iter().take_while(|x| retained_user(x)).count();
++    let extra = old[2..]
++        .iter()
++        .zip(&next[start..])
++        .take(4)
++        .enumerate()
++        .take_while(|(i, (a, b))| same_heading(&a.item, b, i + 2))
++        .count();
++    let mut n = extra;
++    if n > 0 && start > 2 {
++        let mut rest = old[2 + n..].iter();
++        if !next[2..start]
++            .iter()
++            .all(|keep| rest.any(|prev| prev.item.id() == keep.item.id() && prev.item == keep.item))
++        {
++            n = 0;
++        }
++    }
++    let head = &old[..2 + n];
++    for (i, entry) in head.iter().enumerate() {
++        let id = entry.item.id();
++        if head[..i]
++            .iter()
++            .chain(next.iter())
++            .any(|x| x.item.id() == id)
++        {
++            return;
++        }
++    }
++    if n > 0 && start > 2 {
++        next[2..start + n].rotate_right(n);
++    }
++    for (dst, src) in next.iter_mut().zip(head) {
++        dst.item.clone_from(&src.item);
++    }
++}
+diff --git a/codex-rs/core/src/session/multi_agents.rs b/codex-rs/core/src/session/multi_agents.rs
+--- a/codex-rs/core/src/session/multi_agents.rs
++++ b/codex-rs/core/src/session/multi_agents.rs
+@@ -85,15 +85,25 @@
+         })
+     };
+
++    // 在角色组装阶段只改内置的子代理段。根会话、角色覆盖和显式的空文本保持原样。
++    // 完整继承、全新子线程和压缩重建都使用同一个片段，避免在每轮追加提示。
++    let mut subagent = resolve_role(
++        config.subagent_usage_hint_text.as_deref(),
++        multi_agent_messages.subagent,
++    );
++    if let Some(MultiAgentRoleInstructions::Composed { base, .. }) = &mut subagent
++        && config.subagent_developer_instructions.is_none()
++        && !base.contains(crate::studio_efficiency::HANDOFF)
++        && crate::studio_efficiency::enabled("briefAgentReports")
++    {
++        crate::studio_efficiency::brief(base);
++    }
+     ResolvedMultiAgentV2UsageHints {
+         root: resolve_role(
+             config.root_agent_usage_hint_text.as_deref(),
+             multi_agent_messages.root,
+         ),
+-        subagent: resolve_role(
+-            config.subagent_usage_hint_text.as_deref(),
+-            multi_agent_messages.subagent,
+-        ),
++        subagent,
+     }
+ }
+
+diff --git a/codex-rs/core/src/session/mod.rs b/codex-rs/core/src/session/mod.rs
+--- a/codex-rs/core/src/session/mod.rs
++++ b/codex-rs/core/src/session/mod.rs
+@@ -5279,6 +5279,9 @@
+         installation: impl Into<CompactedHistoryInstallation<'a>>,
+     ) -> bool {
+         let installation = installation.into();
++        // 读取本机开关不占用会话锁。音频预算替换和无远端检查点的路径仍用原布局。
++        let stable_head = !matches!(&installation, CompactedHistoryInstallation::AudioBudget { .. })
++            && crate::studio_efficiency::enabled("stableCompactPrefix");
+         let (compaction_model_hash, trace) = match &installation {
+             CompactedHistoryInstallation::Complete(metadata, trace) => {
+                 (Some(&metadata.compaction_model_hash), *trace)
+@@ -5368,6 +5371,19 @@
+                 metadata,
+                 started_item,
+             } = replacement;
++            if stable_head
++                && metadata.compaction_response_id.is_some()
++                && !state.session_configuration.original_config_do_not_use.ephemeral
++                && state.history.reference_context_item_ref().is_some_and(|previous| {
++                    previous.model == reference_context_item.model
++                })
++            {
++                crate::studio_efficiency::retain_head(
++                    &state.session_configuration.session_source,
++                    state.history.annotated_items(),
++                    &mut items,
++                );
++            }
+             // History assigns sequences on append and on legacy replay. Only newly
+             // rendered context in this replacement should receive a prefix ID.
+             let fresh = items.iter_mut().filter(|entry| {
+diff --git a/codex-rs/core/src/studio_usage.rs b/codex-rs/core/src/studio_usage.rs
+--- a/codex-rs/core/src/studio_usage.rs
++++ b/codex-rs/core/src/studio_usage.rs
+@@ -146,7 +146,7 @@
+     let effort = settings.effective_reasoning_effort().map(|e| e.to_string()).unwrap_or_default();
+     let thread = session.thread_id().to_string();
+     let mut event = json!({
+-        "v":1, "at":Local::now().timestamp_millis(), "build":"0.177.4-c10",
++        "v":1, "at":Local::now().timestamp_millis(), "build":"0.177.4-c11",
+         "client": if cfg!(windows) && std::env::current_exe().ok().and_then(|p|p.file_stem().map(|v|v=="codex-studio-native")) == Some(true) {"official"} else {"custom"},
+         "thread":key("thread",&thread), "turn":key("turn",&turn.sub_id), "root":key("root",&turn.root_turn_id()),
+         "response":key("response",response), "role":role, "kind":kind, "model":display_model,
+diff --git a/codex-rs/core/src/studio_budget.rs b/codex-rs/core/src/studio_budget.rs
+--- a/codex-rs/core/src/studio_budget.rs
++++ b/codex-rs/core/src/studio_budget.rs
+@@ -17,6 +17,10 @@
+     anchored: bool,
+     added: i64,
+     idle: i64,
++    #[serde(default, rename = "idleBytes")]
++    idle_bytes: i64,
++    #[serde(default, rename = "resumeMinutes")]
++    resume_minutes: i64,
+     #[serde(default)]
+     protected: i64,
+     #[serde(default, rename = "savedBytes")]
+@@ -127,12 +131,16 @@
+                 });
+             }
+         }
++        // 长间隔续接也核对会话基础段与工具清单的来源。归档端仅保留合并后的匿名摘要。
++        let first = items.first().and_then(ResponseItem::id).map(|id|id.to_string());
++        let base_scope = uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_OID, base.as_bytes());
++        anchor["resumeScope"] = json!([base_scope.simple().to_string(), first]);
+         let snapshot = Input { scope, count: items.len(), digest: running.finish(), raw, rows };
+         Some((snapshot, anchor))
+     }
+
+     pub(crate) fn stage(&self, turn: &str, input: Input, receipt: Receipt) {
+-        let numbers = [receipt.estimate, receipt.local, receipt.added, receipt.idle, receipt.protected, receipt.saved_bytes, receipt.joined_bytes];
++        let numbers = [receipt.estimate, receipt.local, receipt.added, receipt.idle, receipt.idle_bytes, receipt.resume_minutes, receipt.protected, receipt.saved_bytes, receipt.joined_bytes];
+         if receipt.seal.len() != 64 || !receipt.seal.bytes().all(|b| b.is_ascii_hexdigit())
+             || numbers.iter().any(|n| !(0..=1_000_000_000).contains(n))
+             || receipt.local == 0 || receipt.estimate == 0
+@@ -165,6 +173,7 @@
+         Some(json!({
+             "v": 1, "local": r.local, "estimate": r.estimate, "anchored": r.anchored,
+             "added": r.added, "idle": r.idle,
++            "idleBytes": r.idle_bytes, "resumeMinutes": r.resume_minutes,
+         "protected": r.protected, "savedBytes": r.saved_bytes, "joinedBytes":r.joined_bytes,
+         }))
+     }

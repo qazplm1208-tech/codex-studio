@@ -2,11 +2,19 @@
 
 Windows x64 非官方桌面副本。默认使用官方窗口，固定使用 Codex **0.177.4**，加上本地工具归档、用量和缓存诊断、路由检测与任务接续。
 
-**当前版本：0.177.4-c10。** [下载 Windows x64 安装包](https://github.com/qazplm1208-tech/codex-studio/releases/download/v0.177.4-c10/Codex-Studio-Setup-0.177.4-c10-x64.exe) · [发行说明和 SHA-256](https://github.com/qazplm1208-tech/codex-studio/releases/tag/v0.177.4-c10) · [安装及升级](docs/install.md)
+**当前版本：0.177.4-c11。** [下载 Windows x64 安装包](https://github.com/qazplm1208-tech/codex-studio/releases/download/v0.177.4-c11/Codex-Studio-Setup-0.177.4-c11-x64.exe) · [发行说明和 SHA-256](https://github.com/qazplm1208-tech/codex-studio/releases/tag/v0.177.4-c11) · [安装及升级](docs/install.md)
 
 安装包没有项目方的代码签名。请从本项目发布页下载，核对摘要，再运行安装程序。安装器会从 [OpenAI 官方直链](https://persistent.oaistatic.com/codex-app-prod/ChatGPT-x64.msix) 获取并核验原版界面，不扫描或依赖 Microsoft Store 安装。初次安装请预留 10 GiB 磁盘空间。
 
-## c10 改了什么
+## c11 改了什么
+
+- **子代理汇报更短**：默认一句话交代结果、关键证据和阻塞点。主会话不会收到这段新指令，指定格式、失败信息和详细交付要求仍保留。[英文原文](prompts/agent-report.en.md)
+- **长间隔续接会算代价**：先核对旧读取是否来自同一会话、模型和工具，再从靠近末尾的合格段中选取净收益更高的一组。原文先归档、复读校验，再缩短发给模型的副本。
+- **压缩后更容易复用开头**：在同一模型的新窗口里保留逐项相同的工具定义、基础指令和静态上下文。工具或指令发生变化时以新内容为准。缓存诊断可把请求开头是否一致与实际缓存命中分开看。
+
+三项都能在原版插件设置中调整。全新安装默认启用；覆盖升级保留已经写入的选择，包括旧版的 `idleTrim: false`。[行为与条件](docs/usage.md#长间隔后智能续接) · [验证方法](docs/build.md#三项效率优化的验证)
+
+## c10 对话风格
 
 GPT-6.3 Astra 的默认对话风格改了四处：[个性、表达、对话和最终回答](prompts/conversation.en.md)。问它「你更喜欢哪种方案」，它应该先给出自己的选择和理由。能用一句话说清的事就一句话说完。有影响的限制仍要说清楚，只说一次，放在对应结论旁边。
 
@@ -25,7 +33,7 @@ GPT-6.3 Astra 的默认对话风格改了四处：[个性、表达、对话和�
 
 ## 在原版窗口里使用
 
-打开 **插件 → 管理 → Codex Studio**。5 组、28 项偏好使用原版设置控件。应用页跟随宿主明暗主题，不需要另开管理窗口或向模型发送命令。
+打开 **插件 → 管理 → Codex Studio**。5 组、30 项偏好使用原版设置控件。应用页跟随宿主明暗主题，不需要另开管理窗口或向模型发送命令。
 
 | 入口 | 功能 |
 | --- | --- |
@@ -52,7 +60,7 @@ GPT-6.3 Astra 的默认对话风格改了四处：[个性、表达、对话和�
 | 路径 | 内容 |
 | --- | --- |
 | [crates](crates) | 桌面、服务、归档、语音、源码准备、构建及发布程序 |
-| [prompts](prompts) | c10 四段对话风格的英文原文，测试会逐字核对引擎实际使用的文本 |
+| [prompts](prompts) | 对话风格及子代理汇报的英文原文，测试会逐字核对引擎实际使用的文本 |
 | [patches](patches) | 对 [OpenAI Codex 0.177.4](https://github.com/openai/codex/releases/tag/rust-v0.177.4) 的可重放补丁 |
 | [desktop/resources/app](desktop/resources/app) | 固定引擎清单、应用元数据、原版插件登记与上游许可 |
 | [tests](tests) | 合成记录、本机回环、安装升级及性能对照的外部测试 |

@@ -27,9 +27,9 @@ function main(){
  if(!fs.existsSync(path.join(config,'engine/bin/codex-studio-native.exe')))throw Error('请先装配完整的隔离样本。')
  for(const [name,...flags] of [
    ['menu-test'],['access-test'],['access-default'],['access-default','--custom'],['route-signal'],['route-signal','--ws'],['rust-archive'],['rust-archive-recovery',...(args.includes('--stress')?['--stress']:[])],
-   ['preview-integrity'],['tool-compact'],['economy'],['budget-test'],['edges'],['verify-context'],['delta-test'],
+   ['preview-integrity'],['tool-compact'],['economy'],['budget-test'],['resume-policy'],['resume-wire'],['resume-wire','--custom'],['edges'],['verify-context'],['delta-test'],
    ['workspace-read'],['workspace-read','--custom'],['workspace-read','--code'],['workspace-read','--custom','--code'],
- ['worker-tools'],['worker-tools','--custom'],['cache-evidence'],['cache-evidence','--custom'],
+ ['worker-tools'],['worker-tools','--custom'],['worker-reports'],['worker-reports','--custom'],['cache-evidence'],['cache-evidence','--custom'],
  ['transport-join'],['transport-join','--custom'],
  ['wire'],['wire','--stock'],['foldwire'],['foldwire','--custom'],['demand'],['demand','--custom'],
    ['flow'],['flow','--custom'],['flow','--code'],['flow','--delta'],['flow','--custom','--delta'],
@@ -43,6 +43,16 @@ function main(){
    ['--history=upgrade','--custom'],['--history=upgrade','--background'],['--history=upgrade','--custom','--background'],
    ['--history=fresh','--inline'],['--history=custom','--inline'],['--history=upgrade','--long','--inline'],
  ])check(process.execPath,['--no-warnings','tests/compact-prefix.cjs',...flags],env)
+ for(const variant of [[],['--custom']]){
+   for(const flags of [['--inline'],[],['--background'],['--inline','--multi'],['--inline','--stable-off']]){
+     test('compact-prefix','--history=fresh','--check-head',...flags,...variant)
+   }
+   test('compact-prefix','--history=upgrade','--check-head','--inline',...variant)
+   if(args.includes('--with-c10')||env.STUDIO_C10_ROOT){
+     assert.ok(env.STUDIO_C10_ROOT,'请为升级场景提供 STUDIO_C10_ROOT')
+     for(const flags of [[],['--changed-context']])test('compact-prefix','--history=c10','--check-head','--inline',...flags,...variant)
+   }
+ }
  if(args.includes('--with-c9')||env.STUDIO_C9_ROOT){
    assert.ok(env.STUDIO_C9_ROOT,'请为跨版本验收提供独立的 STUDIO_C9_ROOT')
    for(const variant of [[],['--custom']]){

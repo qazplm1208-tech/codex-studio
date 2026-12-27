@@ -11,7 +11,7 @@ const summary={schema:1,change:'append',first:false,prior:'sample',matchedItems:
 const fresh={bytes:12000,tools:{workspace:{calls:1,results:1,bytes:4700},code:{calls:1,results:1,bytes:5300}},
    parts:{tool_output:10000,tool_call:1200,user:800}}
 const budget={v:1,local:19000,estimate:9010,added:1000,anchored:true,idle:0,protected:5,savedBytes:9331,joinedBytes:7024}
-sample(1,{...summary,fresh,budget})
+sample(1,{...summary,fresh,budget:{...budget,idle:3,idleBytes:40960,resumeMinutes:395}})
 sample(2,{...summary,first:true,change:undefined,fresh},{input:32400,cached:0})
 sample(3,{...summary,change:'tool_output',firstDiff:5,fresh},{role:'agent',input:36330,cached:331})
 sample(4,{...summary,afterCompact:true,fresh},{input:8100,cached:100})
@@ -27,6 +27,8 @@ app.save([...rows,rows[0]])
 const r=app.usage('--days','2','--requests')
 const h=r.缓存健康,v=r.新增输入
 assert.equal(r.总计.请求,12)
+assert.deepEqual([h.长间隔评估,h.长间隔缩短请求,h.长间隔缩短字节,h.长间隔整理],[1,1,40960,3])
+assert.deepEqual([h.压缩后可比,h.压缩后前两项一致],[1,1])
 assert.equal(r.总计.缺少缓存读数,0)
 assert.equal(r.总计.未知缓存输入,0)
 assert.ok(r.按任务.every(x=>!('缺少缓存读数'in x)&&!('未知缓存输入'in x)))
@@ -54,7 +56,7 @@ assert.equal(v.按工具[0].新增结果字节,5300)
 assert.ok(r.工具输入估算[0].输入结果字节>=12000000)
 const display=(view,state={})=>app.call('studio_view',{view,state:{period:'week',...state}}).html
 const html=display('cache')
-for(const s of ['开销定位','新增工具结果','工作区阅读','工具结果变化','显示本机标题'])assert.ok(html.includes(s),s)
+for(const s of ['开销定位','新增工具结果','工作区阅读','工具结果变化','显示本机标题','长间隔续接','40.0 KiB','前两项一致：1 / 1 次'])assert.ok(html.includes(s),s)
 assert.ok(!html.includes('<script>'))
 const action=JSON.parse(html.match(/class="cost-link" data-bind="([^"]+)"/)[1].replaceAll('&quot;','"'))
 assert.deepEqual(action,{to:'home',set:{period:'week',detail:'uncached',page:0,thread:'3'.repeat(12),family:false}})
@@ -65,7 +67,7 @@ const old=app.query({period:'week',build:'0.177.4-c8'})
 assert.equal(old.新增输入.样本,0)
 assert.ok(display('cache',{build:'0.177.4-c8'}).includes('暂无可比记录'))
 const initial=app.settings()
-for(const k of ['cacheFirst','workspaceRead','subagentTools']){
+for(const k of ['cacheFirst','workspaceRead','subagentTools','briefAgentReports','stableCompactPrefix','idleTrim']){
  assert.equal(initial[k],true)
  assert.equal(app.settings({[k]:false})[k],false)
  assert.throws(()=>app.settings({[k]:1}))

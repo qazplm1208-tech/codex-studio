@@ -139,6 +139,18 @@ fn add(bins: &mut [Bin; 7], gap: i64, x: &Row, d: Option<&Difference>) {
 fn bin_list(bins: &[Bin; 7]) -> Vec<V> {
     bins.iter().enumerate().map(|(i,b)|json!({"时段":DESC[i],"起点":MS[i],"样本":b.n,"零命中":b.zero,"输入":b.input,"读取":b.read,"旧段":b.previous,"差额":b.lost,"输入命中率":percent(b.read,b.input,3),"零命中率":percent(b.zero,b.n,3),"前缀复用率":percent(b.previous-b.lost,b.previous,3)})).collect()
 }
+fn matching_head(c: &V) -> Option<bool> {
+    if c["schema"] != 1 || !flag(&c["afterCompact"]) {
+        return None;
+    }
+    Some(
+        c["matchedItems"].as_u64()? >= 2
+            && c["firstDiff"] != 0
+            && !flag(&c["modelChanged"])
+            && !flag(&c["routeChanged"]),
+    )
+}
+
 #[derive(Default)]
 pub struct Health {
     stable: [Bin; 7],
@@ -157,6 +169,11 @@ pub struct Health {
     new_error: u64,
     measured: u64,
     idle: u64,
+    resumed: u64,
+    reduced: u64,
+    idle_bytes: u64,
+    compared_heads: u64,
+    aligned_heads: u64,
 }
 impl Health {
     pub fn push(&mut self, x: &Row, c: &V, prev: Option<&Row>, status: &str) {
@@ -167,6 +184,12 @@ impl Health {
             "unknown" => 3,
             _ => 4,
         }] += 1;
+        if x.kind == "sample"
+            && let Some(aligned) = matching_head(c)
+        {
+            self.compared_heads += 1;
+            self.aligned_heads += u64::from(aligned);
+        }
         let delta = split(x, c);
         if let Some(d) = &delta {
             self.full += 1;
@@ -218,6 +241,20 @@ impl Health {
         }
         if let Some((raw, est, on, _, idle)) = budget(c) {
             self.idle += idle;
+            // 只汇总本次长间隔决定实际新缩短的正文，不把沿用的归档再次计入。
+            if x.kind == "sample"
+                && c["budget"]["resumeMinutes"]
+                    .as_u64()
+                    .is_some_and(|v| (1..=1_000_000).contains(&v))
+            {
+                self.resumed += 1;
+                if idle > 0
+                    && let Some(bytes @ 1..=2_097_152) = c["budget"]["idleBytes"].as_u64()
+                {
+                    self.reduced += 1;
+                    self.idle_bytes += bytes;
+                }
+            }
             if on && x.input > 0 {
                 self.calibrated += 1;
                 self.measured += x.input;
@@ -263,7 +300,9 @@ impl Health {
         json!({"无法拆分明细":parts,"完整前缀":self.full,"原前缀差额":self.lost,"净增长":self.growth,"增长内未命中":self.fresh,"无法拆分":self.missing,
     "新基线":self.unpaired,"切换":self.changed,"已结束":self.statuses[0],"未完成":self.statuses[1],"中断":self.statuses[2],"未确认":self.statuses[3],"未观测":self.statuses[4],
     "稳定样本":self.stable.iter().map(|b|b.n).sum::<u64>(),"沿用":bin_list(&self.stable),"重开":bin_list(&self.restart),"已校准":self.calibrated,
-    "原加权误差":percent(self.original_error,self.measured,3),"校准加权误差":percent(self.new_error,self.measured,3),"长间隔整理":self.idle})
+    "原加权误差":percent(self.original_error,self.measured,3),"校准加权误差":percent(self.new_error,self.measured,3),"长间隔整理":self.idle,
+    "长间隔评估":self.resumed,"长间隔缩短请求":self.reduced,"长间隔缩短字节":self.idle_bytes,
+    "压缩后可比":self.compared_heads,"压缩后前两项一致":self.aligned_heads})
     }
 }
 pub fn issue(x: &Row, c: &V) -> bool {
@@ -320,7 +359,17 @@ pub fn describe(x: &Row, c: &V, prev: Option<&Row>, status: &str) -> V {
         _ => (),
     }
     if first {
-        signs.push("压缩后的首条")
+        signs.push("压缩后的首条");
+        if matching_head(c) == Some(true) {
+            signs.push("开头至少两项一致")
+        }
+    }
+    if budget(c).is_some() && c["budget"]["resumeMinutes"].as_u64().is_some_and(|m| m > 0) {
+        if c["budget"]["idleBytes"].as_u64().is_some_and(|n| n > 0) {
+            signs.push("续接时缩短了旧读取")
+        } else {
+            signs.push("续接时保留了旧读取")
+        }
     }
     for (k, label) in [
         ("modelChanged", "模型变化"),

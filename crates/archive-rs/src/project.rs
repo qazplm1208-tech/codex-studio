@@ -6,7 +6,8 @@ use crate::config::{Mode, Settings};
 use crate::delta::duplicates;
 use crate::model::{Candidate, Doc, Request};
 use crate::policy::{Policy, local};
-use crate::preview::{can_idle, render};
+use crate::preview::render;
+use crate::resume::Resume;
 use crate::util::{Error, Result, now, tokens, valid_id};
 use crate::vault::{Vault, Write};
 use serde_json::{Value, json};
@@ -120,44 +121,6 @@ fn repeats(
         changes.push(value);
     }
     changes
-}
-
-fn trim_idle(
-    docs: &[Doc],
-    cfg: &Settings,
-    q: &Request,
-    floor: usize,
-    planned: &HashSet<usize>,
-    changes: &mut Vec<Candidate>,
-    total: usize,
-) -> bool {
-    let start = changes.len();
-    let mut bytes = 0;
-    for row in &docs[floor..] {
-        if changes.len() >= start + 40 || bytes >= 2 * 1024 * 1024 {
-            break;
-        }
-        if row.w.group >= q.group
-            || row.w.round as usize + cfg.keepRounds.max(3) > q.round as usize
-            || planned.contains(&row.seq)
-            || !can_idle(row)
-        {
-            continue;
-        }
-        let Some(mut value) = render(row, "cut", cfg.diagnosticPreview) else {
-            continue;
-        };
-        if tokens(&value.text) * 2 > tokens(row.text()) {
-            continue;
-        }
-        bytes += row.w.bytes;
-        value.variant = "idle";
-        changes.push(value);
-    }
-    while changes.len() > start && !profitable(docs, changes, total, cfg.minCutBenefit.max(4096)) {
-        changes.remove(start);
-    }
-    changes.len() == start && !changes.iter().any(|x| x.kind == "cut")
 }
 
 fn stage(
@@ -321,14 +284,10 @@ impl Projector {
         let plan = Plan::make(q, count, &mut docs, &state, cfg)?;
         let total = plan.estimate;
         let mid = docs.iter().any(|d| d.w.group == q.group);
-        let (idle, resume) = if q.agent {
-            (false, None)
-        } else {
-            plan.idle(q, &docs, cfg, &state, mid)?
-        };
-        let cut = !q.agent && session.budget.allow(q, cfg, total, mid, state.force);
+        let resume = Resume::evaluate(q, &docs, cfg, &state, &plan, mid)?;
+        let cut = !q.agent && !resume.hold && session.budget.allow(q, cfg, total, mid, state.force);
         // 有可验证的热前缀而空间仍充裕时，只对新结果出手。高压力、手动整理和
-        // 显式启用的长间隔整理仍走各自的收益门槛，不假定服务端缓存永不过期。
+        // 长间隔恢复仍需独立核对来源和收益，不假定服务端缓存永不过期。
         let warm = cfg.cacheFirst
             && cfg.protectPrefix
             && plan.boundary > 0
@@ -400,10 +359,10 @@ impl Projector {
                 changes.retain(|x| x.kind != "cut");
             }
         }
-        if idle && total <= window {
-            blocked |= trim_idle(&docs, cfg, q, floor, &planned, &mut changes, total);
+        if resume.verified && total <= window {
+            changes.extend(crate::resume::select(&docs, cfg, q, floor, &planned, total));
         }
-        let mut notice = if cfg.ingress() && notify && !warm {
+        let mut notice = if cfg.ingress() && notify && !warm && !resume.hold {
             stage(&docs, cfg, q, &mut changes)
         } else {
             None
@@ -415,7 +374,11 @@ impl Projector {
             "projection":plan.local,"round":q.round,"ingress":0,"cut":0,"fold":0,"reused":0,"saved":0,
             "stage":notice.is_some(),"earliest":null,"reason":"本轮没有可缩短的输出"
         });
-        if let Some(next) = resume {
+        if resume.minutes > 0 {
+            stats["resumeMinutes"] = json!(resume.minutes);
+            stats["resumeVerified"] = json!(resume.verified);
+        }
+        if let Some(next) = resume.witness {
             stats["resume"] = next
         }
         let mut edits = HashMap::new();
@@ -467,7 +430,13 @@ impl Projector {
                     "runs" | "paths" => increment(&mut stats, item.variant),
                     "span" => increment(&mut stats, "span"),
                     "body" => increment(&mut stats, "bodyRepeat"),
-                    "idle" => increment(&mut stats, "idle"),
+                    "idle" => {
+                        increment(&mut stats, "idle");
+                        stats["idleBytes"] = json!(
+                            stats["idleBytes"].as_u64().unwrap_or(0)
+                                + doc.text().len().saturating_sub(item.text.len()) as u64
+                        );
+                    }
                     _ => {}
                 }
                 edits.insert(doc.w.index, item.text);
@@ -504,6 +473,10 @@ impl Projector {
                 "缓存前缀保护，本轮跳过小切"
             } else if used("idle") {
                 "长间隔后已缩短可回读的历史工具内容"
+            } else if resume.minutes > 0 && !resume.verified {
+                "续接见证不匹配，保持原有前缀"
+            } else if resume.verified {
+                "原有前缀更划算，长间隔续接未改写旧段"
             } else if used("span") {
                 "已保留同源长文本的全部变更与原文引用"
             } else if used("delta") {

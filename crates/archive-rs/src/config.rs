@@ -59,7 +59,7 @@ macro_rules! settings {
 }
 
 settings! {
-    midTurn=true, autoUpdate=true, usageStats=false, dynamicBudget=true, idleTrim=false,
+    midTurn=true, autoUpdate=true, usageStats=false, dynamicBudget=true, idleTrim=true,
     deduplicate=true, protectPrefix=true, lazyInputs=true, diagnosticPreview=true,
     incrementalDiff=true, cacheDiagnostics=true, checkStudioUpdates=true, autoBackup=true,
     checkpointResume=true, cacheFirst=true, subagentTools=true, workspaceRead=true,
