@@ -246,6 +246,7 @@
         const navFocused = focused?.closest('nav') || focused?.closest('#actions')
         const fromPreview = enhanced && !changed && view === 'resume' && state.thread && !next.thread
         const toPreview = enhanced && !changed && view === 'resume' && next.thread && !state.thread
+        const paging = enhanced && !changed && view === 'resume' && focused?.closest('.pager,.task-pages')
         if (changed || !$('nav').childElementCount) {
           layout($('nav'),data.nav);layout($('actions'),data.actions)
           revealTab()
@@ -264,6 +265,11 @@
         let target = key ? $(key) : null
         if (enhanced && navFocused && changed) target = $('nav').querySelector('[aria-current=page]') || $('actions').querySelector('.current')
         if (toPreview) target = main.querySelector('.taskbar button')
+        if (paging) {
+          const buttons = main.querySelectorAll('.task-pages button')
+          const sameDirection = buttons[focused.matches(':first-child') ? 0 : 1]
+          target = sameDirection?.disabled ? main.querySelector('.task-pages span') : sameDirection
+        }
         if (fromPreview) {
           target = Array.from(main.querySelectorAll('.tasks button[data-bind]')).find(n =>
             JSON.parse(n.dataset.bind).set?.thread === state.thread)

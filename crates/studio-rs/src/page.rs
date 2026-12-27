@@ -268,6 +268,9 @@ fn expand(title: &str, body: &str) -> String {
     )
 }
 fn pager(v: &V, key: &str) -> String {
+    page_buttons(v, key, false)
+}
+fn page_buttons(v: &V, key: &str, compact: bool) -> String {
     let count = millis(&v["total"]);
     let page = millis(&v["index"]);
     if count <= 1 {
@@ -284,11 +287,17 @@ fn pager(v: &V, key: &str) -> String {
             format!("<button class=\"btn\" disabled>{caption}</button>")
         }
     };
+    let (class, summary) = if compact {
+        ("task-pages", format!("{} / {count} 页", page + 1))
+    } else {
+        (
+            "pager",
+            format!("{} / {count} 页 · 共 {} 条", page + 1, num(&v["size"])),
+        )
+    };
     format!(
-        "<div class=\"line pager\">{}<span class=\"muted\">{} / {count} 页 · 共 {} 条</span>{}</div>",
+        r#"<div class="line {class}">{}<span class="muted" tabindex="-1">{summary}</span>{}</div>"#,
         button(page - 1, "上一页"),
-        page + 1,
-        num(&v["size"]),
         button(page + 1, "下一页")
     )
 }
@@ -342,7 +351,7 @@ pub fn render(ctx: &App, view: &str, state: &V) -> Res<V> {
     let result = match view {
         "home" | "cache" => report::view(ctx, state, view == "cache", enhanced),
         "routes" => route::view(ctx, state, &mut refresh),
-        "resume" => manage::tasks(ctx, state),
+        "resume" => manage::tasks(ctx, state, enhanced),
         "computer" => computer::view(ctx, state, &mut refresh),
         "performance" => performance::view(ctx, &mut refresh, enhanced),
         "updates" => manage::updates(ctx, state, &mut refresh),

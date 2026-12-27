@@ -90,7 +90,7 @@ fn preview_never_parses_markup_or_mixes_clipped_code_with_notes() {
         "<pre class=\"note-body\">以前的笔记\n&lt;内容&gt;</pre>"
     );
 }
-pub fn tasks(ctx: &App, s: &V) -> Res<String> {
+pub fn tasks(ctx: &App, s: &V, enhanced: bool) -> Res<String> {
     let mut out = heading(
         "接续任务",
         "保留原会话，按需预览一份用于新会话的精简笔记。",
@@ -173,9 +173,14 @@ pub fn tasks(ctx: &App, s: &V) -> Res<String> {
         ctx,
         &json!({"view":"tasks","search":search,"page":millis(&s["page"])}),
     )?;
+    let hint = if enhanced {
+        "标题或编号"
+    } else {
+        "搜索会话标题或匿名编号"
+    };
     let _ = write!(
         out,
-        "<div class=\"line searchline\"><input id=\"search\" type=\"search\" maxlength=\"112\" aria-label=\"搜索任务\" placeholder=\"搜索会话标题或匿名编号\" data-enter=\"task-search\" value=\"{}\"><button class=\"btn\" id=\"task-search\" {}>搜索</button>{}</div>",
+        "<div class=\"line searchline\"><input id=\"search\" type=\"search\" maxlength=\"112\" aria-label=\"搜索会话标题或匿名编号\" placeholder=\"{hint}\" data-enter=\"task-search\" value=\"{}\"><button class=\"btn\" id=\"task-search\" {}>搜索</button>{}</div>",
         esc(search),
         bind(&json!({"fields":["search"],"set":{"page":0}})),
         if search.is_empty() {
@@ -219,13 +224,18 @@ pub fn tasks(ctx: &App, s: &V) -> Res<String> {
     if list.is_empty() {
         out += &empty("没有找到会话", "可换一个关键词，或确认当前共享的聊天目录。")
     } else {
+        let top = if enhanced {
+            page_buttons(&data, "page", true)
+        } else {
+            String::new()
+        };
         out += &group(
             &format!("本机会话 · {} 条", num(&data["size"])),
             &format!(
                 "<div class=\"card inset tasks\">{list}</div>{}",
                 pager(&data, "page")
             ),
-            "",
+            &top,
         )
     }
     Ok(out)

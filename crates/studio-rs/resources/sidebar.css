@@ -26,6 +26,8 @@
 .studio-caption button{color:var(--muted)}
 .studio-top .actions{margin:0;gap:2px}
 .appearance-actions{margin-top:10px}
+.task-pages{font-variant-numeric:tabular-nums;gap:8px}
+.task-pages span{white-space:nowrap}
 #progress{min-width:0;margin-inline:12px;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
 #status-line{display:flex;align-items:center;flex-wrap:wrap;gap:8px;flex:none;margin:0 14px 6px;padding:8px 12px;border-radius:10px;background:var(--soft);font-size:13px}
 #status-text{min-width:min(100%,165px);flex:1;max-height:5.2em;overflow:auto;user-select:text}
@@ -45,6 +47,14 @@
 .memory-trend [data-tip]{fill:transparent;cursor:crosshair}
 .memory-trend [data-tip]:is(:hover,:focus){fill:var(--tint);fill-opacity:.65;stroke:var(--ring);stroke-width:.8;outline:none}
 .memory-trend #chart-tip{margin-top:9px}
+.memory-plot{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:0 10px;margin-top:7px;font-variant-numeric:tabular-nums}
+.memory-plot svg{display:block;height:clamp(96px,16.5cqw,166px)}
+.memory-plot .between{grid-column:2}
+.memory-scale{position:relative;white-space:nowrap}
+.memory-scale span{display:block;position:absolute;right:0;transform:translateY(-50%)}
+.memory-scale span:first-child{position:relative;top:9.375%}
+.memory-scale span:nth-child(2){top:51.5625%}
+.memory-scale span:last-child{top:93.75%}
 .shell>footer{margin-top:20px}
 nav{display:flex;align-items:center;gap:clamp(14px,3.1cqw,26px);flex:1;overflow-x:auto;overscroll-behavior-x:contain;scrollbar-width:thin}
 nav button{height:43px;font-size:var(--body);font-weight:400}
@@ -88,7 +98,8 @@ button[aria-pressed=true]{color:var(--ink)}
  .filters>.segment{display:flex;flex-wrap:wrap;overflow:visible;width:100%}
  .filters>.segment button{flex:1 0 28%;padding-inline:3px}
  .filters input[type=text],.filters input[type=date]{min-width:0;width:100%;flex-basis:100%}
- .searchline input[type=search]{flex:1 0 min(100%,115px)}
+ .searchline input[type=search]{flex:1 0 min(100%,133px)}
+ .task-pages{gap:6px}.task-pages .btn{padding-inline:7px}
  .headline{grid-template-columns:minmax(0,1fr)}
  .headline .stat{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:2px 6px}
  .headline .stat strong{grid-column:2;grid-row:1 / 3}
