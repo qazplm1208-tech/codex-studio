@@ -23,7 +23,7 @@ function main(){
  for(const name of Object.keys(env))if(/^(CODEX_|OPENAI_|CHATGPT_|GH_TOKEN|GITHUB_TOKEN|ELECTRON_|NODE_OPTIONS)/i.test(name))delete env[name]
  Object.assign(env,{LC_RUN_ROOT:config,LC_RUNTIME_EXE:runtime})
  const test=(name,...flags)=>check(process.execPath,['--no-warnings','tests/'+name+'.cjs',...flags],env)
- for(const name of ['style-contract','studio-test','usage-test','usage-coverage','history-index-test','cache-health','economy-usage','route-state','route-problems','quota-guard','memory-governor'])test(name)
+ for(const name of ['style-contract','studio-test','usage-test','usage-coverage','usage-page-equivalence','resume-preview','history-index-test','cache-health','economy-usage','route-state','route-problems','quota-guard','memory-governor'])test(name)
  if(!full){console.log('独立运行时全部通过。');return}
  if(!fs.existsSync(path.join(config,'engine/bin/codex-studio-native.exe')))throw Error('请先装配完整的隔离样本。')
  for(const [name,...flags] of [
