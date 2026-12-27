@@ -63,6 +63,29 @@ impl Reply {
         headers: &str,
         timeout: i32,
     ) -> Result<Self> {
+        Self::request(host, object, agent, headers, timeout, None)
+    }
+
+    pub(crate) fn post(host: &str, object: &str, agent: &str, data: &[u8]) -> Result<Self> {
+        Self::request(
+            host,
+            object,
+            agent,
+            "Content-Type: application/json; charset=utf-8\r\nAccept: application/json\r\nX-Studio-Action: 1\r\n",
+            6500,
+            Some(data),
+        )
+    }
+    fn request(
+        host: &str,
+        object: &str,
+        agent: &str,
+        headers: &str,
+        timeout: i32,
+        body: Option<&[u8]>,
+    ) -> Result<Self> {
+        let method = if body.is_some() { "POST" } else { "GET" };
+        let len = body.map_or(0, |bytes| bytes.len()) as u32;
         let session = Handle::wrap(unsafe {
             WinHttpOpen(
                 wide(agent).as_ptr(),
@@ -77,7 +100,7 @@ impl Reply {
         let request = Handle::wrap(unsafe {
             WinHttpOpenRequest(
                 connection.0,
-                wide("GET").as_ptr(),
+                wide(method).as_ptr(),
                 wide(object).as_ptr(),
                 ptr::null(),
                 ptr::null(),
@@ -96,9 +119,9 @@ impl Reply {
                     request.0,
                     extra.as_ptr(),
                     (extra.len() - 1) as u32,
-                    ptr::null(),
-                    0,
-                    0,
+                    body.map_or(ptr::null(), |bytes| bytes.as_ptr().cast()),
+                    len,
+                    len,
                     0,
                 ) == 0
                 || WinHttpReceiveResponse(request.0, ptr::null_mut()) == 0

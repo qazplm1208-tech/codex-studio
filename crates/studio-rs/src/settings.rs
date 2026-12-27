@@ -19,7 +19,7 @@ pub static TOOLS: LazyLock<V> = LazyLock::new(|| {
         }
     }
     tools.as_array_mut().unwrap().push(json!({"name":"studio_view","title":"渲染本机视图","description":"生成当前应用页，仅读取本机数据",
- "inputSchema":{"type":"object","properties":{"view":{"type":"string","enum":["home","routes","cache","resume","computer","performance","swarm","updates","settings"]},"state":{"type":"object"}},"required":["view"],"additionalProperties":false},
+ "inputSchema":{"type":"object","properties":{"view":{"type":"string","enum":["home","routes","cache","resume","computer","performance","swarm","updates","settings","feedback"]},"state":{"type":"object"}},"required":["view"],"additionalProperties":false},
  "annotations":{"title":"渲染本机视图","readOnlyHint":true,"destructiveHint":false,"openWorldHint":false},"_meta":{"ui":{"visibility":["app"]}}}));
     tools.as_array_mut().unwrap().push(json!({"name":"studio_release_page","title":"打开正式发布页","description":"在默认浏览器查看 Studio 的 GitHub 正式发布页",
  "inputSchema":{"type":"object","properties":{},"additionalProperties":false},

@@ -1,4 +1,5 @@
-//! 只查询官方 Studio 仓库的公开正式版。提供检查、下载和摘要验证，启动安装器必须由调用方单独确认。
+//! 固定站点的 WinHTTP 连接。正式版检查与用户明确提交的私有反馈使用独立入口。
+pub mod feedback;
 mod winhttp;
 
 use serde_json::{Value, json};

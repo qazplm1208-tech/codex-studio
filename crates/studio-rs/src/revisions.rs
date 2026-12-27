@@ -45,6 +45,22 @@ const CATALOG: &[Entry] = &[
     },
     #[cfg(feature = "storage")]
     Entry {
+        id: "F03",
+        default_on: true,
+        title: "反馈与建议",
+        description: "关闭后隐藏反馈入口，不删除本机草稿、查询码或已提交记录。",
+        restart: false,
+    },
+    #[cfg(feature = "storage")]
+    Entry {
+        id: "N01",
+        default_on: true,
+        title: "反馈联网",
+        description: "关闭后不再提交或查询，可继续保存草稿、预览和导出。重新开启不会自动补传。",
+        restart: false,
+    },
+    #[cfg(feature = "storage")]
+    Entry {
         id: "V01",
         default_on: false,
         title: "浅色背景",

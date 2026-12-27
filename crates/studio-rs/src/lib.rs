@@ -359,6 +359,8 @@ pub fn output(
 #[cfg(feature = "storage")]
 mod appearance;
 pub mod background;
+#[cfg(feature = "storage")]
+mod feedback;
 /// 仅供本机窗口显示绑定请求和可选的用户窗口，不执行任何交互。
 pub fn background_status(ctx: &App, choose: &V) -> Res<V> {
     background::authorization::status(ctx, choose)
