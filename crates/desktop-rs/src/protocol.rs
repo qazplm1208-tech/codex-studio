@@ -104,7 +104,7 @@ impl Paths {
         let mut command = local(&exe);
         command.current_dir(&self.root).arg(which);
         if which == "--studio-maintenance" {
-            command.arg("update");
+            command.arg("window");
         }
         if which == "--official"
             && let Some(id) = id.filter(|t| valid(t))

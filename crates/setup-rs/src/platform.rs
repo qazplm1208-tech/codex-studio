@@ -237,10 +237,16 @@ pub fn named(row: &PROCESSENTRY32W) -> String {
 }
 
 pub fn running(target: &Path) -> Result<bool> {
+    Ok(blocker(target)?.is_some())
+}
+
+// 只报告此安装目录的占用种类，不读窗口内容，不关闭进程。
+pub fn blocker(target: &Path) -> Result<Option<&'static str>> {
     if !files::inspect_dir(target)? {
-        return Ok(false);
+        return Ok(None);
     }
     let prefix = format!("{}\\", lower(target));
+    let mut reason = None;
     processes(|record| {
         let name = named(record);
         if !matches!(
@@ -270,10 +276,25 @@ pub fn running(target: &Path) -> Result<bool> {
         if let Some(p) = query(record.th32ProcessID)
             && let Some(file) = process_path(p.0)
         {
-            return lower(&file).starts_with(&prefix);
+            if lower(&file).starts_with(&prefix) {
+                reason = Some(match name.as_str() {
+                    "skydive.exe" => "Skydive 还在运行。请退出 Skydive。",
+                    "chatgpt.exe" | "studiodesktop.exe" => {
+                        "请保存工作，然后从系统托盘彻底退出 Codex Studio。"
+                    }
+                    "codex studio.exe" => "请关闭旧版 Studio 的启动提示或其他检查更新窗口。",
+                    _ => "Studio 的后台组件还在运行。请确认已从系统托盘退出 Studio 和 Skydive。",
+                });
+                // 优先提醒用户直接能关闭的程序，启动器与后台服务会自行收尾。
+                return matches!(
+                    name.as_str(),
+                    "chatgpt.exe" | "skydive.exe" | "studiodesktop.exe"
+                );
+            }
         }
         false
-    })
+    })?;
+    Ok(reason)
 }
 
 pub fn idle(target: &Path) -> Result<()> {

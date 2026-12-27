@@ -270,6 +270,7 @@ mod isolated_upgrade {
                 | "0.177.4-c9"
                 | "0.177.4-c10"
                 | "0.177.4-c11"
+                | "0.177.4-c12"
         ));
         let original_settings = manifest::read_settings(&path).unwrap().unwrap();
         let (prior, _) = active.previous(&path).unwrap();

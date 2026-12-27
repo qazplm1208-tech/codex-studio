@@ -3,6 +3,8 @@
 //! 解压边界是本进程独占的新临时目录；真实安装切换交给已校验的 Rust 助手。
 mod package;
 mod ui;
+#[path = "../../windows-update.rs"]
+mod update_sync;
 use std::{
     env,
     ffi::OsStr,
@@ -21,7 +23,7 @@ use windows_sys::Win32::{
     Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE},
     System::{
         LibraryLoader::{LOAD_LIBRARY_SEARCH_SYSTEM32, SetDefaultDllDirectories},
-        Threading::CreateMutexW,
+        Threading::{CreateEventW, CreateMutexW},
     },
     UI::Shell::{CSIDL_LOCAL_APPDATA, SHGetFolderPathW},
 };
@@ -167,8 +169,16 @@ fn parse(args: &[String], default: &Path) -> Result<Options> {
 struct Lock(HANDLE);
 impl Lock {
     fn acquire() -> Result<Self> {
-        let name = wide(r"Local\CodexStudio-01774-Setup");
-        let h = unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
+        Self::new(wide(r"Local\CodexStudio-01774-Setup"), false)
+    }
+    fn new(name: Vec<u16>, wake: bool) -> Result<Self> {
+        let h = unsafe {
+            if wake {
+                CreateEventW(std::ptr::null(), 0, 0, name.as_ptr())
+            } else {
+                CreateMutexW(std::ptr::null(), 0, name.as_ptr())
+            }
+        };
         let error = unsafe { GetLastError() };
         if h.is_null() {
             return Err(Failure::new(21, "无法获取安装互斥锁。"));
@@ -246,9 +256,22 @@ fn invoke(dir: &Path, action: &str, o: &Options, job: &Job) -> Result<String> {
     if status.exists() {
         fs::remove_file(&status).map_err(|e| Failure::io("更新安装状态", e))?
     }
-    let mut child = Command::new(dir.join("SetupHost.exe"))
+    let waiting = action == "ready"
+        || action == "check"
+            && !o.quiet
+            && !o.verify
+            && o.target.join(".codex-studio-install.json").is_file();
+    let mut command = Command::new(dir.join("SetupHost.exe"));
+    if waiting {
+        command.stdin(std::process::Stdio::piped());
+    }
+    let mut child = command
         .current_dir(dir)
-        .arg(action)
+        .arg(if waiting && action == "check" {
+            "check-update"
+        } else {
+            action
+        })
         .arg(&o.target)
         .arg(if o.portable { "1" } else { "0" })
         .arg(if o.desktop { "1" } else { "0" })
@@ -257,6 +280,9 @@ fn invoke(dir: &Path, action: &str, o: &Options, job: &Job) -> Result<String> {
         .map_err(|e| Failure::io("启动原生安装检查", e))?;
     let mut previous = String::new();
     let code = loop {
+        if waiting && job.state.load(Ordering::Acquire) == CANCEL {
+            drop(child.stdin.take());
+        }
         if let Some(exit) = child
             .try_wait()
             .map_err(|e| Failure::io("等待安装助手", e))?
@@ -270,7 +296,9 @@ fn invoke(dir: &Path, action: &str, o: &Options, job: &Job) -> Result<String> {
             job.progress(&now, None);
             previous = now;
         }
-        std::thread::sleep(Duration::from_millis(if action == "check" {
+        std::thread::sleep(Duration::from_millis(if waiting {
+            160
+        } else if action == "check" {
             55
         } else {
             290
@@ -303,6 +331,8 @@ fn execute(o: &Options) -> Result<()> {
     if !ui::welcome(o) {
         return Err(Failure::new(1602, "已取消安装，未更改程序。"));
     }
+    // 确认后才挡住同目录的新启动，取消或完成即释放；不阻止既有窗口自行退出。
+    let gate = Lock::new(update_sync::channel(&o.target, "install"), true)?;
     let (tx, rx) = mpsc::channel();
     let state = Arc::new(AtomicU8::new(0));
     let request = o.clone();
@@ -318,10 +348,11 @@ fn execute(o: &Options) -> Result<()> {
         let result = package::run(&file, &request, &task);
         let _ = tx.send(Notice::Done(result));
     });
-    let result = ui::progress(rx, state, ready);
+    let result = ui::progress(rx, state, ready, gate.0);
     if handle.join().is_err() {
         return Err(Failure::new(20, "安装助手意外停止。"));
     }
+    drop(gate);
     let message = result?;
     if ui::success(o, &message) {
         let launcher = o.target.join("desktop").join("Codex Studio.exe");

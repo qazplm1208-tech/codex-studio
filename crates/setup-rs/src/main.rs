@@ -21,7 +21,7 @@ use serde_json::{Value, json};
 use std::{env, path::Path};
 
 fn build_version() -> &'static str {
-    option_env!("STUDIO_BUILD_VERSION").unwrap_or("0.177.4-c12")
+    option_env!("STUDIO_BUILD_VERSION").unwrap_or("0.177.4-c13")
 }
 
 fn command_origin(exe: &Path, args: &[String]) -> Result<Value> {
@@ -61,6 +61,50 @@ fn command_origin(exe: &Path, args: &[String]) -> Result<Value> {
     serde_json::to_value(response).map_err(|_| Fault::new(10, "序列化官方原包验收结果失败。"))
 }
 
+// 只在用户确认后的交互预检中等待。向导持有管道写端；取消或向导意外退出
+// 都会断开管道，因此不会留下孤立的等待进程。/S 和卸载仍使用原来的快速拒绝。
+fn wait_for_exit(exe: &Path, install: &Install) -> Result<()> {
+    use std::{io::Read, sync::mpsc, thread, time::Duration};
+    let Some(original) = install.original()? else {
+        return Ok(());
+    };
+    let Some(mut reason) = platform::blocker(&install.target)? else {
+        return Ok(());
+    };
+    let (tx, rx) = mpsc::sync_channel(1);
+    thread::Builder::new()
+        .spawn(move || {
+            let _ = std::io::stdin().read(&mut [0; 1]);
+            let _ = tx.send(());
+        })
+        .stage(13, "建立安装取消通道")?;
+    let mut last = "";
+    loop {
+        if reason != last {
+            report(
+                exe,
+                &format!("正在等待退出。{reason} 请保留此独立向导，退出后会自动继续；也可以取消。"),
+            )?;
+            last = reason;
+        }
+        if !matches!(
+            rx.recv_timeout(Duration::from_millis(450)),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        ) {
+            return Err(Fault::new(1602, "已取消等待，原安装保持不变。"));
+        }
+        let Some(next) = platform::blocker(&install.target)? else {
+            break;
+        };
+        reason = next;
+    }
+    check(
+        install.original()?.as_ref() == Some(&original),
+        12,
+        "等待期间安装记录发生变化，请重新打开向导。",
+    )
+}
+
 fn command_setup(exe: &Path, args: &[String]) -> Result<String> {
     let _com = process::Com::init()?;
     check(
@@ -78,9 +122,17 @@ fn command_setup(exe: &Path, args: &[String]) -> Result<String> {
     )?;
     let install = Install::new(Path::new(path), Some(portable == "1"), desktop == "1")?;
     match action.as_str() {
-        "check" => {
+        "check" | "check-update" => {
+            if action == "check-update" {
+                wait_for_exit(exe, &install)?;
+            }
             install.check()?;
             Ok("安装位置和剩余空间检查通过。".into())
+        }
+        "ready" => {
+            wait_for_exit(exe, &install)?;
+            platform::idle(&install.target)?;
+            Ok("当前目录的旧版已退出。".into())
         }
         "install" => install.install(exe),
         _ => Err(Fault::new(12, "此安装操作不受支持。")),

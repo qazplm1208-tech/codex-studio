@@ -159,13 +159,14 @@ fn job(j: &V, refresh: &mut i32) -> String {
     let phase = string(&j["phase"]);
     let busy = flag(&j["busy"]);
     let msg = match phase {
+        "queued" => "已确认下载。若未出现独立进度窗口，退出后使用“更新 Codex Studio”继续。",
         "starting" => "正在启动更新任务…",
         "checking" => "正在检查 GitHub 正式版…",
-        "downloading" => "正在下载并核对安装包…",
+        "downloading" => "独立更新器正在下载。关闭聊天窗口不会取消更新。",
         "launching" => "正在打开安装向导…",
         "waiting" => "等待退出 Studio 后回退。请先保存其他窗口中的工作。",
         "complete" => "已检查正式版。",
-        "wizard" => "已打开安装向导。",
+        "wizard" => "已启动独立安装向导。在向导中点“更新”，再从托盘退出 Studio，向导会自动继续。",
         "cancelled" => "任务已取消。",
         "changed" => "正式版已变化，请重新检查。",
         "failed" => "任务未完成。请检查网络、磁盘空间和安装目录后重试。",
@@ -174,7 +175,11 @@ fn job(j: &V, refresh: &mut i32) -> String {
     if busy {
         *refresh = if phase == "waiting" { 5000 } else { 1200 };
     }
-    let cancel = if busy && matches!(phase, "starting" | "waiting" | "checking" | "downloading") {
+    let cancel = if busy
+        && matches!(
+            phase,
+            "queued" | "starting" | "waiting" | "checking" | "downloading"
+        ) {
         btn(
             "取消",
             "",
@@ -239,7 +244,7 @@ pub fn updates(ctx: &App, s: &V, refresh: &mut i32) -> Res<String> {
             "下载并安装…",
             "primary",
             json!({"call":"studio_upgrade","args":{"accept":true,"version":latest},
-       "confirm":[format!("下载 Studio {}？",string(latest)),"从 GitHub 下载并比对发行摘要，验证后打开安装向导。请保存工作，安装时需要退出 Studio。","下载并校验"]}),
+       "confirm":[format!("下载 Studio {}？",string(latest)),"由独立更新器从 GitHub 下载并核验安装包。打开向导后点“更新”，保存工作并从托盘退出 Studio；向导会等你退出。","下载并校验"]}),
         )
     }
     if !busy && !string(&data["previous"]).is_empty() {

@@ -1,7 +1,9 @@
 #![windows_subsystem = "windows"]
 // 原版和备用界面的共同入口。网络检查与固定文件核验并行，慢网不占用首窗等待时间。
 use codex_studio_runtime::{
-    App, Res, V, VERSION, detached, flag, jobs, mkdir, now, official, string, wide,
+    App, Res, V, VERSION, flag, jobs, mkdir, now, official, start_child, string,
+    update_bridge::{self, Wake},
+    wide,
 };
 use std::{
     env,
@@ -168,16 +170,16 @@ fn choose(body: &str) -> i32 {
     }
     button
 }
-fn offer(ctx: &App, info: V, late: bool) -> Res<bool> {
+fn offer(ctx: &App, info: V, late: bool, from_window: bool) -> Res<bool> {
     let title = format!(
         "发现 Codex Studio {}，当前为 {}。\n安装包约 {} MiB，来自 GitHub 的 qazplm1208-tech/codex-studio。\n\n{}下载并核对 SHA-256 后打开安装向导？",
         string(&info["version"]),
         VERSION,
         info["size"].as_u64().unwrap_or_default().div_ceil(1048576),
         if late {
-            "程序已启动。请保存工作并退出旧窗口及 Skydive 后再安装。\n\n"
+            "聊天窗口已启动。请先点下载，待独立安装向导打开后再从托盘退出 Studio 和 Skydive。向导会等待退出。\n\n"
         } else {
-            "安装前请保存工作并退出此前打开的窗口。\n\n"
+            "无需打开聊天窗口。若 Studio 仍在运行，独立向导会等待它退出。\n\n"
         }
     );
     match choose(&title) {
@@ -188,12 +190,25 @@ fn offer(ctx: &App, info: V, late: bool) -> Res<bool> {
         }
         _ => return Ok(false),
     }
+    let version = string(&info["version"]);
+    if from_window {
+        jobs::start(ctx, "download", version)?;
+        return Ok(true);
+    }
+    let job = jobs::accepted(ctx, version)?;
+    transfer(ctx, string(&job["id"]), Some(info))
+}
+
+fn transfer(ctx: &App, id: &str, info: Option<V>) -> Res<bool> {
+    let Some(task) = jobs::claim(ctx, id)? else {
+        return Ok(false);
+    };
     let (tx, rx) = mpsc::channel();
     let stop = Arc::new(AtomicBool::new(false));
     let flag = stop.clone();
     let ui = thread::spawn(move || progress(rx, flag));
     let mut last = 0;
-    let result = studio_release::download(&ctx.store, VERSION, &info, |current, size| {
+    let result = task.run(ctx, info, |current, size| {
         let time = now();
         if time - last >= 180 || current == size {
             last = time;
@@ -208,25 +223,19 @@ fn offer(ctx: &App, info: V, late: bool) -> Res<bool> {
     });
     drop(tx);
     let _ = ui.join();
-    if stop.load(Ordering::Relaxed) {
-        return Ok(false);
-    }
-    let file = result?;
-    jobs::launch_installer(ctx, &file, &info)?;
-    Ok(true)
+    result
 }
-fn check(ctx: &App, manual: bool) -> Res<bool> {
+
+fn check(ctx: &App, from_window: bool) -> Res<bool> {
     match studio_release::check(&ctx.store, VERSION)? {
         None => {
-            if manual {
-                message(
-                    &format!("当前已经是最新正式版 {VERSION}。"),
-                    MB_OK | MB_ICONINFORMATION,
-                );
-            }
+            message(
+                &format!("当前已经是最新正式版 {VERSION}。"),
+                MB_OK | MB_ICONINFORMATION,
+            );
             Ok(false)
         }
-        Some(info) => offer(ctx, info, false),
+        Some(info) => offer(ctx, info, from_window, from_window),
     }
 }
 // 启动前最多借用已花在本机核验上的时间。当次网络结果尚未返回时，交给启动后的路径处理。
@@ -243,8 +252,19 @@ fn start() -> Res<()> {
     let args: Vec<_> = env::args().skip(1).collect();
     if let Some(n) = args.iter().position(|s| s == "--studio-maintenance") {
         let arg = args.get(n + 1).ok_or("维护请求不完整。")?;
-        if arg == "update" {
-            check(&app, true)?;
+        if matches!(arg.as_str(), "update" | "window") {
+            if update_bridge::installing(&app) {
+                return Ok(());
+            }
+            if let Some(id) = jobs::pending_update(&app) {
+                if arg == "window" {
+                    jobs::wake(&app);
+                } else {
+                    transfer(&app, &id, None)?;
+                }
+            } else {
+                check(&app, arg == "window")?;
+            }
             return Ok(());
         }
         // 插件页已经展示进度和错误，后台维护进程不再弹出窗口。
@@ -261,7 +281,21 @@ fn start() -> Res<()> {
     let normal = matches!(mode, "official" | "custom") && thread.is_none() && !verify;
     let cfg = app.config()?;
     mkdir(&app.store)?;
-    let enable = normal && flag(&cfg["checkStudioUpdates"]);
+    if !verify && update_bridge::installing(&app) {
+        return Ok(());
+    }
+    let resume = normal.then(|| jobs::pending_update(&app)).flatten();
+    if let Some(id) = &resume {
+        match transfer(&app, id, None) {
+            Ok(true) => return Ok(()),
+            Ok(false) if jobs::pending_update(&app).is_some() => return Ok(()),
+            Err(e) => {
+                message(&e, MB_ICONWARNING);
+            }
+            _ => (),
+        }
+    }
+    let enable = normal && resume.is_none() && flag(&cfg["checkStudioUpdates"]);
     let (tx, rx) = mpsc::channel();
     let began = Instant::now();
     if enable {
@@ -290,7 +324,7 @@ fn start() -> Res<()> {
             initial_budget(began.elapsed())
         };
         match rx.recv_timeout(grace) {
-            Ok(Ok(Some(info))) => match offer(&app, info, false) {
+            Ok(Ok(Some(info))) => match offer(&app, info, false, false) {
                 Ok(true) => return Ok(()),
                 Err(e) => {
                     message(&e, MB_ICONWARNING);
@@ -301,14 +335,51 @@ fn start() -> Res<()> {
             _ => (),
         }
     }
+    // 必须在创建窗口之前建立接收端。启动器与插件不共享生命周期；
+    // 它只等自己的窗口句柄和本安装的更新事件，既不扫描窗口也不定时查询网络。
+    if update_bridge::installing(&app) {
+        return Ok(());
+    }
+    let receiver = update_bridge::Receiver::listen(&app);
     let mut command = official::launch_plan(&app, mode, thread)?;
-    detached(&mut command)?;
+    let client = start_child(&mut command)?;
     if normal {
         official::prefetch(&app);
     }
-    if waiting
+    let check_end = Instant::now() + Duration::from_secs(110);
+    if let Some(receiver) = receiver {
+        loop {
+            let event = receiver.wait(&client, waiting);
+            if !matches!(event, Wake::Tick)
+                && let Some(id) = jobs::pending_update(&app)
+            {
+                waiting = false;
+                if let Err(e) = transfer(&app, &id, None) {
+                    message(&e, MB_ICONWARNING);
+                }
+            }
+            if matches!(event, Wake::Closed) {
+                break;
+            }
+            if waiting {
+                match rx.try_recv() {
+                    Ok(Ok(Some(info))) => {
+                        waiting = false;
+                        if jobs::pending_update(&app).is_none()
+                            && !update_bridge::installing(&app)
+                            && let Err(e) = offer(&app, info, true, false)
+                        {
+                            message(&e, MB_ICONWARNING);
+                        }
+                    }
+                    Err(mpsc::TryRecvError::Empty) if Instant::now() < check_end => (),
+                    _ => waiting = false,
+                }
+            }
+        }
+    } else if waiting
         && let Ok(Ok(Some(info))) = rx.recv_timeout(Duration::from_secs(110))
-        && let Err(e) = offer(&app, info, true)
+        && let Err(e) = offer(&app, info, true, false)
     {
         message(&e, MB_ICONWARNING);
     }

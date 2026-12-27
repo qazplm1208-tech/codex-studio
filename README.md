@@ -2,9 +2,15 @@
 
 Windows x64 非官方桌面副本。默认使用官方窗口，固定使用 Codex **0.177.4**，加上本地工具归档、用量和缓存诊断、路由检测与任务接续。
 
-**当前版本：0.177.4-c12。** [下载 Windows x64 安装包](https://github.com/qazplm1208-tech/codex-studio/releases/download/v0.177.4-c12/Codex-Studio-Setup-0.177.4-c12-x64.exe) · [发行说明和 SHA-256](https://github.com/qazplm1208-tech/codex-studio/releases/tag/v0.177.4-c12) · [安装及升级](docs/install.md)
+**当前版本：0.177.4-c13。** [下载 Windows x64 安装包](https://github.com/qazplm1208-tech/codex-studio/releases/download/v0.177.4-c13/Codex-Studio-Setup-0.177.4-c13-x64.exe) · [发行说明和 SHA-256](https://github.com/qazplm1208-tech/codex-studio/releases/tag/v0.177.4-c13) · [安装及升级](docs/install.md)
 
 安装包没有项目方的代码签名。请从本项目发布页下载，核对摘要，再运行安装程序。安装器会从 [OpenAI 官方直链](https://persistent.oaistatic.com/codex-app-prod/ChatGPT-x64.msix) 获取并核验原版界面，不扫描或依赖 Microsoft Store 安装。初次安装请预留 10 GiB 磁盘空间。
+
+## c13：退出聊天，更新继续
+
+- **不用先开 Codex。** 双击桌面、开始菜单或安装目录里的 **更新 Codex Studio**，就能检查和下载正式版。
+- **不用抢着关窗口。** 点“下载并安装”，等独立向导出现并确认安装，再保存工作，从托盘退出 Studio 和 Skydive。向导会等当前安装的进程退出，随后自动继续，也可以在等待时取消。
+- **从旧版升级**：如果没有独立入口，先从上面的链接下载安装包，直接运行。旧版插件页会随聊天窗口关闭，不要在向导出现前退出旧版。[升级步骤](docs/install.md#从旧版升级)
 
 ## c12 改了什么
 

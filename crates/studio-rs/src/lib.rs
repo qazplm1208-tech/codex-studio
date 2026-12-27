@@ -304,12 +304,14 @@ pub fn command(path: &Path) -> Command {
     cmd
 }
 pub fn detached(cmd: &mut Command) -> Res<()> {
+    start_child(cmd).map(drop)
+}
+pub fn start_child(cmd: &mut Command) -> Res<std::process::Child> {
     cmd.creation_flags(SEPARATE)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .map(|_| ())
         .map_err(|_| "本机程序未能启动。".into())
 }
 pub fn output(
@@ -384,4 +386,7 @@ pub mod official;
 pub mod operations;
 pub mod page;
 pub mod routes;
+pub mod update_bridge;
+#[path = "../../windows-update.rs"]
+mod update_sync;
 pub mod usage;

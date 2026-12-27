@@ -1,4 +1,4 @@
-# c12 安装与回退验收。仅向新建的便携测试目录安装，不接受已有用户安装目录。
+# c13 安装与回退验收。仅向新建的便携测试目录安装，不接受已有用户安装目录。
 # smoke 保留可测的独立副本；cleanup 只运行同一份已核验的测试卸载器。
 [CmdletBinding()]
 param(
@@ -6,9 +6,11 @@ param(
     [string]$Installer,
     [Parameter(Mandatory=$true)][string]$Scratch,
     [string]$Previous,
-    [string]$TrialRoot
+    [string]$TrialRoot,
+    [switch]$ExerciseExit
 )
 $ErrorActionPreference='Stop'
+if($ExerciseExit -and $Mode -ne 'rollback'){throw '退出更新用例只能在跨版本隔离试装中运行。'}
 if(!$IsWindows -or ![Environment]::Is64BitProcess -or $PSVersionTable.PSVersion -lt [Version]'7.4'){
     throw '验收需要 Windows x64 和 PowerShell 7.4 或更新版本。'
 }
@@ -53,11 +55,13 @@ if($Mode -ne 'cleanup'){
     if($Mode -eq 'rollback'){
         if(!$Previous){throw '回退验收需要指定上一正式版。'}
         $previousFile=(Resolve-Path -LiteralPath $Previous).Path
-        if((Split-Path -Leaf $previousFile) -cnotmatch '^Codex-Studio-Setup-(0\.177\.4-c(?:[6789]|1[01]))-x64\.exe$'){
-            throw '只接受 c6、c7、c8、c9、c10 或 c11 正式安装器。'
+        if((Split-Path -Leaf $previousFile) -cnotmatch '^Codex-Studio-Setup-(0\.177\.4-c(?:[6789]|1[012]))-x64\.exe$'){
+            throw '只接受 c6、c7、c8、c9、c10、c11 或 c12 正式安装器。'
         }
         $previousVersion=$Matches[1]
-        $previousDigest=if($previousVersion -eq '0.177.4-c11'){
+        $previousDigest=if($previousVersion -eq '0.177.4-c12'){
+            '8bec1bf08a5beb9689afec022924497855c6cf18a8419001b8b773803dfb8ea7'
+        }elseif($previousVersion -eq '0.177.4-c11'){
             '9e2f9d05241770953e68e50a2b9ba3f980fecc676e9fd110bd3bfbfa6ec1522e'
         }elseif($previousVersion -eq '0.177.4-c10'){
             'b03913a4b26b153aab1763bc9d7c93d4be2de2dab74d20354bb4ab6d522b2193'
@@ -239,7 +243,7 @@ function Test-RustInstalledComponents {
     if($mcp.command -ne "$ui\StudioRuntime.exe" -or $mcp.args.Count -ne 1 -or $mcp.args[0] -cne 'mcp' -or
         $mcp.cwd -ne "$destination\desktop" -or $mcp.env.ELECTRON_RUN_AS_NODE){throw '原生插件必须使用最终安装路径和 mcp 子命令。'}
     $shell=New-Object -ComObject WScript.Shell
-    foreach($pair in @(@('Codex Studio','--official'),@('自制界面（备用）','--custom'),@('Skydive','--skydive'))){
+    foreach($pair in @(@('Codex Studio','--official'),@('自制界面（备用）','--custom'),@('Skydive','--skydive'),@('更新 Codex Studio','--studio-maintenance update'))){
         $file=Join-Path $destination ($pair[0]+'.lnk')
         Confirm-RustPlainPath $file
         $link=$shell.CreateShortcut($file)
@@ -247,7 +251,7 @@ function Test-RustInstalledComponents {
     }
     $p=Start-Process -FilePath "$destination\desktop\Codex Studio.exe" -ArgumentList @('--official','--verify-only') -WindowStyle Hidden -Environment $envTrial -WorkingDirectory $destination -Wait -PassThru -RedirectStandardOutput "$trial\verify-out.log" -RedirectStandardError "$trial\verify-err.log"
     if($p.ExitCode){throw "Rust 启动器离线验证失败，返回码 $($p.ExitCode)。"}
-    Write-Output '界面来源、46 个固定文件、6 个覆盖项、两个专用服务、7 个原生辅助程序、MCP 入口和三个快捷方式通过。'
+    Write-Output '界面来源、46 个固定文件、6 个覆盖项、两个专用服务、7 个原生辅助程序、MCP 入口和四个快捷方式（含独立更新）通过。'
     Write-Output 'Rust 启动器 --official --verify-only 通过，未进入真实聊天。'
 }
 
@@ -271,6 +275,25 @@ function Remove-IsolatedStudio([string]$ExpectedVersion,[string]$RecordedHash){
     }
     Confirm-RustTrialScope
     Write-Output '明确只卸载了隔离副本，保留外来文件、模拟配置和备份。'
+}
+function Invoke-RustInteractiveUpgrade {
+    Confirm-RustTrialScope
+    $null=Confirm-RustInstall $previousVersion
+    if((Get-RustHash $setup) -cne $digest){throw '交互测试前安装器发生变化。'}
+    $builder=(Get-Command -Name 'cargo.exe' -CommandType Application -ErrorAction Stop|Select-Object -First 1).Source
+    $variables=@('STUDIO_QA_PORTABLE_ROOT','STUDIO_QA_UPDATE_EXE','STUDIO_QA_UPDATE_HASH')
+    $old=@{}
+    foreach($key in $variables){$old[$key]=[Environment]::GetEnvironmentVariable($key,'Process')}
+    try {
+        $env:STUDIO_QA_PORTABLE_ROOT=$destination
+        $env:STUDIO_QA_UPDATE_EXE=$setup
+        $env:STUDIO_QA_UPDATE_HASH=$digest
+        & $builder test --release --locked --offline --manifest-path "$repo\crates\bootstrap-rs\Cargo.toml" --test update_exit -- --ignored --exact --nocapture --test-threads=1 exit_then_update
+        if($LASTEXITCODE){throw '真实客户端退出后更新失败。'}
+        $null=Confirm-RustInstall $version
+    }finally{
+        foreach($key in $variables){[Environment]::SetEnvironmentVariable($key,$old[$key],'Process')}
+    }
 }
 function Invoke-RustRollbackFixture {
     $workspace=Split-Path -Parent (Split-Path -Parent $repo)
@@ -356,7 +379,11 @@ if($Mode -eq 'smoke'){
     $oldPrefs.autoBackup=$true
     $oldPrefs|ConvertTo-Json -Depth 16|Set-Content -LiteralPath $settings -Encoding utf8NoBOM
     $settingsDigest=Get-RustHash $settings
-    Install-IsolatedStudio $setup $version
+    if($ExerciseExit){
+        Invoke-RustInteractiveUpgrade
+    }else{
+        Install-IsolatedStudio $setup $version
+    }
     $current=Confirm-RustInstall $version
     if($current.rollbackVersion -cne $previousVersion -or $current.rollback -cnotmatch '^\.cs-old-[a-f0-9]{12}$' -or
         $current.rollbackSeal -cnotmatch '^[0-9a-f]{64}$'){throw '程序回退清单记录不正确。'}
@@ -383,7 +410,7 @@ if($Mode -eq 'smoke'){
         throw '回退后的配置、旧版插件清单或启动器不一致。'
     }
     $restored=(Get-Content -LiteralPath "$destination\$pluginFile" -Raw|ConvertFrom-Json).mcpServers.codex_studio_ui
-    if($previousVersion -in '0.177.4-c8','0.177.4-c9','0.177.4-c10','0.177.4-c11'){
+    if($previousVersion -in '0.177.4-c8','0.177.4-c9','0.177.4-c10','0.177.4-c11','0.177.4-c12'){
         if($restored.command -ne "$destination\$appModules\StudioRuntime.exe" -or
            $restored.args.Count -ne 1 -or $restored.args[0] -cne 'mcp' -or
            $restored.cwd -ne "$destination\desktop" -or $restored.env.ELECTRON_RUN_AS_NODE -or

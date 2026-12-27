@@ -34,7 +34,7 @@ fn state(ctx: &App) -> V {
 fn active(phase: &str) -> bool {
     matches!(
         phase,
-        "starting" | "checking" | "downloading" | "launching" | "waiting"
+        "queued" | "starting" | "checking" | "downloading" | "launching" | "waiting"
     )
 }
 pub fn current(ctx: &App) -> V {
@@ -81,7 +81,18 @@ fn guard(ctx: &App) -> Res<std::fs::File> {
     }
     Err("维护任务暂时被占用。".into())
 }
+pub fn wake(ctx: &App) {
+    crate::update_bridge::notify(ctx);
+}
 pub fn start(ctx: &App, kind: &str, version: &str) -> Res<V> {
+    start_job(ctx, kind, version, true)
+}
+
+/// 启动器自身的更新确认走同一份记录，不再通知自己。
+pub fn accepted(ctx: &App, version: &str) -> Res<V> {
+    start_job(ctx, "download", version, false)
+}
+fn start_job(ctx: &App, kind: &str, version: &str, signal: bool) -> Res<V> {
     let _lock = guard(ctx)?;
     if flag(&current(ctx)["busy"]) {
         return Err("已有维护操作在进行，请先完成或取消。".into());
@@ -91,7 +102,7 @@ pub fn start(ctx: &App, kind: &str, version: &str) -> Res<V> {
     let (timeout, phase) = match kind {
         "check" => (2, "starting"),
         "rollback" => (15, "waiting"),
-        "download" => (25, "starting"),
+        "download" if studio_release::newer(version, VERSION) => (24 * 60, "queued"),
         _ => return Err("维护操作无效。".into()),
     };
     let marker = id();
@@ -128,6 +139,14 @@ pub fn start(ctx: &App, kind: &str, version: &str) -> Res<V> {
     }
     // 标识已落盘。不要持锁等待新进程启动，否则新进程的第一条状态可能被误当作取消。
     drop(_lock);
+    if kind == "download" {
+        // 在确认结果返回插件之前，先持久化请求。即使桌面进程随即结束，
+        // 启动器仍可接管。没有可接收的启动器时，下次正常启动先办理更新。
+        if signal {
+            crate::update_bridge::notify(ctx);
+        }
+        return Ok(current(ctx));
+    }
     let result = (|| {
         let mut proc = command(&exe);
         for k in [
@@ -183,6 +202,13 @@ pub fn cancel(ctx: &App, id: &str) -> Res<V> {
     Ok(json!({"cancelled":true}))
 }
 pub fn launch_installer(ctx: &App, file: &Path, info: &V) -> Res<()> {
+    use std::os::windows::fs::OpenOptionsExt;
+    // 校验到进程创建期间保持只读共享，不能替换或改写已核验的安装器。
+    let _hold = OpenOptions::new()
+        .read(true)
+        .share_mode(1)
+        .open(file)
+        .map_err(|_| "无法锁定下载完成的安装包。")?;
     if !studio_release::verified(file, info) {
         return Err("安装包在启动前校验失败。".into());
     }
@@ -222,49 +248,125 @@ pub fn worker(ctx: &App, id: &str) -> Res<()> {
     if !hex_id(id, 32, 32)
         || job["id"] != id
         || job["phase"] != "starting"
-        || !matches!(string(&job["kind"]), "check" | "download")
+        || job["kind"] != "check"
     {
         return Err("无有效待处理更新。".into());
     }
     if !advance(ctx, id, "checking", 0, 0) {
         return Err("任务已取消。".into());
     }
-    let run = || -> Res<()> {
-        let latest = studio_release::check(&ctx.store, VERSION)?;
-        if job["kind"] == "check" {
-            advance(ctx, id, "complete", 0, 0);
-            return Ok(());
-        }
-        let Some(info) = latest.filter(|v| v["version"] == job["version"]) else {
-            advance(ctx, id, "changed", 0, 0);
-            return Ok(());
-        };
-        let size = info["size"].as_u64().unwrap_or(0);
-        if !advance(ctx, id, "downloading", 0, size) {
-            return Ok(());
-        }
-        let mut last = 0;
-        let file = studio_release::download(&ctx.store, VERSION, &info, |n, total| {
-            let time = now();
-            if time - last < 450 && n < total {
-                return true;
-            }
-            last = time;
-            advance(ctx, id, "downloading", n, total)
-        })?;
-        if !advance(ctx, id, "launching", size, size) {
-            return Ok(());
-        }
-        launch_installer(ctx, &file, &info)?;
-        advance(ctx, id, "wizard", size, size);
-        Ok(())
-    };
-    let result = run();
-    if result.is_err() {
-        advance(ctx, id, "failed", 0, 0);
-    }
-    result
+    let result = studio_release::check(&ctx.store, VERSION);
+    advance(
+        ctx,
+        id,
+        if result.is_ok() { "complete" } else { "failed" },
+        0,
+        0,
+    );
+    result.map(|_| ())
 }
+
+/// 维护窗口不依赖插件存活。进程意外退出后 Windows 会释放文件锁；下一次
+/// 启动可先恢复未完成的已确认下载。完成、取消、过期和旧版的记录不会再次触发。
+pub fn pending_update(ctx: &App) -> Option<String> {
+    let job = current(ctx);
+    (job["kind"] == "download"
+        && job["busy"] == true
+        && studio_release::newer(string(&job["version"]), VERSION))
+    .then(|| string(&job["id"]).to_owned())
+}
+
+pub struct Download {
+    _lease: std::fs::File,
+    id: String,
+    version: String,
+}
+
+pub fn claim(ctx: &App, id: &str) -> Res<Option<Download>> {
+    let _lock = guard(ctx)?;
+    if pending_update(ctx).as_deref() != Some(id) {
+        return Ok(None);
+    }
+    let path = job_file(ctx).with_extension("download-lock");
+    let lease = match file_lock(&path) {
+        Ok(f) => f,
+        Err(_) if path.exists() => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let mut job = current(ctx);
+    job["phase"] = json!("checking");
+    job["until"] = json!(now() + 24 * 60 * 60 * 1000);
+    save(job_file(ctx), &job)?;
+    Ok(Some(Download {
+        _lease: lease,
+        id: id.to_owned(),
+        version: string(&job["version"]).to_owned(),
+    }))
+}
+
+impl Download {
+    pub fn run(
+        &self,
+        ctx: &App,
+        already_checked: Option<V>,
+        mut notify: impl FnMut(u64, u64) -> bool,
+    ) -> Res<bool> {
+        let id = &self.id;
+        let run = || -> Res<bool> {
+            let latest = match already_checked {
+                Some(v) => Some(v),
+                None => studio_release::check(&ctx.store, VERSION)?,
+            };
+            let Some(info) = latest.filter(|v| v["version"] == self.version) else {
+                advance(ctx, id, "changed", 0, 0);
+                return Err("正式版已变化，请重新检查并确认版本。".into());
+            };
+            let size = info["size"].as_u64().unwrap_or(0);
+            if !advance(ctx, id, "downloading", 0, size) {
+                return Ok(false);
+            }
+            let mut last = 0;
+            let mut cancelled = false;
+            let downloaded = studio_release::download(&ctx.store, VERSION, &info, |n, total| {
+                if !notify(n, total) {
+                    let _ = cancel(ctx, id);
+                    cancelled = true;
+                    return false;
+                }
+                let time = now();
+                if time - last < 400 && n < total {
+                    return true;
+                }
+                last = time;
+                advance(ctx, id, "downloading", n, total)
+            });
+            if cancelled {
+                return Ok(false);
+            }
+            let file = downloaded?;
+            if !notify(size, size) {
+                let _ = cancel(ctx, id);
+                return Ok(false);
+            }
+            if !advance(ctx, id, "launching", size, size) {
+                return Ok(false);
+            }
+            launch_installer(ctx, &file, &info)?;
+            advance(ctx, id, "wizard", size, size);
+            Ok(true)
+        };
+        let result = run();
+        if result.is_err() {
+            let current = current(ctx);
+            if current["id"] == *id && current["phase"] == "cancelled" {
+                return Ok(false);
+            }
+            advance(ctx, id, "failed", 0, 0);
+        }
+        result
+    }
+}
+
 fn notes_url(version: &str) -> String {
     let base = "https://github.com/qazplm1208-tech/codex-studio/releases";
     if crate::history::valid_build(version) && version.contains("-c") && version.len() <= 28 {

@@ -65,8 +65,13 @@ fn dialog(header: &str, body: &str, primary: &str, exit: &str, default: i32) -> 
 pub(super) fn welcome(o: &Options) -> bool {
     let update = o.target.join(".codex-studio-install.json").is_file();
     let action = if update { "更新" } else { "安装" };
+    let details = if update {
+        "这是独立安装向导。点击“更新”后，请保存工作并从系统托盘退出 Studio 和 Skydive。向导会等待它们退出并自动继续，无需重新打开 Codex。\n\n等待时可以取消。升级保留聊天、配置和上一版程序，默认先备份。"
+    } else {
+        "默认使用原版窗口，固定引擎 0.177.4。安装器通过官方直链验证并提取界面，不依赖 Microsoft Store。与本机 Codex 共享聊天及配置；本地用量统计可关闭。"
+    };
     let info = format!(
-        "固定引擎 0.177.4，默认使用原版窗口。向导从官方直链获取 x64 原包（约 820 MiB），验证数字签名后提取界面，无需 Microsoft Store。\n\n与本机 Codex 共享聊天及配置。使用精简指令，本地用量统计默认保留 60 天，可在设置中关闭。\n\n请预留 10 GB 并退出 Studio。升级保留上一版程序，默认先备份。安装位置：\n{}",
+        "{details}\n\n请预留 10 GB 磁盘空间。安装位置：\n{}",
         o.target.display()
     );
     dialog(
@@ -102,6 +107,7 @@ pub(super) fn error(f: &Failure) {
 }
 
 struct Progress {
+    wake: HANDLE,
     rx: mpsc::Receiver<Notice>,
     state: Arc<AtomicU8>,
     done: RefCell<Option<Result<String>>>,
@@ -135,6 +141,18 @@ impl Progress {
         }
     }
     fn update(&self, hwnd: HWND) {
+        // 再点桌面入口只唤回原向导，不启动另一个程序去占用待切换的目录。
+        if !self.wake.is_null()
+            && unsafe { windows_sys::Win32::System::Threading::WaitForSingleObject(self.wake, 0) }
+                == 0
+        {
+            unsafe {
+                if IsIconic(hwnd) != 0 {
+                    ShowWindow(hwnd, SW_RESTORE);
+                }
+                FlashWindow(hwnd, 1);
+            }
+        }
         if self.done.borrow().is_some() {
             return;
         }
@@ -231,6 +249,7 @@ pub(super) fn progress(
     rx: mpsc::Receiver<Notice>,
     state: Arc<AtomicU8>,
     ready: Sender<()>,
+    wake: HANDLE,
 ) -> Result<String> {
     let title = wide("Codex Studio 安装向导");
     let header = wide(format!("正在安装 Codex Studio {VERSION}"));
@@ -242,6 +261,7 @@ pub(super) fn progress(
         pszButtonText: cancel.as_ptr(),
     };
     let data = Progress {
+        wake,
         rx,
         state,
         ready: Cell::new(Some(ready)),
@@ -388,7 +408,7 @@ mod tests {
                 tx.send(Notice::Done(r)).unwrap();
             });
             let visitor = cancel.then(|| drive(desk as usize, CANCEL_ID as usize));
-            let r = progress(rx, state, ready);
+            let r = progress(rx, state, ready, null_mut());
             if let Some(v) = visitor {
                 assert!(v.join().unwrap());
                 assert_eq!(r.as_ref().unwrap_err().code, 1602);

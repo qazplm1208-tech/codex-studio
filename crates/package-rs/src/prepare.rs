@@ -104,7 +104,7 @@ fn release_link(plan: &Plan, name: &str, value: &str) -> Result<String> {
     ))
 }
 
-fn document(plan: &Plan, name: &str) -> Result<String> {
+pub(super) fn document(plan: &Plan, name: &str) -> Result<String> {
     let data = bytes(&plan.root.join(name))?;
     let body = std::str::from_utf8(data.strip_prefix(&[239, 187, 191]).unwrap_or(&data))
         .map_err(|_| "文档需要 UTF-8 编码。")?;

@@ -338,6 +338,10 @@ fn unpack(
     if o.verify {
         return Ok(format!("已独立解压并核验 {} 项文件。", map.len()));
     }
+    // 解压期间旧版程序可能被重新打开；进入不可取消的提交阶段前再确认一次。
+    if !o.quiet && o.target.join(".codex-studio-install.json").is_file() {
+        invoke(&stage.dir, "ready", o, job)?;
+    }
     job.begin()?;
     job.progress(
         "正在装配已核验的组件，获取并验证官方界面。此阶段请勿关闭向导。",

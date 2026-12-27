@@ -28,10 +28,13 @@ pub const NAME: &str = "Codex Studio";
 pub const DESKTOP: &str = r"desktop\Codex Studio.exe";
 pub const UNINSTALL: &str = "Uninstall.exe";
 const KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\CodexStudio01774";
-const LINKS: [(&str, &str); 3] = [
+const UPDATE_LINK: &str = "更新 Codex Studio.lnk";
+const UPDATE_ARGS: &str = "--studio-maintenance update";
+const LINKS: [(&str, &str); 4] = [
     ("Codex Studio.lnk", "--official"),
     ("自制界面（备用）.lnk", "--custom"),
     ("Skydive.lnk", "--skydive"),
+    (UPDATE_LINK, UPDATE_ARGS),
 ];
 const LEGACY: [(&str, &str); 4] = [
     ("查看今日用量.lnk", "查看今日用量.cmd"),
@@ -91,7 +94,11 @@ fn update_link(
     let link = shell_link()?;
     let save: IPersistFile = link.cast().map_err(error)?;
     let icon = under(target, r"app\resources\icon-chatgpt.ico")?;
-    let description = wide(format!("Codex Studio {version} · 非官方本地适配"));
+    let description = if argument == UPDATE_ARGS {
+        wide("独立检查、下载并安装 Codex Studio 更新，不打开聊天窗口")
+    } else {
+        wide(format!("Codex Studio {version} · 非官方本地适配"))
+    };
     unsafe {
         link.SetPath(PCWSTR(wide(exe).as_ptr())).map_err(error)?;
         link.SetArguments(PCWSTR(wide(argument).as_ptr()))
@@ -115,6 +122,15 @@ fn update_link(
 
 pub fn desktop_link() -> Result<PathBuf> {
     Ok(folder(CSIDL_DESKTOPDIRECTORY)?.join("Codex Studio.lnk"))
+}
+fn update_desktop_link() -> Result<PathBuf> {
+    Ok(folder(CSIDL_DESKTOPDIRECTORY)?.join(UPDATE_LINK))
+}
+fn supports_updater(version: &str) -> bool {
+    version
+        .strip_prefix("0.177.4-c")
+        .and_then(|s| s.parse::<u32>().ok())
+        .is_some_and(|v| v >= 8)
 }
 fn menu() -> Result<PathBuf> {
     Ok(folder(CSIDL_PROGRAMS)?.join(NAME))
@@ -146,6 +162,7 @@ pub fn check_links(target: &Path, portable: bool, desktop: bool) -> Result<()> {
     }
     if desktop {
         expected.push((desktop_link()?, DESKTOP));
+        expected.push((update_desktop_link()?, DESKTOP));
     }
     for (link, relative) in expected {
         guard(parent(&link)?)?;
@@ -167,7 +184,14 @@ pub fn check_links(target: &Path, portable: bool, desktop: bool) -> Result<()> {
 fn links(target: &Path, dir: &Path, version: &str, remove: bool) -> Result<()> {
     let exe = under(target, DESKTOP)?;
     for (name, arg) in LINKS {
-        update_link(target, &dir.join(name), &exe, arg, version, remove)?;
+        update_link(
+            target,
+            &dir.join(name),
+            &exe,
+            arg,
+            version,
+            remove || (name == UPDATE_LINK && !supports_updater(version)),
+        )?;
     }
     if !same(target, dir) {
         for (name, file) in LEGACY {
@@ -211,6 +235,7 @@ pub fn register(
             }
         }
         update_link(target, &desktop_link()?, &exe, "", version, true)?;
+        update_link(target, &update_desktop_link()?, &exe, "", version, true)?;
         if registry_matches(target)? == Some(true) {
             root.delete_subkey(KEY).stage(17, "撤下本机卸载登记")?;
         }
@@ -220,6 +245,14 @@ pub fn register(
     links(target, &programs, version, false)?;
     if desktop {
         update_link(target, &desktop_link()?, &exe, "--official", version, false)?;
+        update_link(
+            target,
+            &update_desktop_link()?,
+            &exe,
+            UPDATE_ARGS,
+            version,
+            !supports_updater(version),
+        )?;
     }
     let uninstall = format!("\"{}\"", files::label(&under(target, UNINSTALL)?)?);
     let quiet = format!("{uninstall} /S");
@@ -261,6 +294,8 @@ mod tests {
         local(&root, crate::build_version()).unwrap();
         let current = root.join("Codex Studio.lnk");
         assert!(points_to(&current, &exe).unwrap());
+        assert!(points_to(&root.join(UPDATE_LINK), &exe).unwrap());
+        assert!(supports_updater("0.177.4-c8") && !supports_updater("0.177.4-c7"));
         assert!(
             update_link(
                 &root,
@@ -283,7 +318,7 @@ mod tests {
         .unwrap();
         assert!(current.is_file());
         links(&root, &root, crate::build_version(), true).unwrap();
-        assert!(!current.exists());
+        assert!(!current.exists() && !root.join(UPDATE_LINK).exists());
         files::discard(&dir, &std::env::temp_dir(), "links-", 16).unwrap();
     }
 }

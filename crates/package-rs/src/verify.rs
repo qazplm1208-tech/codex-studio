@@ -162,6 +162,14 @@ pub(super) fn validate_manifest(plan: &Plan, stage: &Path) -> Result<Manifest> {
         files(&payload)? == plan.required,
         "暂存目录与发行文件白名单不一致。",
     )?;
+    // 清单只能证明文件没有在打包后被改写。还需重算随附文档，避免新版向导带着旧版下载链接。
+    for name in DOCS {
+        let expected = prepare::document(plan, name)?;
+        check(
+            manifest.files.get(name) == Some(&format!("{:x}", Sha256::digest(expected.as_bytes()))),
+            &format!("随包文档与发行源码不一致，请重新生成载荷：{name}"),
+        )?;
+    }
     for (name, expected) in &plan.fixed.files {
         check(
             manifest.files.get(&format!("engine/{name}")) == Some(expected),

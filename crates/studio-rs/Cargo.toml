@@ -1,6 +1,6 @@
 [package]
 name = "codex-studio-runtime"
-version = "0.177.4-c12"
+version = "0.177.4-c13"
 edition = "2024"
 publish = false
 default-run = "StudioRuntime"
