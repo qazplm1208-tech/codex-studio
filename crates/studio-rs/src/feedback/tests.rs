@@ -93,6 +93,26 @@ fn approved_path_boundaries_and_explicit_diagnostics() {
         crate::operations::call(&lab.ctx, "studio_feedback", &json!({"action":"draft"})).is_err()
     );
 }
+
+#[test]
+fn diagnostics_do_not_repeat_a_one_line_title_or_change_the_sent_fields() {
+    let lab = Lab::new();
+    let title = "切换窗口之后按钮位置不对。";
+    let body = format!("{title}\n\n附加诊断：\n今日 Studio 本机计数：2 条响应");
+    let visible = lab.local(json!({"action":"preview","body":body})).unwrap();
+    assert_eq!(visible["title"], title);
+    assert_eq!(visible["body"], body);
+    assert_eq!(string(&visible["markdown"]).matches(title).count(), 1);
+    assert!(string(&visible["markdown"]).contains("2 条响应"));
+    let original = Letter::parse(&visible).unwrap();
+    assert_eq!(original.digest(""), visible["digest"]);
+    let separate = lab
+        .local(json!({"action":"preview","title":"另一份标题","body":body}))
+        .unwrap();
+    assert!(string(&separate["markdown"]).contains("另一份标题"));
+    assert_eq!(string(&separate["markdown"]).matches(title).count(), 1);
+    assert_ne!(visible["digest"], separate["digest"]);
+}
 #[test]
 fn local_preview_draft_offline_export_and_restore() {
     let lab = Lab::new();

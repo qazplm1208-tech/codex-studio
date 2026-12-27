@@ -217,7 +217,7 @@ impl Letter {
         };
         // 当成纯文字导出，不能把输入中的 HTML 或远程图片当作可执行的标记。
         let quote = |s: &str| s.lines().map(|s| format!("    {s}\n")).collect::<String>();
-        let title = if self.title == self.body {
+        let title = if self.body.lines().next() == Some(self.title.as_str()) {
             String::new()
         } else {
             format!("## 标题\n\n{}\n", quote(&self.title))
