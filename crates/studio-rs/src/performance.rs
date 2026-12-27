@@ -2,7 +2,7 @@
 use crate::{App, Res, V, digest, file_lock, flag, json, mkdir, normalized, now, read_json, save};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     mem::size_of,
     path::{Path, PathBuf},
     sync::{
@@ -23,6 +23,8 @@ use windows_sys::Win32::{
 
 const HOUR: i64 = 3_600_000;
 const MAX_SAMPLES: usize = 361;
+const MIN_GAP: Duration = Duration::from_millis(800);
+const MAX_PEAKS: usize = HOUR as usize / 800 + 2;
 const MAX_DELAY: u64 = 3_600_000;
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -58,6 +60,8 @@ pub struct Sample {
     pub physical: u64,
     pub available: u64,
     pub cpu: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_reason: Option<String>,
     pub approx: bool,
     pub hidden: bool,
 }
@@ -67,13 +71,39 @@ pub struct Snapshot {
     pub latest: Sample,
     pub timing: Timing,
     pub trend: Vec<(i64, u64, Option<f64>)>,
+    // 只保存仍可能成为未来一小时峰值的样本。旧版本文件没有此字段。
+    #[serde(default, skip_serializing_if = "VecDeque::is_empty")]
+    peaks: VecDeque<(i64, u64)>,
 }
 
 impl Snapshot {
+    fn record_peak(&mut self, at: i64, bytes: u64) {
+        while self
+            .peaks
+            .back()
+            .is_some_and(|&(t, n)| t > at || n <= bytes)
+        {
+            self.peaks.pop_back();
+        }
+        while self.peaks.len() >= MAX_PEAKS {
+            self.peaks.pop_front();
+        }
+        self.peaks.push_back((at, bytes));
+    }
+    fn expire(&mut self, at: i64) {
+        let cutoff = at.saturating_sub(HOUR);
+        self.trend.retain(|row| row.0 > cutoff && row.0 <= at);
+        while self.peaks.front().is_some_and(|&(t, _)| t <= cutoff) {
+            self.peaks.pop_front();
+        }
+        while self.peaks.back().is_some_and(|&(t, _)| t > at) {
+            self.peaks.pop_back();
+        }
+    }
     fn update(&mut self, measurement: Sample, clock: Timing) {
         let at = measurement.at;
-        self.trend
-            .retain(|row| row.0 > at.saturating_sub(HOUR) && row.0 <= at);
+        self.expire(at);
+        self.record_peak(at, measurement.total.private);
         if self
             .trend
             .last()
@@ -96,14 +126,25 @@ fn location(ctx: &App) -> PathBuf {
         .join(format!("{}.json", &digest(normalized(&ctx.root))[..16]))
 }
 fn stored(ctx: &App) -> Snapshot {
-    let Ok(value) = read_json(location(ctx), 64 * 1024) else {
+    let Ok(value) = read_json(location(ctx), 256 * 1024) else {
         return Snapshot::default();
     };
-    let Ok(snapshot) = serde_json::from_value::<Snapshot>(value) else {
+    let Ok(mut snapshot) = serde_json::from_value::<Snapshot>(value) else {
         return Snapshot::default();
     };
     let at = now();
     if snapshot.trend.len() > MAX_SAMPLES
+        || snapshot.peaks.len() > MAX_PEAKS
+        || snapshot.latest.total.private > 1 << 54
+        || snapshot
+            .peaks
+            .iter()
+            .any(|&(t, n)| t > snapshot.latest.at || n > 1 << 54)
+        || snapshot
+            .peaks
+            .iter()
+            .zip(snapshot.peaks.iter().skip(1))
+            .any(|(a, b)| a.0 > b.0 || a.1 <= b.1)
         || snapshot.latest.at > at
         || snapshot.latest.at <= at.saturating_sub(HOUR)
         || snapshot.trend.iter().any(|row| {
@@ -111,6 +152,13 @@ fn stored(ctx: &App) -> Snapshot {
         })
     {
         return Snapshot::default();
+    }
+    snapshot.expire(at);
+    if snapshot.peaks.is_empty() {
+        for (t, n, _) in snapshot.trend.clone() {
+            snapshot.record_peak(t, n);
+        }
+        snapshot.record_peak(snapshot.latest.at, snapshot.latest.total.private);
     }
     snapshot
 }
@@ -123,7 +171,11 @@ pub fn read(ctx: &App) -> Res<V> {
     if snap.latest.at == 0 {
         return Ok(json!({"enabled":true,"missing":true}));
     }
-    let mut result = json!(snap);
+    let mut result = json!({"latest":snap.latest,"timing":snap.timing,"trend":snap.trend});
+    if let Some(&(at, bytes)) = snap.peaks.front() {
+        result["peakPrivate"] = json!(bytes);
+        result["peakAt"] = json!(at);
+    }
     result["enabled"] = json!(true);
     result["stale"] = json!(now().saturating_sub(snap.latest.at) > 75_000);
     Ok(result)
@@ -331,7 +383,6 @@ fn watch(ctx: App, data: Arc<State>, rx: mpsc::Receiver<()>) {
     let mut history = Snapshot::default();
     let mut sleep = 1;
     let mut enabled = false;
-    let mut wake_at = Instant::now();
     let mut active_requests = 0;
     let logical = thread::available_parallelism().map_or(1, |x| x.get());
     let mut lock = None;
@@ -339,11 +390,19 @@ fn watch(ctx: App, data: Arc<State>, rx: mpsc::Receiver<()>) {
         match rx.recv_timeout(Duration::from_secs(sleep)) {
             Err(mpsc::RecvTimeoutError::Disconnected) => return,
             Ok(()) => {
-                if wake_at.elapsed().as_millis() < 800 && active_requests > 0 {
+                // 页面刷新和自动计时可能同时抵达。按上一次真实采样的时间合并，不能重置 CPU 基线。
+                active_requests = 5;
+                if prior
+                    .as_ref()
+                    .is_some_and(|(when, _)| when.elapsed() < MIN_GAP)
+                {
+                    sleep = if data.hidden.load(Ordering::Acquire) {
+                        40
+                    } else {
+                        3
+                    };
                     continue;
                 }
-                wake_at = Instant::now();
-                active_requests = 5;
             }
             _ => (),
         }
@@ -378,9 +437,12 @@ fn watch(ctx: App, data: Arc<State>, rx: mpsc::Receiver<()>) {
             sleep = 3;
         }
         if let Some((mut reading, ids)) = measure(&ctx.root, hidden) {
-            if let Some((start, old)) = prior.take() {
-                reading.cpu = percent(&old, &ids, start.elapsed(), logical)
-            }
+            reading.cpu_reason = if let Some((start, old)) = prior.take() {
+                reading.cpu = percent(&old, &ids, start.elapsed(), logical);
+                reading.cpu.is_none().then(|| "没有可配对的进程样本".into())
+            } else {
+                Some("等待第二个样本".into())
+            };
             prior = Some((Instant::now(), ids));
             let clock = data.clock.lock().map(|g| *g).unwrap_or_default();
             history.update(reading, clock);
@@ -399,6 +461,89 @@ fn watch(ctx: App, data: Arc<State>, rx: mpsc::Receiver<()>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn reading(at: i64, bytes: u64) -> Sample {
+        Sample {
+            at,
+            total: Usage {
+                private: bytes,
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    }
+    #[test]
+    fn same_bucket_retains_the_real_peak_until_each_sample_expires() {
+        let mut p = Snapshot::default();
+        let t = 1_800_000_040_000;
+        for (delta, bytes) in [(1000, 9612), (4000, 9154), (7000, 9511), (10000, 9100)] {
+            p.update(reading(t + delta, bytes), Timing::default());
+        }
+        assert_eq!(p.trend.len(), 2);
+        assert_eq!(p.latest.total.private, 9100);
+        assert_eq!(p.peaks.front(), Some(&(t + 1000, 9612)));
+        let mut restored: Snapshot = serde_json::from_value(json!(p)).unwrap();
+        restored.expire(t + HOUR + 999);
+        assert_eq!(restored.peaks.front(), Some(&(t + 1000, 9612)));
+        restored.expire(t + HOUR + 1000);
+        assert_eq!(restored.peaks.front(), Some(&(t + 7000, 9511)));
+        restored.expire(t + HOUR + 7000);
+        assert_eq!(restored.peaks.front(), Some(&(t + 10000, 9100)));
+        restored.expire(t + HOUR + 10000);
+        assert!(restored.peaks.is_empty());
+    }
+
+    #[test]
+    fn sampled_peak_matches_every_raw_window_and_restores_legacy_points() {
+        let mut p = Snapshot::default();
+        let start = now() - 2 * HOUR;
+        let mut all = VecDeque::new();
+        for n in 0..9000_i64 {
+            let t = start + 800 * n;
+            let bytes = (((n * 881 + 3) % 1099) * 4096) as u64;
+            p.update(reading(t, bytes), Timing::default());
+            all.push_back((t, bytes));
+            while all.front().unwrap().0 <= t - HOUR {
+                all.pop_front();
+            }
+            assert_eq!(
+                p.peaks.front().unwrap().1,
+                all.iter().map(|v| v.1).max().unwrap()
+            );
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().to_owned();
+        let ctx = App {
+            root: root.clone(),
+            home: root.clone(),
+            sqlite: root.clone(),
+            store: root.clone(),
+            local: root,
+        };
+        std::fs::write(ctx.prefs(), br#"{"performanceHistory":true}"#).unwrap();
+        let mut legacy = json!(p);
+        legacy.as_object_mut().unwrap().remove("peaks");
+        save(location(&ctx), &legacy).unwrap();
+        let view = read(&ctx).unwrap();
+        assert!(
+            view["peakPrivate"]
+                .as_u64()
+                .is_some_and(|n| n >= p.latest.total.private)
+        );
+        assert!(view.get("peaks").is_none());
+    }
+
+    #[test]
+    fn peak_storage_stays_bounded_when_every_sample_is_smaller() {
+        let mut p = Snapshot::default();
+        for n in 0..4800 {
+            p.update(
+                reading(1_800_000_040_000 + 800 * n, (1u64 << 54) - n as u64),
+                Timing::default(),
+            );
+        }
+        assert!(p.peaks.len() <= MAX_PEAKS);
+        assert!(serde_json::to_vec(&p).unwrap().len() < 256 * 1024);
+    }
     #[test]
     fn lifetimes_are_not_spliced() {
         let a = HashMap::from([((1, 8), 10), ((2, 3), 11)]);
@@ -409,6 +554,115 @@ mod tests {
             None
         );
         assert_eq!(percent(&a, &b, Duration::ZERO, 4), None);
+    }
+    #[test]
+    #[ignore = "只使用 LC_RUNTIME_EXE 明确指定的测试组件及新建临时目录，实测 Windows CPU 配对和内存峰值。"]
+    fn actual_process_sampling_survives_nearby_wakes() {
+        use std::{fs, io::Write, process::Stdio};
+        let supplied =
+            PathBuf::from(std::env::var_os("LC_RUNTIME_EXE").expect("请指定隔离运行时。"));
+        assert!(supplied.ends_with("desktop/resources/app/StudioRuntime.exe"));
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().to_owned();
+        let ctx = App {
+            root: root.clone(),
+            store: root.join("store"),
+            home: root.join("home"),
+            sqlite: root.join("home"),
+            local: root.clone(),
+        };
+        let exe = ctx.app().join("StudioRuntime.exe");
+        for p in [ctx.app(), ctx.home.clone(), ctx.store.clone()] {
+            fs::create_dir_all(p).unwrap();
+        }
+        fs::write(
+            ctx.prefs(),
+            br#"{"performanceHistory":true,"autoProbe":false,"routeMonitor":false}"#,
+        )
+        .unwrap();
+        fs::copy(supplied, &exe).unwrap();
+        let launch = || {
+            let mut cmd = crate::command(&exe);
+            cmd.env_clear();
+            for key in ["SystemRoot", "WINDIR", "ComSpec", "SystemDrive"] {
+                if let Some(v) = std::env::var_os(key) {
+                    cmd.env(key, v);
+                }
+            }
+            for key in [
+                "USERPROFILE",
+                "HOME",
+                "APPDATA",
+                "LOCALAPPDATA",
+                "TEMP",
+                "TMP",
+                "CODEX_HOME",
+                "CODEX_SQLITE_HOME",
+            ] {
+                cmd.env(key, &ctx.home);
+            }
+            let mut process = cmd
+                .arg("mcp")
+                .current_dir(&ctx.root)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap();
+            process
+                .stdin
+                .as_mut()
+                .unwrap()
+                .write_all(b"{\"jsonrpc\":\"2.0\",\"method\":\"ping\",\"id\":1}\n")
+                .unwrap();
+            process
+        };
+        let mut a = launch();
+        let mut b = launch();
+        let record = Recorder::start(ctx.clone(), true, Duration::from_millis(100));
+        let newer = |last: i64| {
+            let begin = Instant::now();
+            loop {
+                let v = read(&ctx).unwrap();
+                if v["latest"]["at"].as_i64().is_some_and(|at| at > last) {
+                    break v;
+                }
+                assert!(
+                    begin.elapsed() < Duration::from_secs(7),
+                    "没有收到新的真实进程样本。"
+                );
+                thread::sleep(Duration::from_millis(20));
+            }
+        };
+        let first = newer(0);
+        assert_eq!(first["latest"]["total"]["count"], 2);
+        let at = |v: &V| v["latest"]["at"].as_i64().unwrap();
+        let peak = first["peakPrivate"].as_u64().unwrap();
+        drop(b.stdin.take());
+        assert!(b.wait().unwrap().success());
+        thread::sleep(Duration::from_millis(900));
+        record.refresh();
+        let mut last = first;
+        for _ in 0..4 {
+            let current = newer(at(&last));
+            assert_eq!(current["latest"]["total"]["count"], 1);
+            assert!(current["latest"]["cpu"].is_number());
+            assert!(current["latest"]["total"]["private"].as_u64().unwrap() < peak);
+            assert_eq!(current["peakPrivate"], peak);
+            record.refresh();
+            thread::sleep(Duration::from_millis(150));
+            let nearby = read(&ctx).unwrap();
+            assert_eq!(at(&nearby), at(&current), "近同时到达的刷新不应重新采样。");
+            assert!(nearby["latest"]["cpu"].is_number());
+            println!(
+                "真实采样 {}",
+                json!({"at":at(&current),"cpu":current["latest"]["cpu"],"private":current["latest"]["total"]["private"],"peakPrivate":current["peakPrivate"],"peakAt":current["peakAt"]})
+            );
+            last = current;
+        }
+        drop(record);
+        drop(a.stdin.take());
+        assert!(a.wait().unwrap().success());
     }
     #[test]
     fn performance_off_does_not_read_previous_snapshots() {
