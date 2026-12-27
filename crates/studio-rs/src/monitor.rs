@@ -14,6 +14,25 @@ use std::{
     path::Path,
     time::Duration,
 };
+// 单个桌面宿主只启动一个维护时钟。跨进程仍通过原有本机租约排重。
+pub fn start_desktop_clock(ctx: App) {
+    static START: std::sync::Once = std::sync::Once::new();
+    START.call_once(move || {
+        let _ = std::thread::Builder::new()
+            .name("studio-maintenance".into())
+            .spawn(move || {
+                std::thread::sleep(Duration::from_millis(9500));
+                let mut seen = false;
+                loop {
+                    release_view();
+                    let _ = periodic(&ctx, now());
+                    let _ = crate::memory::tick(&ctx, &mut seen);
+                    std::thread::sleep(Duration::from_secs(60));
+                }
+            });
+    });
+}
+
 const REV: &str = "studio-tasks-v2";
 const MIN: i64 = 60000;
 const MESSAGE: &str = "路由存储暂时不可用。";

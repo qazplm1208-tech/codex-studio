@@ -1,0 +1,52 @@
+use super::*;
+#[test]
+fn sidebar_cannot_forward_a_generic_command() {
+    for bad in [
+        r#"{"id":0,"name":"studio_view","args":{}}"#,
+        r#"{"id":2,"name":"Runtime.evaluate","args":{}}"#,
+        r#"{"name":"studio_view","id":4,"args":{"view":"settings"},"extra":true}"#,
+        r#"{"name":"studio_view","id":3,"args":false}"#,
+        r#"{"id":0,"name":"mounted","args":{"value":"text"}}"#,
+        r#"{"id":0,"name":"visibility","args":{"hidden":false,"text":"extra"}}"#,
+        r#"{"id":1,"name":"studio_background","args":{}}"#,
+        r#"{"id":1,"name":"studio_settings_read","args":{}}"#,
+    ] {
+        assert!(decode(bad).is_none(), "{bad}")
+    }
+    assert!(decode(r#"{"id":0,"name":"mounted","args":{}}"#).is_some());
+    assert!(decode(r#"{"id":0,"name":"visibility","args":{"hidden":true}}"#).is_some());
+    assert!(decode(r#"{"id":3,"name":"studio_view","args":{"view":"performance"}}"#).is_some());
+    assert!(decode(&" ".repeat(MAX_REQUEST + 1)).is_none())
+}
+#[test]
+fn skips_oversize_frame_and_recovers() {
+    let mut bytes = vec![b' '; MAX_FRAME + 1];
+    bytes.extend_from_slice(b"\0bad\0{\"id\":24}\0");
+    let (tx, rx) = mpsc::sync_channel(3);
+    receive(BufReader::with_capacity(2048, &bytes[..]), &tx);
+    assert!(matches!(rx.try_recv().unwrap(),Signal::Packet(v)if v["id"]==24));
+    assert!(rx.try_recv().is_err());
+}
+#[test]
+fn only_compiled_assets_in_isolated_world() {
+    let js = script("__one", "__two");
+    assert!(js.contains("attachShadow({mode:'closed'})"));
+    assert!(js.contains("isTrusted") && js.contains("data-codex-studio-entry"));
+    for text in [
+        "__STUDIO_PAYLOAD__",
+        "__STUDIO_VERSION__",
+        "http://127.0.0.1",
+        "postMessage(",
+        "document.cookie",
+        "localStorage",
+        "sessionStorage",
+        "fetch(",
+        "XMLHttpRequest",
+        "window.open(",
+        "window.electron",
+        "eval(",
+        "new Function(",
+    ] {
+        assert!(!js.contains(text), "不应包含 {text}")
+    }
+}

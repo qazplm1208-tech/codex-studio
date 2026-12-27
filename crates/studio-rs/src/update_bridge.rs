@@ -1,9 +1,10 @@
 //! 更新请求只在当前桌面、当前安装中转交。事件没有载荷；接收方从任务表重新读取
 //! 确认的版本号，重新向固定发布源取摘要，不从消息或状态文件取可执行路径。
 use crate::{App, update_sync::channel};
+#[cfg(test)]
+use std::process::Child;
 use std::{
     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
-    process::Child,
     ptr::null,
 };
 use windows_sys::Win32::{
@@ -45,7 +46,7 @@ impl Receiver {
 
     /// 在启动器里等待，不在聊天窗口、插件或其作业内启动安装器。正常空闲没有轮询。
     /// 请求排在窗口退出之前；同时就绪时先接请求。
-    pub fn wait(&self, child: &Child, checking: bool) -> Wake {
+    pub fn wait(&self, child: &impl AsRawHandle, checking: bool) -> Wake {
         let items = [self.0.as_raw_handle(), child.as_raw_handle()];
         let timeout = if checking { 150 } else { INFINITE };
         match unsafe { WaitForMultipleObjects(2, items.as_ptr(), 0, timeout) } {

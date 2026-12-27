@@ -475,6 +475,14 @@ pub fn prefetch(ctx: &App) {
     }
 }
 pub fn launch_plan(ctx: &App, mode: &str, thread: Option<&str>) -> Res<Command> {
+    launch_plan_with_profile(ctx, mode, thread, true)
+}
+pub fn launch_plan_with_profile(
+    ctx: &App,
+    mode: &str,
+    thread: Option<&str>,
+    tune: bool,
+) -> Res<Command> {
     let custom = mode == "custom";
     let stock = mode == "stock";
     if !matches!(mode, "official" | "custom" | "skydive" | "stock" | "dot") {
@@ -528,6 +536,21 @@ pub fn launch_plan(ctx: &App, mode: &str, thread: Option<&str>) -> Res<Command> 
         mkdir(&data)?;
         cmd.env("CODEX_ELECTRON_USER_DATA_PATH", &data)
             .arg(format!("--user-data-dir={}", data.display()));
+        // 只调整原版的缓存预算；不降低纹理精度、不改字体或缩放，不禁用 GPU。
+        if tune && !stock {
+            match string(&ctx.config()?["performanceMode"]) {
+                "balanced" => {
+                    cmd.arg("--js-flags=--optimize-for-size");
+                }
+                "light" => {
+                    cmd.args([
+                        "--js-flags=--optimize-for-size",
+                        "--force-gpu-mem-available-mb=128",
+                    ]);
+                }
+                _ => {}
+            }
+        }
         if mode == "skydive" {
             cmd.arg("--open-skydive");
         }

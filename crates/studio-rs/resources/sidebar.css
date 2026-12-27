@@ -1,0 +1,60 @@
+/* 正文、缩放与色彩继承官方页面，不改聊天区域的样式。 */
+:host {
+  --font: var(--font-ui-family,var(--font-sans,system-ui));
+  --body:var(--font-ui-size,14px);
+  display:flex;flex-direction:column;min-height:0;min-width:0;width:100%;height:100%;overflow:hidden;
+  color:var(--ink);background:var(--bg);font-family:var(--font);font-size:var(--body);line-height:1.5;
+  letter-spacing:normal;overflow-wrap:anywhere;-webkit-app-region:no-drag;container-type:inline-size;
+}
+:host,:host([data-theme=dark]){
+  --bg:var(--color-surface,Canvas);
+  --ink:var(--color-text,CanvasText);
+  --card:var(--bg);
+  --soft:color-mix(in srgb,var(--ink) 4.5%,var(--bg));
+  --hover:color-mix(in srgb,var(--ink) 7%,var(--bg));
+  --line:color-mix(in srgb,var(--ink) 11%,var(--bg));
+  --stroke:color-mix(in srgb,var(--ink) 18%,var(--bg));
+  --muted:color-mix(in srgb,var(--ink) 65%,var(--bg));
+  --sub:color-mix(in srgb,var(--ink) 54%,var(--bg));
+  --track:color-mix(in srgb,var(--ink) 9%,var(--bg));
+  --key:var(--ink);--onkey:var(--bg);--shadow:none;
+}
+.studio-top,.studio-caption{display:flex;align-items:center}
+.studio-top{flex:none;padding:0 18px 0 10px;height:46px;justify-content:space-between;background:var(--bg)}
+.studio-caption{font-size:var(--body);font-weight:600;gap:4px}
+.studio-caption button{color:var(--muted)}
+.studio-top .actions{margin:0;gap:2px}
+.shell{max-width:100%;width:100%;padding:0;min-height:0;overflow:auto;scrollbar-gutter:stable both-edges;overscroll-behavior:contain;scroll-padding-top:62px;flex:1}
+.shell>header,.shell>main,.shell>footer{width:min(100% - 64px,896px);margin-inline:auto}
+.shell>header{padding:0;background:var(--bg);z-index:5;top:0;border-bottom:1px solid var(--line)}
+.shell>main{padding-bottom:8px;min-height:180px;user-select:text}
+.shell>footer{margin-top:20px}
+nav{display:flex;align-items:center;gap:clamp(14px,3.1cqw,26px);flex:1;overflow-x:auto;overscroll-behavior-x:contain;scrollbar-width:thin}
+nav button{height:43px;font-size:var(--body);font-weight:400}
+nav .short{display:none}
+nav .long{display:inline}
+nav button[aria-current=page]{font-weight:600;color:var(--ink);border-color:var(--ink)}
+h1{font-size:1.43em;font-weight:600;letter-spacing:-.02em}
+h2{font-size:1.08em;font-weight:600;letter-spacing:normal}
+.card,.panel,.headline{box-shadow:none;border-radius:14px}
+button,input,select,textarea{font-family:inherit}
+button:not(:disabled):active{transform:none}
+button:disabled{opacity:.43}
+button[aria-pressed=true]{color:var(--ink)}
+#toast{position:absolute;left:50%;bottom:18px;z-index:8;font-size:13px;max-width:80%;pointer-events:none}
+.studio-swarm{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.studio-swarm label{display:flex;align-items:center;gap:6px}
+.studio-swarm input[type=number]{width:92px}
+.studio-swarm input[type=checkbox]{width:16px;height:16px;accent-color:var(--ink)}
+.swarm-order{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:18px}
+.swarm-order code{flex:1;min-width:180px;user-select:text;color:var(--ink);font:13px/1.55 var(--font-mono,Consolas,monospace);background:var(--soft);padding:10px 14px;border-radius:10px}
+@container (max-width:740px){
+ .shell>header,.shell>main,.shell>footer{width:calc(100% - 30px)}
+ nav{gap:14px}nav .short{display:inline}nav .long{display:none}nav button{font-size:13px}
+ .double,.cost-grid,.tiles{grid-template-columns:1fr}.headline{flex-wrap:wrap}
+}
+@container (max-width:440px){
+ .studio-top{padding-inline:6px}.shell>header,.shell>main,.shell>footer{width:calc(100% - 20px)}
+ nav{gap:14px}.row{align-items:flex-start;flex-wrap:wrap}
+ .grid{grid-template-columns:minmax(0,1fr)}.line,.between{gap:6px}
+}

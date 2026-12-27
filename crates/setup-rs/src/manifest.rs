@@ -25,6 +25,8 @@ pub const ROLLBACK_BIN: &str = "StudioRollback.exe";
 pub const RUNTIME: &str = r"desktop\resources\app\StudioRuntime.exe";
 pub const NATIVE: &str = "engine/bin/codex-studio-native.exe";
 pub const APP_CLI: &str = "engine/bin/codex.exe";
+// 仅用于核实回退到旧安装后，旧版原有的登记文件仍保持不变。
+#[cfg(test)]
 pub const MCP: &str = r"desktop\resources\app\studio\registry\plugins\codex-studio\.mcp.json";
 pub const HELPERS: [&str; 7] = [
     "StudioRuntime.exe",
@@ -349,7 +351,6 @@ impl Payload {
             SETTINGS,
             "engine/bin/codex-studio-app-server.exe",
             "desktop/resources/app/package.json",
-            "desktop/resources/app/studio/registry/plugins/codex-studio/.codex-plugin/plugin.json",
         ] {
             check(data.files.contains_key(rel), 14, "缺少必要的安装材料。")?;
         }
@@ -363,6 +364,7 @@ impl Payload {
                     && hex(hash, 64)
                     && !name.starts_with("app/")
                     && !name.starts_with("previous/")
+                    && !name.starts_with("desktop/resources/app/studio/registry/")
                     && !name.ends_with(".mcp.json")
                     && !name.ends_with(".msix")
                     && !name.ends_with(".asar")
@@ -374,7 +376,7 @@ impl Payload {
         Ok(data)
     }
 
-    pub fn install(&self, base: &Path, stage: &Path, target: &Path, exe: &Path) -> Result<()> {
+    pub fn install(&self, base: &Path, stage: &Path, exe: &Path) -> Result<()> {
         let source = base.join("payload");
         guard(&source)?;
         for (rel, sha) in &self.files {
@@ -428,14 +430,7 @@ impl Payload {
             Some(&host),
         )?;
         copy_checked(exe, &under(stage, ROLLBACK)?, Some(&host))?;
-        let mcp = json!({"mcpServers":{"codex_studio_ui":{
-            "command":label(&under(target,RUNTIME)?)?,"args":["mcp"],"cwd":label(&target.join("desktop"))?,
-            "env_vars":["CODEX_HOME","CODEX_SQLITE_HOME","LOCALAPPDATA","APPDATA","USERPROFILE","SystemRoot","PROGRAMFILES"],
-            "startup_timeout_sec":12,"tool_timeout_sec":1500,"required":false
-        }}});
-        let file = under(stage, MCP)?;
-        guard(parent(&file)?)?;
-        files::save_new(&file, &encode(&mcp)?).stage(14, "创建本机插件入口")?;
+        // Studio 使用本机原版侧栏，不创建市场、插件目录或 MCP 清单。
         Ok(())
     }
 }

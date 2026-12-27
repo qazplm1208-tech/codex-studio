@@ -1,0 +1,212 @@
+//! 原版窗口的本机导航。只有本次启动的应用主框架可用；不改 ASAR、不启用网络调试、不登记插件。
+//! 仅挂载编译时确定的页面，界面消息只允许走参数检查过的本机操作，不转发任意协议命令。
+mod pipe;
+mod protocol;
+use crate::{App, Res, V, VERSION, flag, id, json, operations, performance, start_child};
+use std::{
+    collections::BTreeMap,
+    fs::File,
+    io::{BufRead, BufReader, Write},
+    os::windows::io::{AsRawHandle, OwnedHandle, RawHandle},
+    process::{Child, Command},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, SyncSender},
+    },
+    thread,
+    time::Instant,
+};
+
+pub enum Client {
+    Standard(Child),
+    Attached(OwnedHandle),
+}
+impl AsRawHandle for Client {
+    fn as_raw_handle(&self) -> RawHandle {
+        match self {
+            Self::Standard(c) => c.as_raw_handle(),
+            Self::Attached(h) => h.as_raw_handle(),
+        }
+    }
+}
+impl Client {
+    pub fn wait_for_exit(&self) {
+        use windows_sys::Win32::System::Threading::{INFINITE, WaitForSingleObject};
+        unsafe {
+            WaitForSingleObject(self.as_raw_handle(), INFINITE);
+        }
+    }
+}
+pub fn launch(ctx: &App, cmd: &mut Command, enabled: bool) -> Res<Client> {
+    let started = Instant::now();
+    // 即使系统禁用了匿名通道，也不妨碍正常使用原版客户端。成功创建后绝不再启动第二个实例。
+    if enabled && let Ok(desktop) = pipe::start(ctx, cmd) {
+        let app = ctx.clone();
+        let pipe::Desktop {
+            process,
+            input,
+            output,
+        } = desktop;
+        let _ = thread::Builder::new()
+            .name("studio-navigation".into())
+            .spawn(move || {
+                let _ = serve(app, input, output, started);
+            });
+        return Ok(Client::Attached(process));
+    }
+    start_child(cmd).map(Client::Standard)
+}
+
+const MAX_FRAME: usize = 2 * 1024 * 1024;
+const MAX_REQUEST: usize = 32 * 1024;
+const MAX_RESULT: usize = 640 * 1024;
+const MAX_PAGES: usize = 8;
+const SIDEBAR: &str = include_str!("../../resources/sidebar.js");
+fn script(binding: &str, reply: &str) -> String {
+    let css = include_str!("../../resources/studio.css").replace(":root", ":host")
+        + "\n"
+        + include_str!("../../resources/sidebar.css");
+    let html = include_str!("../../resources/sidebar.html").replace("__STUDIO_VERSION__", VERSION);
+    SIDEBAR.replace(
+        "__STUDIO_PAYLOAD__",
+        &json!({"binding":binding,"reply":reply,"css":css,"html":html}).to_string(),
+    )
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Request {
+    id: u64,
+    name: String,
+    args: V,
+}
+fn decode(text: &str) -> Option<Request> {
+    if text.len() > MAX_REQUEST {
+        return None;
+    }
+    let req: Request = serde_json::from_str(text).ok()?;
+    if !req.args.is_object() || req.id > 9_007_199_254_740_991 {
+        return None;
+    }
+    if req.id == 0 {
+        let ok = (req.name == "mounted" && req.args == json!({}))
+            || (req.name == "visibility"
+                && req.args["hidden"].is_boolean()
+                && req.args.as_object()?.len() == 1);
+        return ok.then_some(req);
+    }
+    if !matches!(
+        req.name.as_str(),
+        "studio_view"
+            | "studio_bind"
+            | "studio_halt"
+            | "studio_query"
+            | "studio_check"
+            | "studio_cancel"
+            | "studio_rollback"
+            | "studio_upgrade"
+            | "studio_release_page"
+            | "studio_continue"
+            | "studio_open"
+            | "studio_export"
+            | "studio_settings_update"
+            | "studio_route_scan"
+            | "studio_probe_once"
+            | "studio_clear_index"
+    ) {
+        return None;
+    }
+    Some(req)
+}
+struct Ticket {
+    session: String,
+    serial: u64,
+    id: u64,
+    valid: Arc<AtomicBool>,
+}
+struct Work {
+    ticket: Ticket,
+    req: Request,
+}
+enum Signal {
+    Packet(V),
+    Answer(Ticket, V),
+    Closed,
+}
+fn workers(ctx: &App, send: &SyncSender<Signal>, read: bool) -> Res<SyncSender<Work>> {
+    let (tx, rx) = mpsc::sync_channel::<Work>(8);
+    let ctx = ctx.clone();
+    let send = send.clone();
+    thread::Builder::new().name(if read{"studio-views"}else{"studio-actions"}.into()).spawn(move||{
+        for work in rx{
+            let Work{ticket,req}=work;
+            if !ticket.valid.load(Ordering::Acquire){continue}
+            let value=std::panic::catch_unwind(||operations::call(&ctx,&req.name,&req.args))
+                .unwrap_or_else(|_|Err("本机操作未完成，请重试。".into()));
+            let response=match value{
+                Ok(data) if serde_json::to_vec(&data).is_ok_and(|v|v.len()<=MAX_RESULT)=>json!({"id":ticket.id,"ok":true,"data":data}),
+                Ok(_)=>json!({"id":ticket.id,"ok":false,"error":"本页数据较多，请缩小范围。"}),
+                Err(e)=>json!({"id":ticket.id,"ok":false,"error":e.chars().take(280).collect::<String>()}),
+            };
+            if ticket.valid.load(Ordering::Acquire)&&send.send(Signal::Answer(ticket,response)).is_err(){break}
+        }
+    }).map_err(|_|"无法启动 Studio 本机操作。")?;
+    Ok(tx)
+}
+fn receive(mut input: impl BufRead, tx: &SyncSender<Signal>) {
+    let mut frame = Vec::with_capacity(4096);
+    let mut overflow = false;
+    while let Ok(buf) = input.fill_buf() {
+        if buf.is_empty() {
+            break;
+        }
+        let end = buf.iter().position(|b| *b == 0);
+        let n = end.unwrap_or(buf.len());
+        if !overflow && frame.len() + n <= MAX_FRAME {
+            frame.extend_from_slice(&buf[..n]);
+        } else {
+            overflow = true
+        }
+        input.consume(n + usize::from(end.is_some()));
+        if end.is_some() {
+            if !overflow
+                && let Ok(packet) = serde_json::from_slice::<V>(&frame)
+                && tx.send(Signal::Packet(packet)).is_err()
+            {
+                break;
+            }
+            frame.clear();
+            if frame.capacity() > 128 * 1024 {
+                frame.shrink_to(8192)
+            }
+            overflow = false;
+        }
+    }
+}
+
+fn serve(ctx: App, input: File, output: File, started: Instant) -> Res<()> {
+    let (tx, rx) = mpsc::sync_channel(48);
+    let views = workers(&ctx, &tx, true)?;
+    let actions = workers(&ctx, &tx, false)?;
+    let mut ui = protocol::Controller::new(ctx, output, started, views, actions);
+    thread::Builder::new()
+        .name("studio-local-input".into())
+        .spawn(move || {
+            receive(BufReader::with_capacity(65536, input), &tx);
+            let _ = tx.send(Signal::Closed);
+        })
+        .map_err(|_| "无法读取 Studio 本机操作。")?;
+    ui.discover()?;
+    for event in rx {
+        match event {
+            Signal::Closed => break,
+            Signal::Packet(packet) => ui.handle(&packet)?,
+            Signal::Answer(ticket, value) => ui.deliver(&ticket, value)?,
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;

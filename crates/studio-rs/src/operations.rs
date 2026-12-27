@@ -100,6 +100,7 @@ pub fn query(ctx: &App, a: &V) -> Res<V> {
     match string(&a["view"]) {
         "usage" => report(ctx, a),
         "status" => jobs::status(ctx),
+        "performance" => crate::performance::read(ctx),
         "tasks" | "preview" | "snapshots" | "verify" => storage(ctx, "studio_query", a),
         _ => Err("不支持该视图。".into()),
     }
@@ -115,7 +116,7 @@ pub fn call(ctx: &App, name: &str, a: &V) -> Res<V> {
             Ok(json!({"values":values}))
         }
         "studio_home" | "studio_usage" | "studio_routes" | "studio_cache" | "studio_resume"
-        | "studio_computer" | "studio_updates" => {
+        | "studio_computer" | "studio_performance" | "studio_updates" => {
             let v = if name == "studio_usage" {
                 "home"
             } else {

@@ -23,9 +23,11 @@ pub fn document() -> String {
 mod computer;
 mod interval;
 mod manage;
+mod performance;
 mod report;
 mod route;
 mod savings;
+mod swarm;
 fn esc(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
@@ -293,8 +295,10 @@ fn nav(name: &str) -> (String, String) {
     let mut nav = String::new();
     for (key, long, short) in [
         ("home", "用量", "用量"),
-        ("routes", "路由检测", "路由"),
         ("cache", "缓存诊断", "缓存"),
+        ("performance", "性能", "性能"),
+        ("swarm", "蜂群", "蜂群"),
+        ("routes", "路由检测", "路由"),
         ("resume", "接续任务", "接续"),
         ("computer", "电脑操作", "电脑"),
         ("updates", "更新和备份", "更新"),
@@ -338,7 +342,9 @@ pub fn render(ctx: &App, view: &str, state: &V) -> Res<V> {
         "routes" => route::view(ctx, state, &mut refresh),
         "resume" => manage::tasks(ctx, state),
         "computer" => computer::view(ctx, state, &mut refresh),
+        "performance" => performance::view(ctx, &mut refresh),
         "updates" => manage::updates(ctx, state, &mut refresh),
+        "swarm" => swarm::view(ctx),
         "settings" => manage::settings_page(ctx),
         _ => return Err("未提供该页。".into()),
     };

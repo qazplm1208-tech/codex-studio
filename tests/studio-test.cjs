@@ -48,7 +48,7 @@ const db=new DatabaseSync(path.join(lab.home,'state_5.sqlite')),id=crypto.random
 db.exec('CREATE TABLE threads(id TEXT PRIMARY KEY, rollout_path TEXT,source TEXT,created_at INTEGER,updated_at INTEGER,title TEXT,cwd TEXT)')
 db.prepare('INSERT INTO threads VALUES (?,?,?,?,?,?,?)').run(id,path.join(lab.home,'sessions',id+'.jsonl'),'vscode',0,0,'验收 <script>44</script> & 引号 "单独"',lab.root)
 db.close()
-for(const [view,title]of Object.entries({home:'用量统计',cache:'缓存诊断',routes:'路由检测',resume:'接续任务',computer:'电脑操作',settings:'Studio 设置',updates:'更新和备份'})){
+for(const [view,title]of Object.entries({home:'用量统计',cache:'缓存诊断',routes:'路由检测',resume:'接续任务',computer:'电脑操作',swarm:'蜂群协作',performance:'桌面性能',settings:'Studio 设置',updates:'更新和备份'})){
  const p=lab.call('studio_view',{view,state:{}})
  assert.ok(p.html.includes('<h1>'+title+'</h1>')&&!p.html.includes('暂时无法显示'),title)
  assert.ok(p.nav.includes('缓存诊断')&&p.actions.includes('Studio 设置'))
@@ -56,7 +56,7 @@ for(const [view,title]of Object.entries({home:'用量统计',cache:'缓存诊断
    assert.ok(!p.html.includes('<script>')&&p.html.includes('&lt;script&gt;44&lt;/script&gt;'))
    assert.ok(!p.html.includes(id))
  }
- if(view==='settings')assert.equal((p.html.match(/class="row"/g)||[]).length,38)
+ if(view==='settings')assert.equal((p.html.match(/class="row"/g)||[]).length,41)
 }
 const payload=Array.from({length:6},(_,i)=>({method:'tools/call',params:{name:'studio_query',arguments:{view:'usage'},_meta:{progressToken:i}}}))
 const replies=lab.requests([...payload,{method:'ping'},{method:'tools/call',params:{name:'studio_settings_read'}}])

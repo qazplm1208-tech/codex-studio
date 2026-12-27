@@ -31,7 +31,7 @@ function main(){
    ['early-wire'],['early-wire','--custom'],['task-memory'],['task-memory','--custom'],['task-memory','--code'],['task-memory','--custom','--code'],
    ['background-lifecycle',...(args.includes('--long-idle')?['--idle']:[])],['quiet-guard'],['quiet-guard','--custom'],['background-wire'],['background-wire','--custom'],['background-wire','--code'],['background-wire','--custom','--code'],
    ['workspace-read'],['workspace-read','--custom'],['workspace-read','--code'],['workspace-read','--custom','--code'],
- ['worker-tools'],['worker-tools','--custom'],['worker-reports'],['worker-reports','--custom'],['cache-evidence'],['cache-evidence','--custom'],
+ ['tool-residency'],['swarm-wire'],['swarm-wire','--custom'],['worker-tools'],['worker-tools','--custom'],['worker-reports'],['worker-reports','--custom'],['cache-evidence'],['cache-evidence','--custom'],
  ['transport-join'],['transport-join','--custom'],
  ['wire'],['wire','--stock'],['foldwire'],['foldwire','--custom'],['demand'],['demand','--custom'],
    ['flow'],['flow','--custom'],['flow','--code'],['flow','--delta'],['flow','--custom','--delta'],

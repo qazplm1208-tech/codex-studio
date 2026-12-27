@@ -279,6 +279,14 @@ mod integration {
             "资料/说明 文档.md".into(),
             "文本，没有安装行为。".as_bytes(),
         );
+        // 文档也属于被绑定的发行载荷。构造完整的源文件和暂存副本，不能跳过文档校验。
+        let note = "这是一份合成发行说明。".as_bytes();
+        for name in DOCS {
+            let original = dir.join(name);
+            ensure_folder(original.parent().unwrap()).unwrap();
+            write_new(&original, note).unwrap();
+            add(name.to_owned(), note);
+        }
         let required = files.keys().cloned().collect();
         let fixed = Manifest {
             version: ENGINE.into(),
@@ -310,6 +318,14 @@ mod integration {
         ]);
         run(&plan, &values).unwrap();
         verify::run(&plan, &values).unwrap();
+        // 生成清单后修改下载说明也必须拒绝通过。
+        fs::write(dir.join("README.md"), b"stale").unwrap();
+        assert!(
+            verify::run(&plan, &values)
+                .unwrap_err()
+                .contains("随包文档")
+        );
+        fs::write(dir.join("README.md"), note).unwrap();
         // 编译后更换引导程序或宿主必须失败，原安装文件本身不变。
         fs::write(stage.join(BOOTSTRAP), placeholder(&[&seal])).unwrap();
         assert!(verify::run(&plan, &values).is_err());

@@ -1,9 +1,10 @@
 'use strict'
-// 在原版专用的 0.177.4 标准输入连接上验收应用目录、原生设置和 MCP Apps 资源。
+// 通过正式 0.177.4 应用服务核对：不为 Studio 注册市场或插件，用户自己的插件仍在。
 // 不使用用户的 CODEX_HOME、凭据或第三方 MCP 服务，不启动图形化助手。
 const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path')
 const http=require('node:http'),crypto=require('node:crypto'),vm=require('node:vm')
 const {Bridge}=require('./test-bridge.cjs')
+const {Runtime}=require('./rust-runtime-kit.cjs')
 const root=path.resolve(process.env.LC_RUN_ROOT||path.join(__dirname,'../dist/Codex-0.177.4'))
 const base=path.join(root,'desktop/resources/app'),version=require(path.join(base,'package.json')).version
 const tmp=path.join(__dirname,'.tmp')
@@ -38,6 +39,8 @@ async function boot(active,disabled=false){
  if(active)process.env.CODEX_STUDIO_DESKTOP='1'
  else delete process.env.CODEX_STUDIO_DESKTOP
  const extra=['-c','features.plugins=true']
+ const catalog=path.join(sample,'sample-market')
+ extra.push('-c','marketplaces.sidebar-example={source_type="local",source='+JSON.stringify(catalog)+',auto_update=false}')
  if(disabled)extra.push('-c','plugins.codex-studio@studio-desktop.enabled=false')
  bridge=new Bridge(path.join(root,'engine/bin/codex.exe'),home,cwd,extra,{home:lc,exe})
  bridge.on('request',q=>{requests++;bridge.answer(q.id,null,'本机验收不授权外部操作。')})
@@ -58,6 +61,14 @@ async function run(){
    '[model_providers.local]','name="本机验收"','base_url="http://127.0.0.1:'+host.address().port+'/v1"','wire_api="responses"','supports_websockets=false','[analytics]','enabled=false'].join('\n')
  fs.writeFileSync(path.join(home,'config.toml'),config)
  for(const legacy of ['查看今日用量.cmd','接续任务.cmd','更新和备份.cmd','StudioRollback.exe'])assert.ok(!fs.existsSync(path.join(root,legacy)),'不再发布旧的独立入口')
+ const catalog=path.join(sample,'sample-market')
+ const manifest=path.join(catalog,'.agents/plugins/marketplace.json')
+ const other=path.join(catalog,'plugins/sample-helper/.codex-plugin/plugin.json')
+ for(const f of [manifest,other])fs.mkdirSync(path.dirname(f),{recursive:true})
+ fs.writeFileSync(manifest,JSON.stringify({name:'sidebar-example',interface:{displayName:'本机样本目录'},plugins:[{name:'sample-helper',source:{source:'local',path:'./plugins/sample-helper'},category:'Productivity',policy:{installation:'AVAILABLE',authentication:'ON_INSTALL'}}]}))
+ fs.writeFileSync(other,JSON.stringify({name:'sample-helper',version:'1.0.0',description:'仅供原版插件目录回归验证。',interface:{displayName:'其他已配置插件',shortDescription:'原版目录测试'}}))
+ const unmodified=fs.readFileSync(other)
+ assert.ok(!fs.existsSync(path.join(base,'studio/registry')),'不应再有启动时自动登记的插件目录')
  await boot(false)
  assert.equal(await inventory(),undefined,'不应影响普通应用服务')
  const stopped=bridge.proc;bridge.stop()
@@ -74,31 +85,26 @@ async function run(){
  fs.writeFileSync(path.join(home,'config.toml'),config)
  await boot(true)
  const plugins=await bridge.rpc('plugin/list',{marketplaceKinds:['local']})
- const market=plugins.marketplaces.find(m=>m.name==='studio-desktop')
- const summary=market?.plugins?.find(p=>p.id==='codex-studio@studio-desktop')
- assert.ok(summary?.installed&&summary.enabled,'官方插件目录没有列出本机 Studio')
- const {plugin}=await bridge.rpc('plugin/read',{marketplacePath:market.path,pluginName:'codex-studio'})
- assert.ok(plugin.mcpServers.includes(server))
- const entry=await inventory()
- assert.equal(entry?.pluginId,summary.id,'原生设置未关联到本机插件详情')
- assert.equal(fs.existsSync(path.join(home,'plugins/cache/studio-desktop')),false,'不应向用户的共享插件缓存安装额外副本')
- assert.equal(entry?.serverInfo?.title,'Codex Studio','本机标准应用未进入全局目录')
- const spec=(entry.serverCapabilities?.extensions||entry.serverCapabilities?.experimental)?.['openai/settings']
- assert.ok(spec?.readTool&&spec?.updateTool)
- const homeTool=entry.tools.studio_home
- assert.deepEqual(homeTool._meta['openai/ui'].entrypoints,[{type:'global'}])
- for(const tool of Object.values(entry.tools))assert.deepEqual(tool._meta.ui.visibility,['app'])
- assert.ok(Object.keys(entry.tools).length>=22 && entry.tools.studio_view)
+ assert.ok(!plugins.marketplaces.some(m=>m.name==='studio-desktop'||m.plugins.some(q=>q.id==='codex-studio@studio-desktop')),'原版不应列出 Studio 插件')
+ const own=plugins.marketplaces.find(m=>m.name==='sidebar-example')
+ assert.ok(own?.plugins?.some(p=>p.id==='sample-helper@sidebar-example'),'其他本机插件应该照常可见')
+ assert.ok((await bridge.rpc('plugin/read',{marketplacePath:own.path,pluginName:'sample-helper'})).plugin)
+ assert.deepEqual(fs.readFileSync(other),unmodified,'用户插件的配置不得改变')
+ assert.equal(await inventory(),undefined,'全局应用服务器不能挂载 Studio UI 服务')
+ assert.equal(fs.existsSync(path.join(home,'plugins/cache/studio-desktop')),false,'不得写入用户的插件缓存')
  const {thread}=await bridge.rpc('thread/start',{cwd,historyMode:'paginated'})
  const threadId=thread.id
- const scoped=await inventory(threadId)
- assert.equal(scoped.runtimeStatus,'connected')
- const call=async(tool,args={})=>{
-   const r=await bridge.rpc('mcpServer/tool/call',{server,threadId,tool,arguments:args})
-   if(r.isError)throw Error(r.content[0]?.text||'应用工具失败')
-   return r.structuredContent
- }
- const {contents}=await bridge.rpc('mcpServer/resource/read',{server,threadId,uri:homeTool._meta.ui.resourceUri})
+ assert.equal(await inventory(threadId),undefined,'单次会话也不应加载 Studio 插件')
+ // 单独通过测试管道调用同一组本机操作，既不注册到 Codex，也不写到真实用户目录。
+ const runtime=new Runtime('official-sidebar',{usageStats:true,reduceIdleMemory:true})
+ runtime.env.CODEX_HOME=home;runtime.env.CODEX_SQLITE_HOME=home
+ runtime.env.USERPROFILE=home;runtime.env.HOME=home;runtime.env.LOCALAPPDATA=local
+ const call=async(name,args={})=>runtime.call(name,args)
+ const spec=runtime.rpc('server/discover').capabilities.extensions['openai/settings']
+ const tools=runtime.rpc('tools/list').tools
+ const homeTool=tools.find(t=>t.name==='studio_home')
+ assert.ok(homeTool&&tools.some(t=>t.name==='studio_view'))
+ const {contents}=runtime.rpc('resources/read',{uri:homeTool._meta.ui.resourceUri})
  const html=contents[0].text
  assert.equal(contents[0].mimeType,'text/html;profile=mcp-app')
  assert.ok(html.includes('ui/initialize')&&html.includes('ui/notifications/tool-result')&&html.includes('studio_view')&&!html.includes('__STUDIO_'))
@@ -109,16 +115,23 @@ async function run(){
  assert.ok(view.html.includes('缓存命中')&&view.nav.includes('缓存诊断')&&view.actions.includes('Studio 设置'))
  assert.ok(!js.includes('require(')&&!js.includes('fetch(')&&!js.includes('WebSocket('))
  const native=await call(spec.readTool)
- assert.equal(native.layout.length,6)
- assert.equal(Object.keys(native.values).length,38)
+ assert.equal(native.layout.length,7)
+ assert.equal(Object.keys(native.values).length,41)
  assert.equal(native.values.dynamicBudget,true);assert.equal(native.values.idleTrim,true)
  assert.equal(native.values.stableCompactPrefix,true);assert.equal(native.values.briefAgentReports,true)
  assert.equal(native.values.quotaFloor,10);assert.equal(native.values.reduceIdleMemory,true)
  for(const group of native.layout){
   for(const item of group.items){
-    if(item.kind==='tool')assert.equal(entry.tools[item.tool]._meta.ui.resourceUri,homeTool._meta.ui.resourceUri)
+    if(item.kind==='tool')assert.equal(tools.find(t=>t.name===item.tool)._meta.ui.resourceUri,homeTool._meta.ui.resourceUri)
     else assert.ok(Object.hasOwn(native.values,item.property))
   }
+ }
+ assert.equal(native.values.performanceMode,'balanced')
+ assert.equal(native.values.agentSwarm,true)
+ for(const view of ['performance','swarm']){
+   const part=await call('studio_view',{view,state:{}})
+   assert.ok(part.nav.includes('蜂群') && part.nav.includes('性能'))
+   assert.ok(part.html.includes(view==='swarm'?'蜂群协作':'桌面性能'))
  }
  assert.equal((await call('studio_home')).route,'home')
  assert.equal((await call('studio_usage')).route,'home')
@@ -160,7 +173,7 @@ async function run(){
  assert.equal(filtered.report.recent[0].thread,usageThread)
  await assert.rejects(call('studio_route_read',{thread:'编号无效'}))
  assert.equal(fs.readFileSync(path.join(home,'config.toml'),'utf8'),config)
- console.log('原版入口协议通过：真实双目录、6 组 38 项原生设置和被动路由观测、应用资源和内置查询；界面调用模型 0 次，另一次本地回环中未暴露应用工具。')
+ console.log('原版入口协议通过：无 Studio 插件，完整保留独立样本插件、7 组 41 项设置、被动路由与本机视图；界面调用模型 0 次，另一次本地回环中未暴露应用工具。')
 }
 run().catch(e=>{console.error('应用集成验收失败：',e.message.slice(0,210),e.stack.split('\n').find(l=>l.includes('menu-test.cjs'))?.slice(-85));process.exitCode=1})
  .finally(()=>{bridge?.stop();host.closeAllConnections();host.close()})

@@ -203,7 +203,9 @@ impl Install {
         }
         // 版本探测目录不应出现在最终程序清单里。
         discard_version_home(stage, &location)?;
-        process::probe(&candidate)?;
+        process::probe_with_status(&candidate, |message| {
+            let _ = crate::report(exe, message);
+        })?;
         rename_checked(stage, &candidate, &stage.join("app"))?;
         Ok(verified)
     }
@@ -294,7 +296,7 @@ impl Install {
         )?;
         fs::create_dir(&stage).stage(18, "准备安装暂存目录")?;
         let result = (|| -> Result<_> {
-            index.install(base, &stage, &self.target, exe)?;
+            index.install(base, &stage, exe)?;
             let mut response = self.assemble(&stage, old, exe)?;
             let source = response
                 .package

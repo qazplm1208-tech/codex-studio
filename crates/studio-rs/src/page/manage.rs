@@ -322,6 +322,7 @@ pub fn settings_page(ctx: &App) -> Res<String> {
                     "studio_computer" => "computer",
                     "studio_updates" => "updates",
                     "studio_cache" => "cache",
+                    "studio_performance" => "performance",
                     _ => continue,
                 };
                 shortcut = apply(tab, json!({}), "查看");
@@ -335,6 +336,9 @@ pub fn settings_page(ctx: &App) -> Res<String> {
             let mut action =
                 json!({"setting":key,"call":"studio_settings_update","notice":"设置已保存。"});
             match key {
+                "performanceMode" => {
+                    action["notice"] = json!("已保存。完全退出 Studio 和托盘，下次打开生效。")
+                }
                 "autoProbe" => {
                     action["confirm"] = json!([
                         "开启定时订阅抽测？",
@@ -368,6 +372,9 @@ pub fn settings_page(ctx: &App) -> Res<String> {
                     for v in array(&spec["enum"]) {
                         let caption = match string(v) {
                             "none" => "不设对照",
+                            "full" => "原样",
+                            "balanced" => "均衡",
+                            "light" => "轻量",
                             "low" => "低",
                             "medium" => "中",
                             "high" => "高",

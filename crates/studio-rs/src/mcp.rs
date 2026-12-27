@@ -1,23 +1,20 @@
-//! MCP Apps 走父进程的标准管道。协议探活不排队，统计读取不会卡住设置或取消按钮。
-use crate::{App, Res, V, VERSION, json, memory, monitor, now, operations, page, settings, string};
+//! 仅供独立命令行和兼容性测试使用的标准管道，桌面端不注册插件、不启动此服务。协议探活不排队，统计读取不会卡住设置或取消按钮。
+use crate::{App, Res, V, VERSION, json, monitor, operations, page, settings, string};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use std::{
     collections::HashMap,
     io::{self, BufRead, Write},
     sync::{
-        Arc, Mutex, Once,
+        Arc, Mutex,
         mpsc::{self, SyncSender},
     },
     thread,
-    time::Duration,
 };
 const MIME: &str = "text/html;profile=mcp-app";
 const MAX_INPUT: usize = 32768;
 const MAX_RESULT: usize = 640 * 1024;
 fn info() -> V {
-    let icon = STANDARD.encode(include_bytes!(
-        "../../../desktop/resources/app/studio/registry/plugins/codex-studio/assets/studio.svg"
-    ));
+    let icon = STANDARD.encode(include_bytes!("../resources/studio.svg"));
     json!({"name":"codex-studio","title":"Codex Studio","version":VERSION,
  "description":"本机用量、路由检测、缓存诊断、任务续接与版本管理",
  "icons":[{"mimeType":"image/svg+xml","sizes":["any"],"src":format!("data:image/svg+xml;base64,{icon}")}]})
@@ -133,18 +130,6 @@ fn line(r: &mut impl BufRead, b: &mut Vec<u8>) -> io::Result<bool> {
         }
     }
 }
-fn start_clock(ctx: App) {
-    thread::spawn(move || {
-        thread::sleep(Duration::from_millis(9500));
-        let mut hidden = false;
-        loop {
-            monitor::release_view();
-            let _ = monitor::periodic(&ctx, now());
-            let _ = memory::tick(&ctx, &mut hidden);
-            thread::sleep(Duration::from_secs(60))
-        }
-    });
-}
 // 报表和归档检索单独串行；设置、取消等轻操作不会排在长查询、导出或订阅请求之后。
 // 按需建线程。队列、等候同一份结果的请求数均有明确上界，不启动额外进程。
 fn lane(v: &V) -> (usize, bool) {
@@ -244,7 +229,6 @@ impl Worker {
 pub fn serve(ctx: &App) -> Res<()> {
     let mut input = io::stdin().lock();
     let mut buf = Vec::with_capacity(8192);
-    let clock = Once::new();
     let mut pool: [Option<Worker>; 3] = [None, None, None];
     while line(&mut input, &mut buf).map_err(|_| "本机工具连接无法读取。")? {
         if buf.is_empty() {
@@ -271,7 +255,7 @@ pub fn serve(ctx: &App) -> Res<()> {
                 }
                 continue;
             }
-            "initialize" | "server/discover" => clock.call_once(|| start_clock(ctx.clone())),
+            "initialize" | "server/discover" => monitor::start_desktop_clock(ctx.clone()),
             _ => (),
         }
         if !write_frame(&service(&req)) {

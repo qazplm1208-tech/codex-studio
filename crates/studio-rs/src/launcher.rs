@@ -1,7 +1,7 @@
 #![windows_subsystem = "windows"]
 // 原版和备用界面的共同入口。网络检查与固定文件核验并行，慢网不占用首窗等待时间。
 use codex_studio_runtime::{
-    App, Res, V, VERSION, flag, jobs, mkdir, now, official, start_child, string,
+    App, Res, V, VERSION, flag, jobs, mkdir, now, official, sidebar, string,
     update_bridge::{self, Wake},
     wide,
 };
@@ -341,12 +341,15 @@ fn start() -> Res<()> {
         return Ok(());
     }
     let receiver = update_bridge::Receiver::listen(&app);
-    let mut command = official::launch_plan(&app, mode, thread)?;
-    let client = start_child(&mut command)?;
+    let in_shell =
+        matches!(mode, "official" | "dot" | "skydive") && !args.iter().any(|a| a == "--plain-ui");
+    let mut command = official::launch_plan_with_profile(&app, mode, thread, in_shell)?;
+    let client = sidebar::launch(&app, &mut command, in_shell)?;
     if normal {
         official::prefetch(&app);
     }
     let check_end = Instant::now() + Duration::from_secs(110);
+    let keep_connected = receiver.is_none() && in_shell;
     if let Some(receiver) = receiver {
         loop {
             let event = receiver.wait(&client, waiting);
@@ -382,6 +385,9 @@ fn start() -> Res<()> {
         && let Err(e) = offer(&app, info, true, false)
     {
         message(&e, MB_ICONWARNING);
+    }
+    if keep_connected {
+        client.wait_for_exit()
     }
     Ok(())
 }

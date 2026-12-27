@@ -38,7 +38,6 @@ const LAYOUT: &[Target] = &[
             "05-compact-prefix.patch",
             "06-request-diagnostics.patch",
             "07-checkpoint-import.patch",
-            "08-local-studio-plugin.patch",
             "09-studio-full-access.patch",
             "10-route-signals.patch",
             "11-archive-lifetime.patch",
@@ -55,6 +54,7 @@ const LAYOUT: &[Target] = &[
             "22-context-efficiency.patch",
             "23-quiet-and-context.patch",
             "24-official-tools.patch",
+            "25-studio-swarm.patch",
         ],
     },
     Target {
@@ -82,6 +82,7 @@ const LAYOUT: &[Target] = &[
             "22-context-efficiency.patch",
             "23-quiet-and-context.patch",
             "24-custom-tools.patch",
+            "25-studio-swarm.patch",
         ],
     },
     Target {

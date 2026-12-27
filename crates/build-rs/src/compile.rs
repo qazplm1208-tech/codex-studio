@@ -142,6 +142,10 @@ pub fn build_command(
         .arg(c.jobs.to_string())
         .arg("--manifest-path")
         .arg(&manifest);
+    // 原版和兼容服务生成用量条目时标明这次打包版本，不能沿用上个安装器的编号。
+    if matches!(sub, "build/official/native-rs" | "build/custom/compact-rs") {
+        cmd.env("STUDIO_BUILD_VERSION", version);
+    }
     if matches!(sub, "crates/setup-rs" | "crates/bootstrap-rs") {
         cmd.env("STUDIO_BUILD_VERSION", version);
         if let Some(digest) = seal {

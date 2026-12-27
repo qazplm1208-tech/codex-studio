@@ -47,12 +47,9 @@ const NOTICE: [(&str, &str); 3] = [
     ("third_party/codex/NOTICE", "licenses/codex/NOTICE"),
     ("third_party/rust/NOTICE.txt", "licenses/rust/NOTICE.txt"),
 ];
-const UI_FILES: [&str; 8] = [
+const UI_FILES: [&str; 5] = [
     "package.json",
     "pin.json",
-    "studio/registry/.agents/plugins/marketplace.json",
-    "studio/registry/plugins/codex-studio/.codex-plugin/plugin.json",
-    "studio/registry/plugins/codex-studio/assets/studio.svg",
     "compact/upstream/LICENSE",
     "compact/upstream/LICENSE-PENRO",
     "compact/upstream/NOTICE",
@@ -97,7 +94,10 @@ fn allowed(name: &str) -> bool {
         return false;
     }
     let s = name.to_lowercase();
-    if s.starts_with("app/") || s.starts_with("previous/") {
+    if s.starts_with("app/")
+        || s.starts_with("previous/")
+        || s.starts_with("desktop/resources/app/studio/registry/")
+    {
         return false;
     }
     for item in s.split('/') {
@@ -286,15 +286,11 @@ impl Plan {
     fn from(root: PathBuf) -> Result<Self> {
         folder(&root)?;
         let package: Value = json(&root.join(APP).join("package.json"))?;
-        let plugin: Value = json(&root.join(APP).join(UI_FILES[3]))?;
         let version = package["version"]
             .as_str()
             .ok_or("缺少 Studio 版本号。")?
             .to_owned();
-        check(
-            version_ok(&version) && plugin["version"] == version,
-            "安装版本与插件或引擎版本不一致。",
-        )?;
+        check(version_ok(&version), "安装版本格式与固定引擎不一致。")?;
         let pin: Manifest = json(&root.join(APP).join("pin.json"))?;
         let expected: Manifest =
             serde_json::from_slice(FIXED).map_err(|_| "打包器内部的引擎索引无效。")?;
@@ -404,6 +400,8 @@ mod tests {
             "desktop/auth.json",
             "desktop/resources/app/archive.key",
             "desktop/resources/app/studio/registry/.mcp.json",
+            "desktop/resources/app/studio/registry/plugins/codex-studio/.codex-plugin/plugin.json",
+            "desktop/resources/app/studio/registry/.agents/plugins/marketplace.json",
             "engine/x/msix.msix",
             "app/ChatGPT.exe",
             "engine\\bin\\unknown.exe",

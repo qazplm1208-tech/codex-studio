@@ -22,7 +22,7 @@
       "reduceIdleMemory": {
         "type": "boolean",
         "title": "后台空闲内存回收",
-        "description": "仅在内存紧张、全部窗口在后台且空闲时，整理渲染进程工作集。需要用量统计来判断空闲；回到窗口时可能短暂停顿。"
+        "description": "当系统内存紧张，且原版窗口全部隐藏、没有活跃的用量记录时，整理空闲渲染进程。需要开启后台用量统计。"
       },
       "historyIndex": {
         "type": "boolean",
@@ -237,6 +237,26 @@
         "description": "连续空闲达到此时长，退出本次后台进程并释放网页和窗口授权。",
         "minimum": 1,
         "maximum": 30
+      },
+      "performanceMode": {
+        "type": "string",
+        "title": "桌面性能模式",
+        "description": "均衡：减少脚本堆的空闲占用；轻量：同时缩减图形缓存预算；原样：使用官方默认参数。退出所有 Studio 窗口及托盘后重新打开生效。",
+        "enum": [
+          "balanced",
+          "light",
+          "full"
+        ]
+      },
+      "performanceHistory": {
+        "type": "boolean",
+        "title": "本机性能趋势",
+        "description": "按本次安装统计内存、CPU 与启动耗时，仅保留最近一小时的本机数字。"
+      },
+      "agentSwarm": {
+        "type": "boolean",
+        "title": "蜂群工作板",
+        "description": "同一根任务中的平级成员可共享短消息并认领工作。工作板随任务结束而释放，不能授权嵌套或扩大并发。"
       }
     },
     "required": [
@@ -277,7 +297,10 @@
       "backgroundWeb",
       "backgroundControls",
       "snapshotDelta",
-      "backgroundIdleMinutes"
+      "backgroundIdleMinutes",
+      "performanceMode",
+      "performanceHistory",
+      "agentSwarm"
     ]
   },
   "layout": [
@@ -478,6 +501,29 @@
     },
     {
       "kind": "group",
+      "title": "性能与协作",
+      "items": [
+        {
+          "kind": "property",
+          "property": "performanceMode"
+        },
+        {
+          "kind": "property",
+          "property": "performanceHistory"
+        },
+        {
+          "kind": "property",
+          "property": "agentSwarm"
+        },
+        {
+          "kind": "tool",
+          "tool": "studio_performance",
+          "description": "查看这份安装的进程分布、内存曲线和实际响应时间。"
+        }
+      ]
+    },
+    {
+      "kind": "group",
       "title": "更新和备份",
       "items": [
         {
@@ -538,6 +584,9 @@
     "backgroundWeb": true,
     "backgroundControls": true,
     "snapshotDelta": true,
-    "backgroundIdleMinutes": 5
+    "backgroundIdleMinutes": 5,
+    "performanceMode": "balanced",
+    "performanceHistory": true,
+    "agentSwarm": true
   }
 }
