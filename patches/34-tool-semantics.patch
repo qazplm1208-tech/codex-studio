@@ -1,0 +1,461 @@
+diff --git a/codex-rs/core/src/studio_compact.rs b/codex-rs/core/src/studio_compact.rs
+--- a/codex-rs/core/src/studio_compact.rs
++++ b/codex-rs/core/src/studio_compact.rs
+@@ -20,6 +20,8 @@
+ const NAME:&str="live_compact_context";
+ #[path="studio_user_recall.rs"]
+ pub(crate) mod user_recall;
++#[path="studio_semantics.rs"]
++pub(crate) mod semantics;
+
+ fn worker(t: &TurnContext) -> bool {
+     matches!(t.session_source, SessionSource::SubAgent(
+@@ -748,7 +750,9 @@
+     let prefix = base.len().div_ceil(4);
+     // 没有可投影的工具输出时，不再为整个历史重复估算长度。
+     if !items.iter().any(|item|result(item).is_some()) {return;}
+-    let mut calls: HashMap<&str, (&str, bool, bool, u32, &str)> = HashMap::new();
++    // 未知或失败操作必须整段排除；仅置 read=false 仍可能触发通用去重和阶段折叠。
++    let strict = crate::studio_usage::options().is_none_or(|cfg| crate::studio_usage::revision(&cfg, "B17"));
++    let mut calls: HashMap<&str, (&str, bool, bool, u32, &str, usize)> = HashMap::new();
+     let mut ids = HashSet::new();
+     let (mut group, mut round, mut total, mut size) = (0u32,0u32,prefix as i64,0usize);
+     let mut new_step = true;
+@@ -765,7 +769,7 @@
+             | ResponseItem::CustomToolCall { call_id, name, input: arguments, .. } => {
+                 if new_step { round = round.saturating_add(1); new_step = false; }
+                 let skip = inherited.get(i) == Some(&true) || excluded(name,arguments);
+-                let v = (name.as_str(), looks_like_read(name,arguments), skip, round, arguments.as_str());
++                let v = (name.as_str(), strict || looks_like_read(name,arguments), skip, round, arguments.as_str(), i);
+                 if calls.insert(call_id,v).is_some() { return; }
+             }
+             _ => {
+@@ -774,7 +778,8 @@
+                 }
+                 if inherited.get(i) == Some(&true) { continue; }
+                 let Some((id,value)) = result(item) else { continue };
+-                let Some(&(name,read,false,no,arguments)) = calls.get(id) else { continue };
++                let Some(&(name,read,false,no,arguments,origin)) = calls.get(id) else { continue };
++                if strict && !book.2.proven(&items[origin], item) { continue; }
+                 if id.is_empty() { continue; }
+                 let Some(parts) = selected_parts(&value.body,Some(name)) else { continue };
+                 let Some(&(first,_)) = parts.first() else { continue };
+diff --git a/codex-rs/core/src/studio_budget.rs b/codex-rs/core/src/studio_budget.rs
+--- a/codex-rs/core/src/studio_budget.rs
++++ b/codex-rs/core/src/studio_budget.rs
+@@ -70,7 +70,11 @@
+ }
+
+ #[derive(Default)]
+-pub(crate) struct Book(Mutex<State>, pub(crate) crate::studio_compact::read_delta::Ledger);
++pub(crate) struct Book(
++    Mutex<State>,
++    pub(crate) crate::studio_compact::read_delta::Ledger,
++    pub(crate) crate::studio_compact::semantics::Ledger,
++);
+
+ fn limit(window: Option<&RateLimitWindow>, kind: &str) -> Option<Value> {
+     let w = window?;
+diff --git a/codex-rs/core/src/tools/registry.rs b/codex-rs/core/src/tools/registry.rs
+--- a/codex-rs/core/src/tools/registry.rs
++++ b/codex-rs/core/src/tools/registry.rs
+@@ -784,6 +784,7 @@
+         mut invocation: ToolInvocation,
+         call_state: Option<Arc<ToolCallState>>,
+     ) -> Result<AnyToolResult, FunctionCallError> {
++        let studio_attempt = crate::studio_compact::semantics::Attempt::start(&invocation).await;
+         // Standalone dispatch has no outer task to reserve the ID for it.
+         let standalone;
+         let reservation = if let Some(state) = &call_state {
+@@ -1128,6 +1129,7 @@
+                 Ok(result)
+             }
+             Ok(mut result) => {
++                let no_override = post_tool_use_outcome.as_ref().is_none_or(|o| o.feedback_message.is_none());
+                 if let Some(outcome) = post_tool_use_outcome {
+                     if outcome.should_block {
+                         let message = outcome.feedback_message.unwrap_or_else(|| {
+@@ -1148,6 +1150,10 @@
+                     }
+                 }
+                 tool.on_tool_result_accepted(&invocation, result.result.as_ref());
++                if let Some(attempt) = studio_attempt {
++                    attempt.finish(&invocation, success && no_override
++                        && !tool.is_third_party_tool() && tool.mcp_server_name().is_none());
++                }
+                 let status = if success {
+                     ExecutionStatus::Completed
+                 } else {
+diff --git a/codex-rs/core/src/studio_semantics.rs b/codex-rs/core/src/studio_semantics.rs
+new file mode 100644
+--- /dev/null
++++ b/codex-rs/core/src/studio_semantics.rs
+@@ -0,0 +1,368 @@
++//! 投影分类只描述本机实际运行过的工具，不向审批或沙箱提供任何授权。
++//! 每个会话只保留调用标识的短指纹、数量和完成状态。未完成、未知或混合调用不进入缩写路径。
++use crate::tools::context::{ToolCallSource, ToolInvocation, ToolPayload};
++use codex_protocol::models::{ExecutedToolCallArguments, ResponseItem};
++use serde_json::Value;
++use std::{
++    collections::HashMap,
++    sync::{Arc, Mutex},
++};
++use uuid::Uuid;
++
++const LIMIT: usize = 8192;
++type Key = (bool, Uuid);
++
++#[derive(Clone, Copy, Default)]
++struct State {
++    started: u16,
++    reads: u16,
++    blocked: bool,
++}
++
++impl State {
++    fn begin(&mut self, nested: bool) {
++        self.blocked |= (!nested && self.started > 0) || self.started >= 64;
++        self.started = self.started.saturating_add(1);
++    }
++    fn complete(&mut self, read: bool) {
++        self.blocked |= !read;
++        if read {
++            self.reads = self.reads.saturating_add(1);
++        }
++    }
++    fn usable(&self) -> bool {
++        !self.blocked && self.started != 0 && self.reads == self.started
++    }
++}
++fn key(nested: bool, s: &str) -> Option<Key> {
++    (!s.is_empty() && s.len() <= 512)
++        .then(|| (nested, Uuid::new_v5(&Uuid::NAMESPACE_OID, s.as_bytes())))
++}
++
++#[derive(Default)]
++pub(crate) struct Ledger(Mutex<HashMap<Key, State>>);
++impl Ledger {
++    fn start(&self, id: Key) -> Option<()> {
++        let mut map = self.0.lock().ok()?;
++        if map.len() >= LIMIT && !map.contains_key(&id) {
++            return None;
++        }
++        map.entry(id).or_default().begin(id.0);
++        Some(())
++    }
++    fn finish(&self, id: Key, read: bool) {
++        if let Ok(mut map) = self.0.lock()
++            && let Some(state) = map.get_mut(&id)
++        {
++            state.complete(read);
++        }
++    }
++    fn state(&self, id: Key) -> Option<State> {
++        self.0.lock().ok()?.get(&id).copied().filter(State::usable)
++    }
++    pub(super) fn proven(&self, call: &ResponseItem, output: &ResponseItem) -> bool {
++        let (Some((id, delivered)), Some((target, code, name, original))) =
++            (super::result(output), call_key(call))
++        else {
++            return false;
++        };
++        if id != target {
++            return false;
++        }
++        let Some(state) = self.state(code) else {
++            return false;
++        };
++        if code.0 {
++            let Some(parts) = super::text_parts(&delivered.body) else {
++                return false;
++            };
++            if !parts.first().is_some_and(|v| super::completed(v.1)) {
++                return false;
++            }
++        } else if !operation_text(name, original) {
++            return false;
++        }
++        // 记录器禁用时仍有上面的运行时逐调用凭证；一旦有原生元数据，缺项或截断不可降级猜测。
++        if let Some(meta) = output.executed_tool_call_metadata()
++            && (meta.cell_id.is_some()
++                || meta.executed_tool_calls.is_some()
++                || meta.tool_calls_complete.is_some())
++        {
++            let Some(calls) = meta.executed_tool_calls.as_ref() else {
++                return false;
++            };
++            if meta.tool_calls_complete != Some(true)
++                || calls.len() != usize::from(state.started)
++                || (code.0 && meta.cell_id.as_deref() != Some(id))
++                || (!code.0 && meta.cell_id.is_some())
++            {
++                return false;
++            }
++            for actual in calls {
++                let ExecutedToolCallArguments::Raw(args) = actual.arguments() else {
++                    return false;
++                };
++                if !operation(&actual.name, args) {
++                    return false;
++                }
++            }
++        }
++        true
++    }
++}
++fn call_key(item: &ResponseItem) -> Option<(&str, Key, &str, &str)> {
++    match item {
++        ResponseItem::FunctionCall {
++            call_id,
++            name,
++            namespace: None,
++            arguments,
++            encrypted_content: None,
++            encrypted_function_args: None,
++            ..
++        } => Some((call_id, key(false, call_id)?, name, arguments)),
++        ResponseItem::CustomToolCall {
++            id: Some(id),
++            call_id,
++            name,
++            input,
++            namespace: None,
++            encrypted_content: None,
++            ..
++        } if name == "exec" => Some((call_id, key(true, &id.to_string())?, name, input)),
++        _ => None,
++    }
++}
++
++// 此处只认有限的只读语法。复杂管道、外部解释器、动态求值、重定向及未知选项一律保留原结果。
++fn safe_script(raw: &str) -> bool {
++    if raw.is_empty()
++        || raw.len() > 4096
++        || raw
++            .chars()
++            .any(|c| c.is_control() || ";|&<>!$(){}#\u{0060}%@^".contains(c))
++    {
++        return false;
++    }
++    let Some(words) = shlex::split(raw) else {
++        return false;
++    };
++    let Some((program, tail)) = words.split_first() else {
++        return false;
++    };
++    if tail.len() > 100
++        || tail
++            .iter()
++            .any(|s| s.is_empty() || s.starts_with('@') || s.contains("::"))
++    {
++        return false;
++    }
++    // 不允许将参数别名、路径或 shell 脚本按子串命中。Git 输出选项和 rg 的外部预处理器不在白名单中。
++    let allowed: &[&str] = match program.to_ascii_lowercase().as_str() {
++        "get-content" => &[
++            "-literalpath",
++            "-path",
++            "-encoding",
++            "-raw",
++            "-head",
++            "-tail",
++            "-totalcount",
++            "-readcount",
++            "-force",
++        ],
++        "get-childitem" => &[
++            "-literalpath",
++            "-path",
++            "-name",
++            "-file",
++            "-directory",
++            "-filter",
++            "-recurse",
++            "-depth",
++            "-force",
++            "-hidden",
++        ],
++        "get-item" | "test-path" | "get-filehash" => {
++            &["-literalpath", "-path", "-algorithm", "-pathtype", "-force"]
++        }
++        "select-string" => &[
++            "-literalpath",
++            "-path",
++            "-pattern",
++            "-casesensitive",
++            "-simplematch",
++            "-allmatches",
++            "-list",
++            "-quiet",
++            "-context",
++        ],
++        "cat" | "head" | "tail" | "wc" | "type" => {
++            &["-n", "-l", "-c", "-w", "-b", "--lines", "--bytes", "--"]
++        }
++        "ls" => &[
++            "-a",
++            "-l",
++            "-al",
++            "-la",
++            "--",
++            "-file",
++            "-name",
++            "-force",
++            "-directory",
++        ],
++        "rg" | "grep" => &[
++            "--",
++            "-n",
++            "-l",
++            "-c",
++            "-i",
++            "-s",
++            "-f",
++            "-r",
++            "-w",
++            "-e",
++            "-g",
++            "--files",
++            "--files-with-matches",
++            "--line-number",
++            "--fixed-strings",
++            "--no-heading",
++            "--no-config",
++            "--count",
++            "--hidden",
++            "--glob",
++            "--max-count",
++            "--context",
++            "--ignore-case",
++            "--no-ignore",
++            "--stats",
++            "--json",
++        ],
++        "git" => {
++            return matches!(
++                tail.first().map(String::as_str),
++                Some("status" | "diff" | "log" | "ls-files" | "rev-parse")
++            ) && tail[1..].iter().all(|s| {
++                s.bytes().all(|c| c.is_ascii_digit())
++                    || matches!(
++                        s.as_str(),
++                        "--short"
++                            | "--branch"
++                            | "-sb"
++                            | "--oneline"
++                            | "-n"
++                            | "--stat"
++                            | "--name-only"
++                            | "--cached"
++                            | "--no-textconv"
++                            | "--no-ext-diff"
++                            | "HEAD"
++                            | "--"
++                            | "--show-toplevel"
++                    )
++            });
++        }
++        _ => return false,
++    };
++    tail.iter()
++        .all(|arg| !arg.starts_with('-') || allowed.contains(&arg.to_ascii_lowercase().as_str()))
++}
++fn operation_text(name: &str, raw: &str) -> bool {
++    raw.len() <= 16 * 1024
++        && serde_json::from_str::<Value>(raw)
++            .ok()
++            .is_some_and(|v| operation(name, &v))
++}
++fn operation(name: &str, value: &Value) -> bool {
++    let Some(object) = value.as_object() else {
++        return false;
++    };
++    if object.contains_key("_codex_executed_tool_call_truncated")
++        || object.contains_key("additional_permissions")
++        || object.contains_key("prefix_rule")
++        || object
++            .get("sandbox_permissions")
++            .is_some_and(|v| v != "use_default")
++        || object.get("tty").is_some_and(|v| v != false)
++        || object.get("shell").is_some_and(|v| !v.is_null())
++    {
++        return false;
++    }
++    match name {
++        "read_file" | "read" | "view" | "fs_read" | "grep" | "grep_files" | "list_dir" => {
++            object.keys().all(|k| {
++                matches!(
++                    k.as_str(),
++                    "path"
++                        | "file_path"
++                        | "file"
++                        | "filename"
++                        | "paths"
++                        | "pattern"
++                        | "glob"
++                        | "query"
++                        | "include"
++                        | "exclude"
++                        | "recursive"
++                        | "offset"
++                        | "limit"
++                        | "start"
++                        | "end"
++                        | "line"
++                        | "lines"
++                        | "column"
++                        | "length"
++                        | "encoding"
++                        | "context"
++                        | "case_sensitive"
++                        | "number"
++                        | "n"
++                        | "index"
++                        | "cursor"
++                        | "depth"
++                        | "max_depth"
++                        | "start_line"
++                        | "end_line"
++                        | "max_bytes"
++                )
++            })
++        }
++        "exec_command" => value["cmd"].as_str().is_some_and(safe_script),
++        "shell" | "shell_command" => value["command"].as_str().is_some_and(safe_script),
++        _ => false,
++    }
++}
++
++// 在执行前登记尝试次数，只有完整执行、通过后置钩子且未取消时核销。
++// 在任意早退路径或异步取消时，未核销的尝试自动使整个单元失去缩写资格。
++pub(crate) struct Attempt {
++    meter: Arc<crate::studio_diagnostics::Meter>,
++    id: Key,
++}
++impl Attempt {
++    pub(crate) async fn start(invocation: &ToolInvocation) -> Option<Self> {
++        if !super::active(&invocation.turn) {
++            return None;
++        }
++        let id = match &invocation.source {
++            ToolCallSource::CodeMode { .. } => {
++                let origin = invocation.originating_call().await?.item_id?;
++                key(true, &origin.to_string())?
++            }
++            ToolCallSource::Direct if invocation.tool_name.name != "exec" => {
++                key(false, invocation.call_id.as_str())?
++            }
++            _ => return None,
++        };
++        let meter = invocation.session.studio_meter().await;
++        meter.budget().2.start(id)?;
++        Some(Self { meter, id })
++    }
++    pub(crate) fn finish(self, invocation: &ToolInvocation, builtin: bool) {
++        let read = builtin
++            && !invocation.cancellation_token.is_cancelled()
++            && invocation.tool_name.is_default_namespace()
++            && matches!(&invocation.payload,ToolPayload::Function{arguments} if operation_text(&invocation.tool_name.name,arguments));
++        self.meter.budget().2.finish(self.id, read);
++    }
++}

@@ -1,0 +1,287 @@
+diff --git a/codex-rs/core/src/studio_compact.rs b/codex-rs/core/src/studio_compact.rs
+--- a/codex-rs/core/src/studio_compact.rs
++++ b/codex-rs/core/src/studio_compact.rs
+@@ -22,6 +22,8 @@
+ pub(crate) mod user_recall;
+ #[path="studio_semantics.rs"]
+ pub(crate) mod semantics;
++#[path="studio_evidence.rs"]
++pub(crate) mod evidence;
+
+ fn worker(t: &TurnContext) -> bool {
+     matches!(t.session_source, SessionSource::SubAgent(
+diff --git a/codex-rs/core/src/session/mod.rs b/codex-rs/core/src/session/mod.rs
+--- a/codex-rs/core/src/session/mod.rs
++++ b/codex-rs/core/src/session/mod.rs
+@@ -5299,6 +5299,10 @@
+         // 读取本机开关不占用会话锁。音频预算替换和无远端检查点的路径仍用原布局。
+         let stable_head = !matches!(&installation, CompactedHistoryInstallation::AudioBudget { .. })
+             && crate::studio_efficiency::enabled("stableCompactPrefix");
++        // 开关与模式均在会话锁外读取。音频预算、重置窗口、实时和临时会话不建立证据索引。
++        let record_studio_evidence = self.realtime_history.is_none()
++            && !matches!(&installation, CompactedHistoryInstallation::AudioBudget { .. })
++            && crate::studio_compact::evidence::enabled();
+         let (compaction_model_hash, trace) = match &installation {
+             CompactedHistoryInstallation::Complete(metadata, trace) => {
+                 (Some(&metadata.compaction_model_hash), *trace)
+@@ -5329,7 +5333,7 @@
+             Some(history) => history.lock().await.observation_clock.floor_ms(),
+             None => None,
+         };
+-        let (compacted_item, world_state_baseline, started_item) = {
++        let (compacted_item, world_state_baseline, started_item, studio_evidence) = {
+             let mut state = self.state.lock().await;
+             let complete_replacement =
+                 matches!(&installation, CompactedHistoryInstallation::Complete(..));
+@@ -5436,6 +5440,20 @@
+                         .cloned(),
+                 );
+             }
++            // 后台前缀已通过原生一致性检查。只读被实际替换掉的旧项，不修改模型输入。
++            let studio_evidence = if record_studio_evidence
++                && !state.session_configuration.original_config_do_not_use.ephemeral
++                && let Some(response) = metadata.compaction_response_id.as_deref()
++            {
++                crate::studio_compact::evidence::select(
++                    &self.thread_id.to_string(),
++                    &state.session_configuration.session_source,
++                    response,
++                    &state.studio_meter.budget().2,
++                    state.history.annotated_items(),
++                    &items,
++                )
++            } else { None };
+             state.history.checkpoint_sampling(&mut items);
+             let replacement_history = items.clone();
+             state
+@@ -5470,7 +5488,7 @@
+                 latest_token_usage_record: state.latest_token_usage_record.clone(),
+                 resume_metadata: Some(resume_metadata),
+             };
+-            (compacted_item, world_state_baseline, started_item)
++            (compacted_item, world_state_baseline, started_item, studio_evidence)
+         };
+
+         // Use the replacement captured under the state lock, including goal edits retained
+@@ -5501,6 +5519,7 @@
+             let mut state = self.state.lock().await;
+             state.queue_pending_session_start_source(codex_hooks::SessionStartSource::Compact);
+         }
++        crate::studio_compact::evidence::dispatch(studio_evidence);
+         true
+     }
+
+diff --git a/codex-rs/core/Cargo.toml b/codex-rs/core/Cargo.toml
+--- a/codex-rs/core/Cargo.toml
++++ b/codex-rs/core/Cargo.toml
+@@ -122,6 +122,7 @@
+ os_info = { workspace = true }
+ sys-locale = { workspace = true }
+ sha1 = { workspace = true }
++sha2 = { workspace = true }
+ shlex = { workspace = true }
+ similar = { workspace = true }
+ tempfile = { workspace = true }
+diff --git a/codex-rs/Cargo.lock b/codex-rs/Cargo.lock
+--- a/codex-rs/Cargo.lock
++++ b/codex-rs/Cargo.lock
+@@ -3171,6 +3171,7 @@
+  "serde_json",
+  "serial_test",
+  "sha1 0.10.6",
++ "sha2 0.10.9",
+  "shlex",
+  "similar",
+  "sys-locale",
+diff --git a/codex-rs/core/src/studio_evidence.rs b/codex-rs/core/src/studio_evidence.rs
+new file mode 100644
+--- /dev/null
++++ b/codex-rs/core/src/studio_evidence.rs
+@@ -0,0 +1,187 @@
++//! 只在原生压缩的替换已获接受时核对丢弃的工具结果。输入文本不离开当前会话。
++//! 管道只传调用标识、类别、长度与摘要。宿主还要核对同线程加密原件，正文从不进入新窗口的自动提示。
++use super::{ResponseItem, SessionSource, block_id, excluded, result, selected_parts};
++use codex_history::ResponseItemEnvelope;
++use serde::Serialize;
++use sha2::{Digest, Sha256};
++use std::collections::{HashMap, HashSet};
++
++pub(crate) fn enabled() -> bool {
++    std::env::var_os("CODEX_STUDIO_LIVE_COMPACT").as_deref() == Some(std::ffi::OsStr::new("1"))
++        && std::env::var_os("CODEX_STUDIO_LC_HOME")
++            .is_some_and(|s| !std::path::Path::new(&s).join("disabled").exists())
++        && crate::studio_usage::options()
++            .is_some_and(|v| v["mode"] != "off" && crate::studio_usage::revision(&v, "B19"))
++}
++
++#[derive(Serialize)]
++struct Witness<'a> {
++    id: String,
++    name: &'a str,
++    bytes: usize,
++    read: bool,
++    source: String,
++}
++#[derive(Serialize)]
++struct Packet<'a> {
++    #[serde(rename = "type")]
++    kind: &'static str,
++    wire: u8,
++    thread: &'a str,
++    turn: String,
++    rows: Vec<Witness<'a>>,
++}
++
++fn digest(s: &str) -> String {
++    format!("{:x}", Sha256::digest(s.as_bytes()))
++}
++fn identity(item: &ResponseItem) -> Option<&str> {
++    match item {
++        ResponseItem::FunctionCall { call_id, .. }
++        | ResponseItem::CustomToolCall { call_id, .. }
++        | ResponseItem::FunctionCallOutput {
++            call_id: Some(call_id),
++            ..
++        }
++        | ResponseItem::CustomToolCallOutput { call_id, .. } => Some(call_id),
++        _ => None,
++    }
++}
++fn local(item: &ResponseItemEnvelope) -> bool {
++    item.metadata
++        .as_ref()
++        .is_none_or(|m| !m.inherited_user_message)
++}
++
++pub(crate) fn select(
++    thread: &str,
++    source: &SessionSource,
++    window: &str,
++    ledger: &super::semantics::Ledger,
++    previous: &[ResponseItemEnvelope],
++    retained: &[ResponseItemEnvelope],
++) -> Option<Vec<u8>> {
++    if !matches!(
++        source,
++        SessionSource::VSCode | SessionSource::Cli | SessionSource::Exec
++    ) || window.is_empty()
++        || window.len() > 512
++        || previous.len() > 32768
++        || retained.len() > 32768
++    {
++        return None;
++    }
++    // 保留的后缀（后台压缩时用户仍在工作）不算被原生压缩替换的证据。
++    let mut omitted = retained
++        .iter()
++        .filter_map(|v| identity(&v.item))
++        .collect::<HashSet<_>>();
++    let mut calls = HashMap::new();
++    let mut outputs = Vec::new();
++    for v in previous {
++        let Some(id) = identity(&v.item) else {
++            continue;
++        };
++        if !local(v) || id.is_empty() || id.len() > 220 {
++            omitted.insert(id);
++            continue;
++        }
++        match &v.item {
++            ResponseItem::FunctionCall {
++                name, arguments, ..
++            }
++            | ResponseItem::CustomToolCall {
++                name,
++                input: arguments,
++                ..
++            } => {
++                if calls
++                    .insert(id, (&v.item, name.as_str(), arguments.as_str()))
++                    .is_some()
++                {
++                    omitted.insert(id);
++                }
++            }
++            item => {
++                if !calls.contains_key(id) || result(item).is_none() {
++                    omitted.insert(id);
++                }
++                outputs.push((id, item));
++            }
++        }
++    }
++    let mut unique = HashSet::new();
++    for (id, _) in &outputs {
++        if !unique.insert(*id) {
++            omitted.insert(*id);
++        }
++    }
++    let mut rows = Vec::new();
++    let mut budget = 1024 * 1024usize;
++    for (id, item) in outputs.into_iter().rev().take(256) {
++        if omitted.contains(id) {
++            continue;
++        }
++        let Some(&(call, name, args)) = calls.get(id) else {
++            continue;
++        };
++        if excluded(name, args) || !ledger.proven(call, item) {
++            continue;
++        }
++        let Some((_, body)) = result(item) else {
++            continue;
++        };
++        let Some(parts) = selected_parts(&body.body, Some(name)) else {
++            continue;
++        };
++        let Some(&(first, _)) = parts.first() else {
++            continue;
++        };
++        for (slot, text) in parts {
++            if !(256..=512 * 1024).contains(&text.len()) || text.len() > budget {
++                continue;
++            }
++            budget -= text.len();
++            rows.push(Witness {
++                id: block_id(id, slot, first),
++                name,
++                bytes: text.len(),
++                read: true,
++                source: digest(text),
++            });
++            if rows.len() >= 12 {
++                break;
++            }
++        }
++        if rows.len() >= 12 || budget < 256 {
++            break;
++        }
++    }
++    if rows.is_empty() {
++        return None;
++    }
++    super::encode(
++        &Packet {
++            kind: "evidence",
++            wire: 2,
++            thread,
++            turn: digest(window),
++            rows,
++        },
++        4096,
++    )
++}
++
++pub(crate) fn dispatch(packet: Option<Vec<u8>>) {
++    let Some(bytes) = packet else {
++        return;
++    };
++    // 没有专用进程或重试队列。异步收尾不能占用会话锁、等待命令批准或改变压缩结果。
++    tokio::spawn(async move {
++        let _ = tokio::time::timeout(
++            std::time::Duration::from_millis(600),
++            super::exchange(bytes),
++        )
++        .await;
++    });
++}
