@@ -31,7 +31,7 @@ assert.throws(()=>lab.settings({backgroundIdleMinutes:0}))
 lab.call('studio_halt',{mode:'pause',accept:true})
 assert.ok(view().includes('恢复后台操作'))
 lab.call('studio_halt',{mode:'resume',accept:true})
-assert.ok(view().includes('全部暂停'))
+assert.ok(view().includes('暂停后台操作'))
 const after=lab.settings({autoBackup:false,backupRetention:5,resumeIdleMinutes:55})
 assert.equal(after.autoBackup,false);assert.equal(after.resumeIdleMinutes,55);assert.equal(after.backupRetention,5)
 for(const set of [{},{autoProbe:'false'},{usageStats:1},{quotaFloor:300},{backupRetention:-1},{keepRounds:0},

@@ -46,36 +46,61 @@ fn windows(v: &V, code: &V) -> String {
     card(&rows)
 }
 
+// 只显示本机权限策略。当前对话是否提供工具由 Codex 决定，不探测账号、标签页或登录。
+fn browser_policy(policy: &str) -> (&'static str, &'static str, &'static str) {
+    match policy {
+        "restricted" => (
+            "仅限网页",
+            "需当前会话支持",
+            "仅限当前会话获准访问的内置标签页，可沿用站点登录状态。开启或调整权限后请新开对话；关闭“内置网页操作”后从下一次调用起拦截。",
+        ),
+        "unrestricted" => (
+            "原版权限",
+            "由 Codex 决定",
+            "Studio 不再拦截已识别的前台操作，这不代表已获授权。调整“不打扰工作”后请新开对话，由 Codex 确认权限。",
+        ),
+        "unverified" => (
+            "已拦截",
+            "未通过核验",
+            "尚未核验此官方版本或运行组件。即使开启“内置网页操作”，Studio 也会拦截内置网页请求。",
+        ),
+        _ => (
+            "已拦截",
+            "未单独放行",
+            "“内置网页操作”未开启，或无法确认当前配置。Studio 仍会拦截内置网页请求。",
+        ),
+    }
+}
+
 pub(super) fn view(ctx: &App, s: &V, refresh: &mut i32) -> Res<String> {
     let cfg = ctx.config()?;
     let choose = &s["choose"];
     let v = authorization::status(ctx, choose)?;
     let paused = flag(&v["paused"]);
-    let quiet = flag(&cfg["quietComputer"]);
+    let policy = crate::iab::policy(ctx);
+    let (access, hint, explanation) = browser_policy(policy);
     let grant = &v["grant"];
     let waiting = array(&v["requests"]);
     let selecting = !string(choose).is_empty();
     let action = if paused {
         halt("resume", "恢复后台操作")
     } else {
-        halt("pause", "全部暂停")
+        halt("pause", "暂停后台操作")
     };
     let mut page = heading(
         "电脑操作",
-        "在后台操作网页和指定窗口，不占用键鼠或剪贴板。",
+        if policy == "unrestricted" {
+            "不打扰工作已关闭。"
+        } else {
+            "不打扰工作已开启。桌面、真实键鼠和外部浏览器的前台操作仍受限。"
+        },
         &action,
     );
     if paused {
         page += &note(
-            "后台操作已暂停，窗口授权已撤销。恢复后不会自动重放上次操作。",
+            "临时 Edge 和指定后台窗口已暂停，窗口授权已撤销。恢复后不会重放上次操作。内置网页不受影响。",
             true,
         );
-    }
-    if !quiet {
-        page += &note(
-            "不打扰工作已关闭，原有的前台 Computer Use 工具可以使用。暂停仅影响 Studio 后台工具。",
-            true,
-        )
     }
     let browser = if !flag(&cfg["backgroundWeb"]) {
         "已关闭".to_owned()
@@ -104,23 +129,16 @@ pub(super) fn view(ctx: &App, s: &V, refresh: &mut i32) -> Res<String> {
     let controls = btn("设置", "", go("settings", json!({})));
     let body = format!(
         r#"<div class="quiet-grid">{}{}{}</div>"#,
+        stat("Codex 内置浏览器", access, hint),
         stat(
-            "不打扰工作",
-            if quiet { "已开启" } else { "已关闭" },
-            if quiet {
-                "拦截前台操作"
-            } else {
-                "允许前台工具"
-            }
-        ),
-        stat(
-            "独立网页",
+            "临时 Edge",
             &browser,
-            &format!("空闲 {} 分钟释放", num(&cfg["backgroundIdleMinutes"]))
+            &format!("不共享登录 · 空闲 {} 分钟释放", num(&cfg["backgroundIdleMinutes"]))
         ),
-        stat("指定窗口", desk, "一次只授权一个")
+        stat("指定后台窗口", desk, "一次只授权一个")
     );
-    page += &group("运行状态", &card(&body), &controls);
+    page += &group("权限与状态", &card(&body), &controls);
+    page += &note(explanation, policy == "unrestricted");
     if grant.is_object() {
         let body = pairs(&[
             ("应用", text(&grant["window"]["program"])),
@@ -175,8 +193,36 @@ pub(super) fn view(ctx: &App, s: &V, refresh: &mut i32) -> Res<String> {
         }
     }
     page += &note(
-        "网页不继承日常浏览器的登录状态。读到的网页和窗口内容会进入当前聊天。",
+        if paused {
+            "读取的网页和窗口内容会进入当前聊天。"
+        } else {
+            "暂停后台操作只影响临时 Edge 和指定后台窗口，不会暂停 Codex 内置网页。读取的网页和窗口内容会进入当前聊天。"
+        },
         false,
     );
     Ok(format!("<div class=\"quiet-view\">{page}</div>"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::browser_policy;
+
+    #[test]
+    fn policy_is_not_a_live_account_or_connection_check() {
+        let (access, hint, explanation) = browser_policy("restricted");
+        assert_eq!(access, "仅限网页");
+        assert!(hint.contains("需当前会话支持"));
+        assert!(explanation.contains("获准访问") && explanation.contains("新开对话"));
+        for mode in ["held", "", "unexpected"] {
+            let (access, _, explanation) = browser_policy(mode);
+            assert_eq!(access, "已拦截");
+            assert!(explanation.contains("未开启") && explanation.contains("无法确认"));
+        }
+        let (access, _, explanation) = browser_policy("unverified");
+        assert_eq!(access, "已拦截");
+        assert!(explanation.contains("官方版本或运行组件"));
+        let (access, _, explanation) = browser_policy("unrestricted");
+        assert_eq!(access, "原版权限");
+        assert!(explanation.contains("不代表已获授权") && explanation.contains("新开对话"));
+    }
 }
