@@ -8,12 +8,14 @@ c13 和已撤回的 c14 都可以直接运行 c15 安装器覆盖升级。无需
 
 - 需要 Windows x64。安装、维护和备用窗口都是原生程序，无需另装 PowerShell、.NET、Python、Node 或 Electron。无需预装 Codex，也不用打开 Microsoft Store。
 - 首次安装需联网下载约 820 MiB 的[官方 x64 MSIX](https://persistent.oaistatic.com/codex-app-prod/ChatGPT-x64.msix)，可使用 Windows 系统代理。请预留至少 10 GiB 可用空间；如果用户历史数据库较大，还需留出数据库快照和新增备份块的空间。交互式向导可以先打开，再等待旧版退出。新版本通过检查前保留旧安装。
-- 这是非官方安装器，没有项目方的代码签名。请在 PowerShell 中核对 SHA-256 与同版本校验文件。
+- 这是非官方安装器，没有项目方的代码签名。将发布页上的安装器和 `SHA256SUMS.txt` 下载到同一个空文件夹，保持两个文件的原名。在该文件夹打开 PowerShell，核对文件名、SHA-256 和发布页列出的摘要。
 
 ```powershell
-$hash = (Get-FileHash -Algorithm SHA256 -LiteralPath '.\Codex-Studio-Setup-0.177.4-c15-x64.exe').Hash
-if ($hash -ne 'cfbe3ad76661805a5f6a6d60184fa8694631b66989da58dd9ab13a730c726bfc') { throw '安装器摘要不符，请勿运行。' }
-'c15 安装器 SHA-256 一致。'
+$name = 'Codex-Studio-Setup-0.177.4-c15-x64.exe'
+$hash = (Get-FileHash -Algorithm SHA256 -LiteralPath ".\$name" -ErrorAction Stop).Hash.ToLowerInvariant()
+$expected = (Get-Content -LiteralPath '.\SHA256SUMS.txt' -Encoding ascii -Raw -ErrorAction Stop).Trim()
+if ($expected -cne "$hash  $name") { throw '安装器文件名或摘要不符，请勿运行。' }
+"c15 安装器 SHA-256 一致：$hash"
 ```
 
 可另外使用以下命令独立检查自解压内容。只在新建的临时目录展开并逐项核对当前程序中绑定的摘要，不联网、不运行安装助手、不创建正式安装目录。成功的退出码是 0。这一步不替代从发布渠道独立核对下载文件。
@@ -32,6 +34,12 @@ $test.ExitCode
 4. 从开始菜单或桌面打开 **Codex Studio**。默认使用本机装配的原版窗口。点击左侧 **Studio** 查看用量、缓存、续接和更新；保留既有的备用窗口和 Skydive 入口。覆盖 c4 时会移除属于旧版的管理工具快捷方式，不影响其他程序或用户文件。
 
 安装器已包含 0.177.4 引擎、两套 Studio 服务、Rust 备用窗口及运行依赖。**GitHub 发布内容不含 MSIX、OpenAI 桌面界面、Skydive 或用户数据。** 不需要另装 Node.js、Python、Rust 或 Git。模型、账号和特定桌面功能仍取决于上游服务与授权。
+
+## 同版本覆盖
+
+已安装 c15 时，更新入口不会提示安装同一版本。请从本页顶部的链接下载并核对两份文件，双击安装器，确认目标是原来的安装目录。便携安装继续使用便携模式和原路径。无需先卸载，也不用清空会话、登录资料或本机设置。
+
+向导如提示等待，先保存工作，等任务结束后再从托盘退出这份 Studio，并退出同目录的 Skydive。保留向导，它会自动继续；等待时可以取消。同版本覆盖保留已有的上一版回退目标，不额外创建一个同版本回退点。
 
 ## 从旧版升级
 
