@@ -94,19 +94,28 @@ pub fn mark(ctx: &App, k: &str) -> V {
     }
     db(ctx).ok().map(|c| get(&c, k)).unwrap_or_default()
 }
-/// 设置页只显示上次整理记录。库不存在时不建库，被占用时不等锁，下次读页再取。
+// 只读取已有路由库。区分确实没有数据和无法判定，不能把查询失败当作没有计划。
+fn settings_db(ctx: &App) -> Res<Option<Connection>> {
+    let dir = ctx.live().join("routing-v1");
+    if !dir.try_exists().map_err(|_| MESSAGE)? {
+        return Ok(None);
+    }
+    crate::guard(&dir)?;
+    let path = checked_path(ctx, &dir)?;
+    if !path.try_exists().map_err(|_| MESSAGE)? {
+        return Ok(None);
+    }
+    let conn = history::open_ro(&path)?;
+    conn.busy_timeout(Duration::ZERO).map_err(|_| MESSAGE)?;
+    Ok(Some(conn))
+}
+/// 设置页只显示上次整理记录。库被占用时不等锁，下次读页再取。
 pub(crate) fn settings_memory(ctx: &App) -> V {
-    let read = || -> Res<V> {
-        let dir = ctx.live().join("routing-v1");
-        if !dir.is_dir() {
-            return Ok(V::Null);
-        }
-        crate::guard(&dir)?;
-        let conn = history::open_ro(&checked_path(ctx, &dir)?)?;
-        conn.busy_timeout(Duration::ZERO).map_err(|_| MESSAGE)?;
-        Ok(get(&conn, "memoryLast"))
-    };
-    read().unwrap_or_default()
+    settings_db(ctx)
+        .ok()
+        .flatten()
+        .map(|c| get(&c, "memoryLast"))
+        .unwrap_or_default()
 }
 pub fn replace_mark(ctx: &App, k: &str, apply: impl FnOnce(&V) -> Option<V>) -> Res<bool> {
     tx(ctx, |db| {
@@ -277,6 +286,19 @@ fn tick_key(s: &V) -> String {
 fn armed(s: &V, at: i64) -> V {
     json!({"key":tick_key(s),"next":at+millis(&s["probeEveryMinutes"])*MIN})
 }
+fn no_probe_schedule(ctx: &App) -> bool {
+    match settings_db(ctx) {
+        Ok(None) => true,
+        Ok(Some(c)) => c
+            .query_row(
+                "SELECT NOT EXISTS(SELECT 1 FROM marks WHERE k='active' AND v IS NOT 'null')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap_or(false),
+        Err(_) => false,
+    }
+}
 pub fn rearm(ctx: &App, old: &V, s: &V, at: i64) -> Res<()> {
     if [
         "autoProbe",
@@ -289,6 +311,10 @@ pub fn rearm(ctx: &App, old: &V, s: &V, at: i64) -> Res<()> {
     .iter()
     .all(|k| s[*k] == old[*k])
     {
+        return Ok(());
+    }
+    // 旧版本或外部修改可能留下已到期的计划。只有确认原本就没有计划才免写空值。
+    if old["autoProbe"] == false && s["autoProbe"] == false && no_probe_schedule(ctx) {
         return Ok(());
     }
     let next = if watch(s) && flag(&s["autoProbe"]) {
@@ -864,6 +890,58 @@ mod tests {
         assert_eq!(app.config().unwrap()["dynamicBudget"], false);
         c.execute_batch("ROLLBACK").unwrap();
         assert!(string(&view()["html"]).contains("上次空闲内存整理"));
+    }
+    #[test]
+    fn disabled_probes_skip_only_a_confirmed_empty_schedule() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().to_owned();
+        let app = App {
+            root: root.clone(),
+            store: root.join("data"),
+            local: root.clone(),
+            home: root.join("home"),
+            sqlite: root,
+        };
+        crate::save(app.prefs(), &json!({"autoProbe":false})).unwrap();
+        let update = |set: V| {
+            crate::operations::call(&app, "studio_settings_update", &json!({"set":set})).unwrap()
+        };
+        update(json!({"routeMonitor":false}));
+        assert!(!app.live().join("routing-v1").exists());
+        let c = db(&app).unwrap();
+        let raw = || {
+            c.query_row("SELECT v FROM marks WHERE k='active'", [], |r| r.get::<_, String>(0))
+                .optional()
+                .unwrap()
+        };
+        c.execute_batch("BEGIN IMMEDIATE").unwrap();
+        assert!(no_probe_schedule(&app));
+        update(json!({"routeMonitor":true}));
+        assert!(raw().is_none());
+        c.execute_batch("ROLLBACK").unwrap();
+        set(&c, "active", &V::Null).unwrap();
+        assert!(no_probe_schedule(&app));
+
+        // 模拟旧程序或外部修改遗留的到期计划，重新打开后不能立刻发出抽测。
+        let stale = armed(&app.config().unwrap(), now() - DAY);
+        set(&c, "active", &stale).unwrap();
+        assert!(!no_probe_schedule(&app));
+        update(json!({"dynamicBudget":false}));
+        assert_eq!(get(&c, "active"), stale);
+        update(json!({"routeMonitor":false}));
+        assert_eq!(raw().as_deref(), Some("null"));
+        c.execute("UPDATE marks SET v='{' WHERE k='active'", []).unwrap();
+        assert!(!no_probe_schedule(&app));
+        update(json!({"routeMonitor":true}));
+        assert_eq!(raw().as_deref(), Some("null"));
+        c.execute_batch("PRAGMA journal_mode=DELETE;BEGIN EXCLUSIVE;").unwrap();
+        assert!(!no_probe_schedule(&app));
+        c.execute_batch("ROLLBACK").unwrap();
+        let before = now();
+        update(json!({"autoProbe":true,"probeEveryMinutes":30}));
+        assert!(millis(&get(&c, "active")["next"]) >= before + 30 * MIN);
+        update(json!({"autoProbe":false}));
+        assert_eq!(raw().as_deref(), Some("null"));
     }
     #[test]
     fn quota_and_clock() {
