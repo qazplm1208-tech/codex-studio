@@ -294,6 +294,7 @@ function simulatedWindow(){
     setTimeout(fn,ms){const q={fn,ms};jobs.add(q);return q},clearTimeout(q){jobs.delete(q)},
     suspended:false,attached:true,appearanceReady:true,host:null,root:null,main:null,anchor:null,
     returnEnabled:false,returnPlace:undefined,returnEpoch:0,panel:'panel',on:'page',entry,place:node(),
+    pendingOpen:0,positioned:'positioned',surface:null,
     pointerFocus:null,lastFocus:null,readings:[],generation:0,locked:false,paused:false,
     route:'',state:{},lastMarkup:'',openingThread:false,enhanced:false,retryAction:null,reading:null,
     poll:null,toastTimer:null,cancelDialog:null,abort:null,listPlace:null,priorPage:null,feedbackOrigin:false,feedbackEnabled:true,tabPlaces:new Map(),pack:{},enabled:true,
@@ -319,6 +320,7 @@ function simulatedWindow(){
   for(const name of ['returnPreference','lastPlace','readView','position','cacheAmounts','render','enter','leave','back','schedule','ask','act','replyMenu']){
     c[name]=controller(name,c)
   }
+  c.workspace=workspaceFixture(c)
   return c
 }
 test('F05 同窗从原版其他线程重开性能页，另一窗口冷启为用量，旧定时器不会继续读取',async()=>{
@@ -380,7 +382,7 @@ test('F05 原版回答菜单优先于已保存的位置，不读取回答，不�
   trigger.setAttribute('aria-controls','testmenu')
   trigger.setAttribute('aria-expanded','true')
   for(const key of ['textContent','innerText','outerHTML'])Object.defineProperty(trigger,key,{get(){throw Error('不能读取回答')}})
-  trigger.closest=()=>trigger
+  trigger.closest=q=>q==='[data-app-shell-workspace-row]'?a.workspace.state.row:q.startsWith('#root main')?trigger:null
   menu.matches=()=>true
   menu.querySelector=q=>q==='[role=menuitem]'?sample:null
   a.document.getElementById=id=>id==='testmenu'?menu:null
@@ -450,5 +452,122 @@ test('F05 回答菜单发起的整次访问都是临时入口，普通入口中�
     await a.render('settings',{})
     a.leave(true);a.enter();await a.delay()
     assert.equal(a.route,temporary?'home':'settings')
+  }
+})
+
+function workspaceFixture(c) {
+  const row=c.node(),box=c.node(),page=c.node('main'),pane=c.node(),entry=c.entry
+  const state={row,box,page,pane,entry}
+  const rect=(left,right,top=36,bottom=816)=>({left,right,top,bottom,width:right-left,height:bottom-top})
+  const full=rect(260,1280)
+  row.getBoundingClientRect=()=>rect(0,1280)
+  row.closest=q=>q==='[data-app-shell-frame]'?row:null
+  const side={getBoundingClientRect:()=>rect(0,260)}
+  row.querySelector=q=>q==='#app-shell-sidebar'?side:null
+  row.contains=()=>true
+  page.parentElement=box;box.parentElement=row
+  for (const n of [box,page]){
+    n.getBoundingClientRect=()=>n===page&&state.pageBox?state.pageBox:full
+    n.checkVisibility=()=>!state.invisible
+    n.contains=child=>child===n || (n===box && child===page)
+    n.append=section=>{
+      section.offsetParent=state.displaced?row:n
+      section.getBoundingClientRect=()=>state.displaced?row.getBoundingClientRect():full
+      section.clientWidth=full.width;section.clientHeight=full.height
+      section.checkVisibility=()=>true
+      section.closest=entry.closest
+      state.section=section
+    }
+  }
+  entry.closest=page.closest=q=>q==='[data-app-shell-workspace-row]'?row:state.inactive?page:null
+  pane.closest=q=>q==='[data-app-shell-main-surface]'&&!state.noSurface?page:
+    q==='[data-app-shell-main-pane]'?page:null
+  c.document.elementFromPoint=x=>{
+    if(state.obstruction && x>1000)return null
+    return state.section?.isConnected?state.section:pane
+  }
+  c.getComputedStyle=n=>({position:n===box?'static':'relative'})
+  c.workspaceTarget=controller('workspaceTarget',c)
+  return {state,rect}
+}
+test('Studio 按可见工作区挂载，跳过占位 main，主面板无盒或只占左栏时使用共同上级',async()=>{
+  for(const shape of ['完整','无盒','分栏','只标主面板']){
+    const c=simulatedWindow()
+    const {state,rect}=c.workspace
+    c.document.querySelector=()=>{throw Error('不能把文档中的首个 main 当作活动工作区')}
+    if(shape==='无盒')state.pageBox=rect(0,0,0,0)
+    if(shape==='分栏')state.pageBox=rect(260,880)
+    if(shape==='只标主面板')state.noSurface=true
+    c.enter();await c.delay()
+    const parent=['无盒','分栏'].includes(shape)
+    assert.equal(c.anchor,parent?state.box:state.page)
+    assert.equal(state.box.getAttribute(c.positioned),parent?'':undefined)
+    assert.equal(c.entry.getAttribute('aria-expanded'),'true')
+    state.obstruction=true
+    assert.equal(c.workspaceTarget(c.host),true,'临时遮罩不影响打开的页面')
+    state.inactive=true
+    assert.equal(c.workspaceTarget(c.host),false)
+    c.leave(false)
+    assert.equal(state.box.getAttribute(c.positioned),undefined)
+    assert.equal(c.entry.getAttribute('aria-expanded'),'false')
+  }
+})
+test('宿主错位、未激活、不可见或右栏不能点击时不选中、不藏标题、不启动请求',()=>{
+  for(const key of ['displaced','inactive','invisible','obstruction']){
+    const c=simulatedWindow()
+    const {state,rect}=c.workspace
+    state[key]=true;state.pageBox=rect(0,0,0,0)
+    c.enter()
+    for(let i=0;i<10&&c.jobs.size;i++){
+      const job=[...c.jobs][0]
+      c.jobs.delete(job);job.fn()
+    }
+    assert.equal(c.jobs.size,0)
+    assert.equal(c.host,null)
+    assert.equal(c.calls.length,0)
+    assert.notEqual(c.entry.getAttribute('aria-expanded'),'true')
+    assert.equal(c.document.getElementById('root').getAttribute('data-studio-open'),undefined)
+    assert.equal(state.box.getAttribute(c.positioned),undefined)
+    assert.notEqual(state.section?.isConnected,true)
+  }
+})
+test('延迟出现的工作区可重试，第二次点击取消，折叠侧栏时可从回答的按钮进入',async()=>{
+  const c=simulatedWindow()
+  const {state}=c.workspace
+  state.obstruction=true
+  c.enter();c.enter()
+  assert.equal(c.jobs.size,0)
+  assert.equal(c.calls.length,0)
+  c.entry=c.node('已收起但未卸载的入口')
+  c.entry.closest=()=>{throw Error('不能让隐藏入口替代当前回答的工作区')}
+  c.feedbackOrigin=true;c.pointerFocus=state.entry
+  c.enter('feedback')
+  assert.equal(c.calls.length,0)
+  state.obstruction=false
+  const job=[...c.jobs][0]
+  c.jobs.delete(job);job.fn()
+  await c.delay()
+  assert.equal(c.route,'feedback')
+  c.leave(false)
+})
+test('侧栏移出工作区时只采用同一框架内唯一可点到的原生区域，拒绝二义和跨框架',async()=>{
+  for(const mode of ['唯一','重叠保活','异框架','二义','无主面板']){
+    const c=simulatedWindow()
+    const {state}=c.workspace
+    const {entry,row,pane}=state
+    const frame=c.node()
+    entry.closest=q=>q==='[data-app-shell-frame]'?frame:null
+    row.closest=q=>q==='[data-app-shell-frame]'?(mode==='异框架'?c.node():frame):null
+    row.checkVisibility=()=>true
+    if(mode==='无主面板')pane.closest=()=>null
+    const extra={...row,contains:()=>mode==='二义'}
+    frame.querySelectorAll=q=>{
+      assert.equal(q,'[data-app-shell-workspace-row]')
+      return mode==='唯一'?[row]:[extra,row]
+    }
+    c.enter();await c.delay()
+    assert.equal(c.active(),mode==='唯一'||mode==='重叠保活')
+    assert.equal(c.calls.length,c.active()?1:0)
+    c.leave(false)
   }
 })

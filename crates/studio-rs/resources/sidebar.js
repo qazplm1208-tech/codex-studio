@@ -9,13 +9,16 @@
   if (typeof emit !== 'function') return false
   const link = 'data-codex-studio-entry', panel = 'data-codex-studio-view'
   const on = 'data-codex-studio-active'
+  const positioned = 'data-codex-studio-positioned'
   const shellStyle = new CSSStyleSheet()
   shellStyle.replaceSync([
     // 窄窗时原版将左右动作从中间工具栏拆出；只隔离内容标题行，系统标题栏保持可用。
     '#root[data-studio-open] header.shell-header-controls,#root[data-studio-open] header.shell-header-controls *{visibility:hidden!important;pointer-events:none!important}',
     '#root[data-studio-open] #app-shell-sidebar [data-app-action-sidebar-thread-row][aria-current=page]:not(:hover){background-color:transparent!important}',
-    'main['+on+'] > :not(['+panel+']){visibility:hidden!important;pointer-events:none!important}',
-    'main['+on+'] > ['+panel+']{position:absolute;inset:0;visibility:visible;overflow:hidden;isolation:isolate;z-index:3}',
+    '#root ['+positioned+']{position:relative!important}',
+    '#root ['+on+'] > :not(['+panel+']){visibility:hidden!important;pointer-events:none!important}',
+    '#root ['+panel+']{position:absolute;inset:0;visibility:visible;overflow:hidden;isolation:isolate;z-index:3;opacity:0}',
+    '#root ['+on+'] > ['+panel+']{opacity:1}',
     '#app-shell-sidebar button['+link+']{display:flex;align-items:center;width:100%;-webkit-app-region:no-drag}',
     // 原版首次挂载可能临时选中“新聊天”，它的选中背景不能随行高样式一起继承。
     '#app-shell-sidebar button['+link+'][aria-expanded=false]:not(:hover){background-color:transparent!important}',
@@ -27,6 +30,7 @@
   ].join('\n'))
   document.adoptedStyleSheets = [...document.adoptedStyleSheets, shellStyle]
   let entry, place, host, root, main, anchor, lastFocus, attached = false
+  let pendingOpen=0, surface
   let pendingId = 0, generation = 0, poll, toastTimer, abort, cancelDialog
   let route = '', state = {}, lastMarkup = '', locked = false, paused = false, openingThread = false
   let enhanced = false, progressTimer, slowTimer, retryAction, reading, pointerFocus, listPlace
@@ -227,7 +231,8 @@
     let obstacle, frame = 0
     const check = () => {
       frame = 0
-      if (!active() || signal.aborted) return
+      if (signal.aborted) return
+      if (!active() || (!document.hidden && !$('confirm')?.open && !workspaceTarget(host))) return leave(false)
       const rect = host.getBoundingClientRect()
       const node = document.elementFromPoint(rect.left + 24, rect.top + 23)
       let match, offset = 0
@@ -255,7 +260,11 @@
     resize.observe($('nav'))
     const portals = new MutationObserver(request)
     portals.observe(document.body,{childList:true})
+    for(let n=surface;n && !n.hasAttribute('data-app-shell-frame');n=n.parentElement){
+      portals.observe(n,{childList:true,attributes:true,attributeFilter:['hidden','inert','aria-hidden','class','style']})
+    }
     document.addEventListener('click',request,{capture:true,signal})
+    document.addEventListener('visibilitychange',request,{signal})
     signal.addEventListener('abort',()=>{
       resize.disconnect();portals.disconnect();cancelAnimationFrame(frame)
     },{once:true})
@@ -606,7 +615,65 @@
     host.style.colorScheme=host.dataset.theme
   }
   const themeWatch=new MutationObserver(setTheme)
+  // 从当前工作区内的真实命中点向上找官方主表面。保活页和辅助 main 可能排在它之前；
+  // display:contents 祖先本身没有盒子，不代表它下面的工作区不可见。
+  function workspaceTarget(mounted){
+    const rowSelector='[data-app-shell-workspace-row]'
+    // 收栏时入口仍可能在文档中，但已移出工作区。回答菜单以触发按钮所属页面为准。
+    const origin=mounted || (feedbackOrigin && pointerFocus?.isConnected ? pointerFocus : entry)
+    const visible=n=>n.checkVisibility({opacityProperty:true,visibilityProperty:true})
+    const frameSelector='[data-app-shell-frame]', inactive='[hidden],[inert],[aria-hidden=true]'
+    let row=origin?.closest(rowSelector)
+    if(!row && !mounted){
+      // 侧栏也可能与工作区并列。只在入口所属的框架内寻找唯一可点到的工作区。
+      const frame=origin?.closest(frameSelector)
+      if(!frame)return
+      for(const candidate of frame.querySelectorAll(rowSelector)){
+        if(candidate.closest(frameSelector)!==frame || candidate.closest(inactive) || !visible(candidate))continue
+        const b=candidate.getBoundingClientRect()
+        const hit=document.elementFromPoint(b.left+b.width*.65,b.top+b.height*.48)
+        if(!candidate.contains(hit))continue
+        if(row)return
+        row=candidate
+      }
+    }
+    if(!row?.isConnected || !row.closest(frameSelector))return
+    const blocked=n=>{
+      const hidden=n.closest(inactive)
+      return hidden && row.contains(hidden)
+    }
+    // 打开后只跟踪原挂载链，不因滚动、侧栏动画或临时菜单盖住点击点就撤掉页面。
+    if(mounted)return anchor.contains(surface) && mounted.offsetParent===anchor && visible(mounted) &&
+      !blocked(surface) && mounted.clientWidth>0 && mounted.clientHeight>0
+    const area=row.getBoundingClientRect()
+    const side=(origin.closest('#app-shell-sidebar') || row.querySelector('#app-shell-sidebar'))?.getBoundingClientRect()
+    const left=Math.max(area.left,side?.right || area.left)
+    const width=area.right-left, y=area.top+area.height*.48
+    if(width<64 || area.height<80)return
+    const fits=n=>{
+      const r=n.getBoundingClientRect()
+      return Math.abs(r.left-left)<=4 && Math.abs(r.right-area.right)<=4 &&
+        Math.abs(r.top-area.top)<=4 && Math.abs(r.bottom-area.bottom)<=4
+    }
+    const point=x=>document.elementFromPoint(left+width*x,y)
+    const hit=point(.36)
+    const page=hit?.closest('[data-app-shell-main-surface]') || hit?.closest('[data-app-shell-main-pane]')
+    if(!page || page.closest(rowSelector)!==row || blocked(page))return
+    // 主表面可能只是聊天分栏或没有自己的盒子。只沿这条链上溯到包住右栏的实体容器。
+    let slot=page
+    while(slot && slot!==row && !fits(slot))slot=slot.parentElement
+    if(!slot || slot===row || (entry && slot.contains(entry)) || !visible(slot))return
+    const section=document.createElement('section')
+    section.setAttribute(panel,'')
+    if(getComputedStyle(slot).position==='static')slot.setAttribute(positioned,'')
+    slot.append(section)
+    // 临时面板透明但可命中。两个区域都能点到它，才隐藏原内容、切换标题和左侧选中态。
+    if(section.offsetParent===slot && fits(section) && point(.36)===section && point(.90)===section)return {slot,section,page}
+    section.remove()
+    slot.removeAttribute(positioned)
+  }
   function leave(refocus) {
+    if(pendingOpen){clearTimeout(pendingOpen);pendingOpen=0;pointerFocus=null;feedbackOrigin=false}
     if (!host) return
     returnPlace=lastPlace()
     void appearance.saveGlass()
@@ -614,39 +681,51 @@
     cancelDialog?.();flush();clearProgress();themeWatch.disconnect();abort?.abort()
     feedback.detach()
     retryAction=reading=listPlace=pointerFocus=priorPage=null;tabPlaces.clear();enhanced=feedbackOrigin=false
-    if (anchor) anchor.removeAttribute(on)
+    if (anchor) {anchor.removeAttribute(on);anchor.removeAttribute(positioned)}
     document.getElementById('root')?.removeAttribute('data-studio-open')
     if (entry) {entry.removeAttribute('aria-current');entry.setAttribute('aria-expanded','false')}
     host.remove()
-    host=root=main=anchor=undefined;lastMarkup='';locked=false;openingThread=false;route='';state={}
+    host=root=main=anchor=surface=undefined;lastMarkup='';locked=false;openingThread=false;route='';state={}
     if (refocus) {
       const dest=lastFocus?.isConnected?lastFocus:entry
       if (dest?.isConnected) dest.focus({preventScroll:true})
     }
     lastFocus=null
   }
-  function enter(first='home') {
+  function enter(first='home',attempt=0) {
+    if(pendingOpen)return leave(false)
     if (active()) return leave(true)
     if (host) leave(false)
-    const slot = document.querySelector('#root main')
-    if (!slot || (!entry?.isConnected && first!=='feedback')) return
+    if (suspended || (!entry?.isConnected && first!=='feedback')){pointerFocus=null;feedbackOrigin=false;return}
+    const target=workspaceTarget()
+    if(!target){
+      if(attempt<6)pendingOpen=setTimeout(()=>{pendingOpen=0;enter(first,attempt+1)},60)
+      else{
+        feedbackOrigin=false;pointerFocus=null
+        if(entry)entry.title='当前工作区尚未就绪，请稍后重试。'
+      }
+      return
+    }
+    const {slot,section}=target
+    entry?.removeAttribute('title')
     lastFocus=pointerFocus?.isConnected ? pointerFocus : document.activeElement
     pointerFocus=null
-    anchor=slot;host=document.createElement('section')
-    host.setAttribute(panel,'');host.setAttribute('aria-label','Studio')
+    anchor=slot;host=section;surface=target.page
+    host.setAttribute('aria-label','Studio')
     root=host.attachShadow({mode:'closed'})
     const style=new CSSStyleSheet()
     style.replaceSync(pack.css)
     root.adoptedStyleSheets=[style]
     root.innerHTML=pack.html
     main=$('main')
-    slot.append(host);slot.setAttribute(on,'')
+    slot.setAttribute(on,'')
     document.getElementById('root')?.setAttribute('data-studio-open','')
     entry?.setAttribute('aria-current','page');entry?.setAttribute('aria-expanded','true')
     setTheme();appearance.render();themeWatch.observe(document.documentElement,{attributes:true,attributeFilter:['class','style','data-theme']})
     abort=new AbortController()
     const signal=abort.signal
     avoidOverlay(signal)
+    if(!active())return
     $('return').addEventListener('click',e=>{if(e.isTrusted)back()},{signal})
     $('dismiss').addEventListener('click',e=>{if(e.isTrusted)status()},{signal})
     $('retry').addEventListener('click',e=>{if(e.isTrusted&&!locked)void retryAction?.()},{signal})
@@ -744,7 +823,7 @@
       // 初始挂载后即使折叠侧栏也不能扫描正文事件树。只追踪原有框架层级。
       if(!attached||nav||sidebar)navWatch.observe(target,{childList:true,subtree:true})
       else {
-        const frame=document.querySelector('#root main')
+        const frame=anchor || document.querySelector('#root [data-app-shell-workspace-row]')
         for(let n=frame||target;n;n=n.parentElement)navWatch.observe(n,{childList:true})
       }
       for(let n=target.parentElement;n;n=n.parentElement)navWatch.observe(n,{childList:true})
@@ -783,7 +862,7 @@
       document.addEventListener('visibilitychange', visibility)
     }
     for(let n=place;n;n=n.parentElement)navWatch.observe(n,{childList:true})
-    const area=document.querySelector('#root main')
+    const area=anchor || entry.closest('[data-app-shell-workspace-row]')
     if(area)for(let n=area;n;n=n.parentElement)navWatch.observe(n,{childList:true})
   }
   if (document.documentElement) mount()
