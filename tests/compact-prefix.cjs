@@ -100,8 +100,9 @@ async function boot(kind){
  let adapter
  if(kind==='current'||kind==='previous'){
    let source=root
-   if(kind==='current'&&stableOff){
-     customSource??=isolatedConfig(root,trial,variant,{stableCompactPrefix:false})
+   // 这里的 read_file 是客户端构造的合成工具，专测旧版投影；B17 的真实操作对照在 compact-semantics 中。
+   if(kind==='current'&&(stableOff||!args.includes('--no-tools'))){
+     customSource??=isolatedConfig(root,trial,variant,{...(stableOff?{stableCompactPrefix:false}:{}),...(!args.includes('--no-tools')?{studioRevisions:{B17:false}}:{})})
      source=customSource
    }
    if(kind==='previous'&&scenario==='c11'){

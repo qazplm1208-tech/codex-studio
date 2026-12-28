@@ -13,7 +13,8 @@ assert.ok(size(small)<12000&&size(middle)>48000&&size(middle)<=65536&&size(big)>
 const spec={type:'function',name,description:'固定测试返回',inputSchema:{type:'object',properties:{part:{type:'integer'}},required:['part'],additionalProperties:false},deferLoading:false}
 async function run(){
  const trace=[]
- const state=await play({variant,dynamicTools:[spec],answer(q,b){
+ // 这里的 read_file 是客户端构造的合成工具，专测旧版投影；B17 的真实操作对照在 compact-semantics 中。
+ const state=await play({variant,prefs:{studioRevisions:{B17:false}},dynamicTools:[spec],answer(q,b){
    if(q.params?.tool!==name)return false
    const n=q.params.arguments.part
    return b.answer(q.id,{success:true,contentItems:[{type:'inputText',text:rows[n]}]})

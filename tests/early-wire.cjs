@@ -10,9 +10,10 @@ const warning=report.replace('status #910','warning: keep every diagnostic aroun
 const docs=[report,source,warning,'简短读数']
 const schema={type:'function',name:'read_file',description:'仅用于本次的合成只读请求',deferLoading:false,
   inputSchema:{type:'object',properties:{n:{type:'integer'}},required:['n'],additionalProperties:false}}
+// 这里的 read_file 是客户端构造的合成工具，专测旧版投影；B17 的真实操作对照在 compact-semantics 中。
 async function run(mode,from=root){
   let previous=[],bytes=0,previewBytes=0,ref
-  const state=await play({variant,source:from,prefs:{earlyPreview:mode==='on',midTurn:false,deduplicate:false},dynamicTools:[schema],
+  const state=await play({variant,source:from,prefs:{studioRevisions:{B17:false},earlyPreview:mode==='on',midTurn:false,deduplicate:false},dynamicTools:[schema],
     answer(q,b){
       if(q.method!=='item/tool/call'||q.params.tool!=='read_file')return false
       return b.answer(q.id,{success:true,contentItems:[{type:'inputText',text:docs[q.params.arguments.n]}]})
@@ -40,7 +41,7 @@ async function run(mode,from=root){
 }
 async function exactRepeats(){
   let calls=0
-  await play({variant,prefs:{earlyPreview:true,deduplicate:true,incrementalDiff:false,midTurn:false},dynamicTools:[schema],answer(q,b){
+  await play({variant,prefs:{studioRevisions:{B17:false},earlyPreview:true,deduplicate:true,incrementalDiff:false,midTurn:false},dynamicTools:[schema],answer(q,b){
     if(q.method!=='item/tool/call'||q.params.tool!=='read_file')return false
     calls++
     const text=calls===4?report.replace('status #910','非重复的新状态'):report

@@ -17,7 +17,8 @@ const single=process.argv.includes('--single-line')
 const increment=single||process.argv.includes('--delta')
 const idleCheck=process.argv.includes('--idle')
 const toggles={usageStats:!noStats,cacheDiagnostics:!noDiag,routeMonitor:!noRoute,dynamicBudget:!noBudget}
-const runtime=Object.values(toggles).every(Boolean)?root:isolatedConfig(root,dirname,variant,toggles)
+// 这里的 read_file 是客户端构造的合成工具，专测旧版投影；B17 的真实操作对照在 compact-semantics 中。
+const runtime=isolatedConfig(root,dirname,variant,{...toggles,studioRevisions:{B17:false}})
 const logDir=path.join(dirname,'live-compact/usage-v1')
 function usageRows(){
  if(!fs.existsSync(logDir))return []

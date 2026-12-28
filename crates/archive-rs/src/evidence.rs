@@ -424,7 +424,9 @@ impl Vault {
         let mut ids = HashSet::new();
         let mut edits = Vec::new();
         let mut remaining = 1024 * 1024usize;
+        let mut input_budget = 8 * 1024 * 1024usize;
         for (i, row) in q.rows.iter().enumerate() {
+            input_budget = input_budget.checked_sub(row.bytes).ok_or(INPUT)?;
             if row.index != i
                 || !row.read
                 || row.failed
@@ -705,5 +707,108 @@ mod tests {
             )
             .unwrap();
         assert_eq!(rows, 1);
+    }
+
+    fn replay_fixture(db: &Vault, verified: bool, phase: bool) -> Request {
+        let data = CONTENT.repeat(20);
+        let row = Wire {
+            id: "replay_1".into(),
+            name: "exec_command".into(),
+            bytes: data.len(),
+            read: true,
+            source: hash("同源测试参数")[..32].into(),
+            signature: hash(&data),
+            ..Default::default()
+        };
+        let key = if verified {
+            db.semantic_key(OWNER, &row, &row.signature)
+        } else {
+            crate::model::Doc::new_key(OWNER, &row.id, &row.signature)
+        };
+        let name = format!("ingress:{}", &key[1..]);
+        let link: Option<crate::checkpoint::Link> = phase
+            .then(|| serde_json::from_value(json!({"memo":"旧任务卡","proof":"已撤回"})).unwrap());
+        let tx = db.transaction().unwrap();
+        db.write_linked(
+            OWNER,
+            Write {
+                name: &name,
+                id: &row.id,
+                tool: &row.name,
+                kind: "ingress",
+                visible: &row.signature,
+                raw: &data,
+                preview: "先前已实际送出的预览",
+                before: data.len().div_ceil(4),
+            },
+            link.as_ref(),
+        )
+        .unwrap();
+        tx.commit().unwrap();
+        Request {
+            kind: "replayReads".into(),
+            wire: 2,
+            rows: vec![row],
+            ..Default::default()
+        }
+    }
+    #[test]
+    fn recover_only_previously_verified_read_without_new_ingress() {
+        let (temp, db, mut cfg) = setup();
+        let mut req = replay_fixture(&db, true, false);
+        let before = db.total_bytes().unwrap();
+        drop(db);
+        let db = Vault::open(&temp.path().join("live-compact")).unwrap();
+        let count = |thread: &str, r: &Request, cfg: &Settings| {
+            db.replay_reads(thread, r, cfg).unwrap()["edits"]
+                .as_array()
+                .unwrap()
+                .len()
+        };
+        for _ in 0..3 {
+            assert_eq!(count(OWNER, &req, &cfg), 1);
+            assert_eq!(db.total_bytes().unwrap(), before);
+            assert_eq!(db.state(OWNER).unwrap().reads, 0);
+            assert_eq!(db.evidence_bytes().unwrap(), 0);
+        }
+        assert_eq!(count(OTHER, &req, &cfg), 0);
+        let old = std::mem::replace(&mut req.rows[0].source, hash("其他参数")[..32].into());
+        assert_eq!(count(OWNER, &req, &cfg), 0);
+        req.rows[0].source = old;
+        req.rows[0].bytes += 1;
+        assert_eq!(count(OWNER, &req, &cfg), 0);
+        req.rows[0].bytes -= 1;
+        req.rows[0].name = "exec".into();
+        assert_eq!(count(OWNER, &req, &cfg), 0);
+        req.rows[0].name = "exec_command".into();
+        req.rows[0].failed = true;
+        assert!(db.replay_reads(OWNER, &req, &cfg).is_err());
+        req.rows[0].failed = false;
+        req.agent = true;
+        assert!(db.replay_reads(OWNER, &req, &cfg).is_err());
+        req.agent = false;
+        cfg.studioRevisions.B17 = false;
+        assert!(db.replay_reads(OWNER, &req, &cfg).is_err());
+        cfg.studioRevisions.B17 = true;
+        db.control(OWNER, "pause").unwrap();
+        assert!(db.replay_reads(OWNER, &req, &cfg).is_err());
+        db.control(OWNER, "resume").unwrap();
+        db.db
+            .execute("UPDATE archive SET payload=zeroblob(512)", [])
+            .unwrap();
+        assert_eq!(count(OWNER, &req, &cfg), 0);
+    }
+    #[test]
+    fn do_not_restore_legacy_or_retired_phase_preview() {
+        for (verified, phase) in [(false, false), (true, true)] {
+            let (_temp, db, mut cfg) = setup();
+            let req = replay_fixture(&db, verified, phase);
+            for enabled in [true, false] {
+                cfg.studioRevisions.B11 = enabled;
+                cfg.taskMemory = enabled;
+                let value = db.replay_reads(OWNER, &req, &cfg).unwrap();
+                assert!(value["edits"].as_array().unwrap().is_empty());
+            }
+        }
     }
 }

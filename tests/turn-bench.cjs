@@ -4,7 +4,7 @@
 const fs=require('node:fs'),path=require('node:path'),http=require('node:http')
 const assert=require('node:assert/strict'),{performance}=require('node:perf_hooks'),zlib=require('node:zlib')
 const {Bridge}=require('./test-bridge.cjs')
-const {makeTrial,root:current}=require('./rust-archive-kit.cjs')
+const {makeTrial,isolatedConfig,root:current}=require('./rust-archive-kit.cjs')
 const model='gpt-6.3-astra',message='收到本机合成结果。'
 const content=Array.from({length:240},(_,i)=>'独立工具样本 '+i.toString().padStart(4,'0')+' · 本次测试仅作回读与去重，测试内容不含项目文本。\n').join('')
 function answer(res,id,tool){
@@ -60,7 +60,9 @@ async function one(root,round){
   '[model_providers.bench]','name="本地合成用例"','base_url="http://127.0.0.1:'+server.address().port+'/v1"',
   'wire_api="responses"','supports_websockets=false','request_max_retries=0','stream_max_retries=0',
   '[analytics]','enabled=false','[feedback]','enabled=false'].join('\n'))
- const bridge=new Bridge(path.join(root,'engine/bin/codex.exe'),home,cwd,[],{exe:path.join(root,'engine/bin/codex-studio-native.exe'),home:lc})
+ // 这里的 read_file 是客户端构造的合成工具，专测旧版投影；B17 的真实操作对照在 compact-semantics 中。
+ const service=root===current?isolatedConfig(root,sample,'official',{studioRevisions:{B17:false}}):root
+ const bridge=new Bridge(path.join(root,'engine/bin/codex.exe'),home,cwd,[],{exe:path.join(service,'engine/bin/codex-studio-native.exe'),home:lc})
  bridge.on('request',q=>{
    if(q.method==='item/tool/call'&&q.params.tool==='read_file'){
      toolCalls++
@@ -110,7 +112,7 @@ async function one(root,round){
    assert.equal(new Set(last.map(t=>t.match(/\[shadow:([^\]]+)\]/)?.[1])).size,32,'每次执行都应有独立的原文引用')
   }
   const measure=data=>Object.fromEntries(['submit','first','done'].map(k=>[k,stats(data.map(x=>x[k]))]))
-   console.log(JSON.stringify({version,round,setup:+setup.toFixed(2),cold,seed,text:measure(text),withTool:measure(withTool),
+   console.log(JSON.stringify({version,round,scenario:'合成同名工具 · B17 兼容路径',setup:+setup.toFixed(2),cold,seed,text:measure(text),withTool:measure(withTool),
      toolBytes:Buffer.byteLength(content),calls,toolCalls,previews,lastSize}))
  }finally{
    const proc=bridge.proc;bridge.stop()
