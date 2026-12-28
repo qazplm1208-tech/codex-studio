@@ -89,6 +89,28 @@ test('默认无图片，未选择和已停用时不创建背景资源', async ()
   }
 })
 
+test('摘要玻璃仅覆盖原版停靠摘要栏，含独立标题高度；吸顶背衬只处理摘要区分组',()=>{
+  const pane=':root[data-codex-studio-glass] #root main[data-app-shell-main-surface] aside[data-app-shell-focus-area][data-resize-at-start]'
+  const summary='[data-summary-panel-variant][data-summary-panel-density]'
+  const layer=pane+':has('+summary+')::before'
+  const heading=pane+' '+summary+' [data-radix-scroll-area-viewport] section > header.sticky'
+  const selectors=css.split(/\r?\n/).filter(s=>s.includes(summary) || s.includes('header.sticky'))
+  assert.deepEqual(selectors,[layer+' {',heading+' {'])
+  const backdrop=css.split(layer+' {')[1].split('}')[0]
+  const sidebar=css.split('#app-shell-sidebar {')[1].split('}')[0].replaceAll('!important','')
+  for(const property of ['background:var(--studio-glass);','backdrop-filter:blur(12px) saturate(122%);']){
+    assert.ok(sidebar.includes(property) && backdrop.includes(property))
+  }
+  // 实际主框架的 frame-top-offset 为 0；摘要上方另有 46px 的原版标题栏。
+  assert.match(backdrop,/inset:calc\(-1 \* var\(--app-shell-header-height,46px\)\) 0 0;/)
+  assert.match(backdrop,/pointer-events:none;/)
+  assert.match(backdrop,/z-index:-1;/)
+  const sticky=css.split(heading+' {')[1].split(/\r?\n}/)[0]
+  assert.match(sticky,/--app-shell-panel-background:transparent;/)
+  assert.match(sticky,/@container scroll-state\(stuck:top\)\s*{\s*&::before\s*{[^}]*backdrop-filter:blur\(10px\)/)
+  assert.doesNotMatch(sticky,/overflow:|position:|pointer-events:|\bbutton\b/)
+})
+
 function tuned(transparency=42,blur=13,enabled=true) {
   return {...photo,glassEnabled:enabled,glass:{enabled,transparency,blur}}
 }

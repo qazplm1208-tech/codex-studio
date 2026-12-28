@@ -48,6 +48,29 @@
   background-color:rgb(var(--studio-ice)/.54)!important;
   box-shadow:inset 0 1px 0 var(--studio-line-shine),0 1px 4px rgb(var(--studio-shadow)/.08);
 }
+/* 摘要内容可能只有几行。沿原版右栏铺一整片玻璃，向上延至独立的标题栏，不覆盖拖拽柄和按钮。 */
+:root[data-codex-studio-glass] #root main[data-app-shell-main-surface] aside[data-app-shell-focus-area][data-resize-at-start]:has([data-summary-panel-variant][data-summary-panel-density])::before {
+  content:'';
+  position:absolute;
+  inset:calc(-1 * var(--app-shell-header-height,46px)) 0 0;
+  pointer-events:none;
+  z-index:-1;
+  background:var(--studio-glass);
+  backdrop-filter:blur(12px) saturate(122%);
+}
+/* 仅移除摘要分组标题及其上沿的实色背衬；吸顶时模糊滑过标题下方的文字。 */
+:root[data-codex-studio-glass] #root main[data-app-shell-main-surface] aside[data-app-shell-focus-area][data-resize-at-start] [data-summary-panel-variant][data-summary-panel-density] [data-radix-scroll-area-viewport] section > header.sticky {
+  --app-shell-panel-background:transparent;
+  container-type:scroll-state;
+  @container scroll-state(stuck:top) {
+    &::before {
+      height:auto;
+      bottom:0;
+      z-index:-1;
+      backdrop-filter:blur(10px);
+    }
+  }
+}
 :root[data-codex-studio-glass] #root[data-studio-open] #app-shell-sidebar [data-app-action-sidebar-thread-row][aria-current=page]:not(:hover){
   background-color:transparent!important;box-shadow:none!important;
 }
