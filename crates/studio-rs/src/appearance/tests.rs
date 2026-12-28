@@ -275,9 +275,11 @@ fn retained_picture_reopens_and_clears_without_publishing_any_image() {
     );
     let restored = action(&ctx.clone(), "enable").unwrap();
     assert!(picture(&restored) == jpg);
+    let exact = fs::read(ctx.prefs()).unwrap();
     let cancelled = run(&ctx, &json!({"action":"choose"}), || Ok(None)).unwrap();
-    assert_eq!(cancelled["cancelled"], true);
-    assert!(picture(&cancelled) == jpg);
+    assert!(cancelled == json!({"cancelled":true}));
+    assert_eq!(fs::read(ctx.prefs()).unwrap(), exact);
+    assert!(picture(&action(&ctx, "state").unwrap()) == jpg);
     assert_eq!(settings::original(&ctx).unwrap(), prefs);
     let commands = revisions::list(&ctx).unwrap().to_string();
     assert!(!commands.contains("base64") && !commands.contains("合成检验"));
@@ -289,6 +291,110 @@ fn retained_picture_reopens_and_clears_without_publishing_any_image() {
     assert!(!file.exists());
     assert!(action(&ctx, "enable").is_err());
     assert_eq!(settings::original(&ctx).unwrap(), original);
+}
+
+#[test]
+fn cancelling_has_no_dependency_on_preferences_or_image_cache() {
+    let (_temp, ctx) = lab();
+    let empty = run(&ctx, &json!({"action":"choose"}), || Ok(None)).unwrap();
+    assert!(empty == json!({"cancelled":true}));
+    assert!(!folder(&ctx).exists());
+    fs::write(ctx.prefs(), b"not-json").unwrap();
+    assert!(state(&ctx).is_err());
+    let cancelled = run(&ctx, &json!({"action":"choose"}), || Ok(None)).unwrap();
+    assert_eq!(cancelled, empty);
+    assert_eq!(fs::read(ctx.prefs()).unwrap(), b"not-json");
+    assert!(!folder(&ctx).exists());
+}
+
+#[test]
+fn a_late_cancellation_does_not_replace_or_republish_another_windows_change() {
+    use std::{sync::mpsc, thread, time::Duration};
+    for clear in [false, true] {
+        let (temp, ctx) = lab();
+        let first = temp.path().join("当前图片.png");
+        let second = temp.path().join("另一个窗口.png");
+        image_file(&first, ImageFormat::Png, 118, 64);
+        image_file(&second, ImageFormat::Png, 176, 99);
+        choose(&ctx, &first).unwrap();
+        let (open_tx, open_rx) = mpsc::sync_channel(0);
+        let (cancel_tx, cancel_rx) = mpsc::sync_channel(0);
+        let active = ctx.clone();
+        let pending = thread::spawn(move || {
+            run(&active, &json!({"action":"choose"}), || {
+                open_tx.send(()).expect("等待选图框建立");
+                cancel_rx
+                    .recv_timeout(Duration::from_secs(8))
+                    .expect("等待另一窗口完成");
+                Ok(None)
+            })
+        });
+        open_rx
+            .recv_timeout(Duration::from_secs(8))
+            .expect("选图框尚未建立");
+        let updated = if clear {
+            action(&ctx, "clear")
+        } else {
+            choose(&ctx, &second)
+        }
+        .unwrap();
+        let before = fs::read(ctx.prefs()).unwrap();
+        cancel_tx.send(()).unwrap();
+        let receipt = pending.join().unwrap().unwrap();
+        assert!(receipt == json!({"cancelled":true}));
+        assert_eq!(fs::read(ctx.prefs()).unwrap(), before);
+        let actual = action(&ctx, "state").unwrap();
+        assert_eq!(actual["enabled"], !clear);
+        if clear {
+            assert_eq!(actual["hasImage"], false);
+            assert!(actual.get("previewUrl").is_none());
+        } else {
+            assert_eq!(actual["width"], 176);
+            assert!(picture(&actual) == picture(&updated));
+        }
+    }
+}
+
+#[test]
+#[ignore = "本机对照：固定合成色纹图，只测取消后的本机处理与序列化，不含系统对话框等待。"]
+fn cancellation_transfer_observation() {
+    use std::{hint::black_box, time::Instant};
+    let (temp, ctx) = lab();
+    let path = temp.path().join("合成色纹.png");
+    let image = RgbaImage::from_fn(1586, 992, |x, y| {
+        Rgba([
+            (217 + (x * 3 + y * 5) % 37) as u8,
+            (188 + (x * 23 + y * 3) % 61) as u8,
+            (197 + (x * y + 9) % 54) as u8,
+            255,
+        ])
+    });
+    image.save_with_format(&path, ImageFormat::Png).unwrap();
+    let shown = choose(&ctx, &path).unwrap();
+    let bytes = picture(&shown);
+    let prefs = fs::read(ctx.prefs()).unwrap();
+    let request = json!({"action":"choose"});
+    let mut samples = Vec::new();
+    for index in 0..34 {
+        let start = Instant::now();
+        let reply = run(&ctx, &request, || Ok(None)).unwrap();
+        let action_ns = start.elapsed().as_nanos();
+        assert_eq!(reply["cancelled"], true);
+        let has_image = reply.get("previewUrl").is_some();
+        let body = serde_json::to_vec(&reply).unwrap();
+        let wrapped = serde_json::to_vec(&json!({"id":7,"ok":true,"data":reply})).unwrap();
+        black_box(&wrapped);
+        let total_ns = start.elapsed().as_nanos();
+        if index >= 3 {
+            samples.push(json!({"body":body.len(),"response":wrapped.len(),"hasImage":has_image,"actionNs":action_ns,"totalNs":total_ns}));
+        }
+    }
+    assert_eq!(fs::read(ctx.prefs()).unwrap(), prefs);
+    assert!(picture(&action(&ctx, "state").unwrap()) == bytes);
+    println!(
+        "取消回执实测 {}",
+        json!({"width":shown["width"],"height":shown["height"],"jpegBytes":bytes.len(),"samples":samples})
+    );
 }
 
 #[test]

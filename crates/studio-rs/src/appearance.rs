@@ -209,9 +209,8 @@ fn run(ctx: &App, args: &V, picker: impl FnOnce() -> Res<Option<PathBuf>>) -> Re
         Some("state") => state(ctx),
         Some("choose") => {
             let Some(path) = picker()? else {
-                let mut answer = state(ctx)?;
-                answer["cancelled"] = V::Bool(true);
-                return Ok(answer);
+                // 取消不改变外观。窗口保留现有图，也不会把别的窗口刚更新的状态当成本次选图结果。
+                return Ok(json!({"cancelled":true}));
             };
             let photo = picture::prepare(&path)?;
             replace(ctx, Some(&photo))
