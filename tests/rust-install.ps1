@@ -1,4 +1,4 @@
-# c15 安装与回退验收。仅向新建的便携测试目录安装，不接受已有用户安装目录。
+# c16 本机候选安装与回退验收。仅向新建的便携测试目录安装，不接受已有用户安装目录。
 # smoke 保留可测的独立副本；cleanup 只运行同一份已核验的测试卸载器。
 [CmdletBinding()]
 param(
@@ -56,11 +56,13 @@ if($Mode -ne 'cleanup'){
     if($Mode -eq 'rollback'){
         if(!$Previous){throw '回退验收需要指定上一正式版。'}
         $previousFile=(Resolve-Path -LiteralPath $Previous).Path
-        if((Split-Path -Leaf $previousFile) -cnotmatch '^Codex-Studio-Setup-(0\.177\.4-c(?:[6789]|1[01234]))-x64\.exe$'){
-            throw '只接受 c6、c7、c8、c9、c10、c11、c12、c13 或曾发布的 c14 安装器。'
+        if((Split-Path -Leaf $previousFile) -cnotmatch '^Codex-Studio-Setup-(0\.177\.4-c(?:[6789]|1[012345]))-x64\.exe$'){
+            throw '只接受 c6 至 c15 的已核验安装器。'
         }
         $previousVersion=$Matches[1]
-        $previousDigest=if($previousVersion -eq '0.177.4-c14'){
+        $previousDigest=if($previousVersion -eq '0.177.4-c15'){
+            '77e020b963e2367201e0e408b42828fcc63e2309180780fecfa54ad7beb50697'
+        }elseif($previousVersion -eq '0.177.4-c14'){
             '743132c6882d026db69f20e7d2572087b3462007618d3768edd08cdd1048d686'
         }elseif($previousVersion -eq '0.177.4-c13'){
             'dcb87b8a28a624a5095b1dfa0eb183c3d361ee99a4b9766533fe6485e2a2a00c'
@@ -396,7 +398,12 @@ if($Mode -eq 'smoke'){
     Write-Output '安装、来源核对、连接、卸载及保留外来文件完成。'
 }else{
     Install-IsolatedStudio $previousFile $previousVersion
-    $priorPlugin=Get-RustHash "$destination\$pluginFile"
+    $withoutPlugin=$previousVersion -eq '0.177.4-c15'
+    if($withoutPlugin){
+        if(Test-Path -LiteralPath "$destination\$pluginFile"){throw 'c15 样本不应登记 Studio 插件。'}
+    }else{
+        $priorPlugin=Get-RustHash "$destination\$pluginFile"
+    }
     $priorUninstall=Get-RustHash "$destination\Uninstall.exe"
     $fixed=Get-RustHash "$destination\engine\bin\codex.exe"
     $previousHost=Get-RustHash "$destination\desktop\Codex Studio.exe"
@@ -406,7 +413,7 @@ if($Mode -eq 'smoke'){
     $oldPrefs.autoBackup=$true
     # 合成旧值及未来版本未知字段，升级和回退均不得重置其他偏好。
     $oldPrefs|Add-Member -Force -NotePropertyName performanceMode -NotePropertyValue 'light'
-    $oldPrefs|Add-Member -Force -NotePropertyName studioRevisions -NotePropertyValue ([ordered]@{B01=$false;V03=$false;F05=$false;X99=@{data='future'}})
+    $oldPrefs|Add-Member -Force -NotePropertyName studioRevisions -NotePropertyValue ([ordered]@{B01=$false;V03=$false;F05=$false;F06=$false;B07=$false;B09=$false;X99=@{data='future'}})
     $oldPrefs|Add-Member -Force -NotePropertyName studioGlass -NotePropertyValue ([ordered]@{transparency=63;blur=15})
     $oldPrefs|ConvertTo-Json -Depth 16|Set-Content -LiteralPath $settings -Encoding utf8NoBOM
     $settingsDigest=Get-RustHash $settings
@@ -436,21 +443,28 @@ if($Mode -eq 'smoke'){
     $expected=Get-RustHash $settings
     Invoke-RustRollbackFixture
     $null=Confirm-RustInstall $previousVersion
-    if((Get-RustHash $settings) -ne $expected -or (Get-RustHash "$destination\$pluginFile") -ne $priorPlugin -or
+    if((Get-RustHash $settings) -ne $expected -or
         (Get-RustHash "$destination\desktop\Codex Studio.exe") -ne $previousHost -or (Get-RustHash "$destination\engine\bin\codex.exe") -ne $fixed){
         throw '回退后的配置、旧版插件清单或启动器不一致。'
     }
-    $restored=(Get-Content -LiteralPath "$destination\$pluginFile" -Raw|ConvertFrom-Json).mcpServers.codex_studio_ui
-    if($previousVersion -in '0.177.4-c8','0.177.4-c9','0.177.4-c10','0.177.4-c11','0.177.4-c12','0.177.4-c13','0.177.4-c14'){
-        if($restored.command -ne "$destination\$appModules\StudioRuntime.exe" -or
-           $restored.args.Count -ne 1 -or $restored.args[0] -cne 'mcp' -or
-           $restored.cwd -ne "$destination\desktop" -or $restored.env.ELECTRON_RUN_AS_NODE -or
-           !(Test-Path -LiteralPath $restored.command -PathType Leaf)){
-            throw '原生插件清单没有恢复到原安装目录。'
+    if($withoutPlugin) {
+        if((Test-Path -LiteralPath "$destination\$pluginFile") -or (Test-Path -LiteralPath "$destination\$appModules\studio\registry")){
+            throw '回退到 c15 后误登记了插件。'
         }
-    }elseif($restored.command -ne "$destination\desktop\Codex Studio.exe" -or
-        $restored.args[0] -ne "$destination\$appModules\studio\server.cjs" -or !(Test-Path -LiteralPath $restored.args[0])){
-        throw '旧版插件清单未恢复到原始路径。'
+    }else{
+        if((Get-RustHash "$destination\$pluginFile") -ne $priorPlugin){throw '旧插件清单发生变化。'}
+        $restored=(Get-Content -LiteralPath "$destination\$pluginFile" -Raw|ConvertFrom-Json).mcpServers.codex_studio_ui
+        if($previousVersion -in '0.177.4-c8','0.177.4-c9','0.177.4-c10','0.177.4-c11','0.177.4-c12','0.177.4-c13','0.177.4-c14'){
+            if($restored.command -ne "$destination\$appModules\StudioRuntime.exe" -or
+               $restored.args.Count -ne 1 -or $restored.args[0] -cne 'mcp' -or
+               $restored.cwd -ne "$destination\desktop" -or $restored.env.ELECTRON_RUN_AS_NODE -or
+               !(Test-Path -LiteralPath $restored.command -PathType Leaf)){
+                throw '原生插件清单没有恢复到原安装目录。'
+            }
+        }elseif($restored.command -ne "$destination\desktop\Codex Studio.exe" -or
+            $restored.args[0] -ne "$destination\$appModules\studio\server.cjs" -or !(Test-Path -LiteralPath $restored.args[0])){
+            throw '旧版插件清单未恢复到原始路径。'
+        }
     }
     Write-Output "上一版校验拒绝不匹配目录，实际回退至 $previousVersion 成功。"
     Remove-IsolatedStudio $previousVersion $priorUninstall

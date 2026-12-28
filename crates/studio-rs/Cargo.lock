@@ -156,7 +156,7 @@ dependencies = [
 
 [[package]]
 name = "codex-studio-runtime"
-version = "0.177.4-c15"
+version = "0.177.4-c16"
 dependencies = [
  "base64",
  "chrono",

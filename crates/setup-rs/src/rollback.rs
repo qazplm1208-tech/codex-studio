@@ -273,11 +273,17 @@ mod isolated_upgrade {
                 | "0.177.4-c12"
                 | "0.177.4-c13"
                 | "0.177.4-c14"
+                | "0.177.4-c15"
         ));
         let original_settings = manifest::read_settings(&path).unwrap().unwrap();
         let (prior, _) = active.previous(&path).unwrap();
-        let previous_mcp =
-            files::small_file(&under(&prior, manifest::MCP).unwrap(), 32768).unwrap();
+        let previous_plugin = under(&prior, manifest::MCP).unwrap();
+        let previous_mcp = if old == "0.177.4-c15" {
+            assert!(files::meta(&previous_plugin).unwrap().is_none());
+            None
+        } else {
+            Some(files::small_file(&previous_plugin, 32768).unwrap())
+        };
         let foreign = prior.join(format!("trial-extra-{}.txt", files::uuid(16)));
         files::save_new(&foreign, b"temporary test").unwrap();
         assert!(active.previous(&path).is_err());
@@ -290,12 +296,14 @@ mod isolated_upgrade {
             manifest::read_settings(&path).unwrap().unwrap(),
             original_settings
         );
-        assert_eq!(
-            files::small_file(&under(&path, manifest::MCP).unwrap(), 32768).unwrap(),
-            previous_mcp
-        );
+        let restored = under(&path, manifest::MCP).unwrap();
+        if let Some(bytes) = previous_mcp {
+            assert_eq!(files::small_file(&restored, 32768).unwrap(), bytes);
+        } else {
+            assert!(files::meta(&restored).unwrap().is_none());
+        }
         println!(
-            "回退目录发生变化时拒绝切换。复原后已用正式事务逻辑切回 {result}，保留新偏好与旧插件启动清单。"
+            "回退目录发生变化时拒绝切换。复原后已用正式事务逻辑切回 {result}，保留新偏好和旧版原有的插件登记状态。"
         );
     }
 }

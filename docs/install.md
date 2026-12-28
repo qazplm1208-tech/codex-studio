@@ -1,27 +1,27 @@
 # Windows x64 安装版
 
-**0.177.4-c15 正式版**：[Windows x64 安装器](https://github.com/qazplm1208-tech/codex-studio/releases/download/v0.177.4-c15/Codex-Studio-Setup-0.177.4-c15-x64.exe) · [SHA256SUMS.txt](https://github.com/qazplm1208-tech/codex-studio/releases/download/v0.177.4-c15/SHA256SUMS.txt) · [GitHub 发行说明](https://github.com/qazplm1208-tech/codex-studio/releases/tag/v0.177.4-c15)
+**0.177.4-c16 本机候选 · 未发布。** 安装器和 `SHA256SUMS.txt` 在同一个本机交付目录。[c15 正式发行页](https://github.com/qazplm1208-tech/codex-studio/releases/tag/v0.177.4-c15) 用于查找上一版，不能用其摘要校验本候选。
 
-c13 和已撤回的 c14 都可以直接运行 c15 安装器覆盖升级。无需清空会话、登录信息或本地归档。更新后，旧会话在后续普通请求中会建立当前窗口使用的预览记录；不会补回已经消耗的用量。
+可直接覆盖原 c15 目录，不用先卸载。安装完成后重新打开 Codex Studio，新对话才能使用本次引擎。内置网页能力仍由官方工具注册和当前会话权限决定。
 
 ## 安装前
 
 - 需要 Windows x64。安装、维护和备用窗口都是原生程序，无需另装 PowerShell、.NET、Python、Node 或 Electron。无需预装 Codex，也不用打开 Microsoft Store。
 - 首次安装需联网下载约 820 MiB 的[官方 x64 MSIX](https://persistent.oaistatic.com/codex-app-prod/ChatGPT-x64.msix)，可使用 Windows 系统代理。请预留至少 10 GiB 可用空间；如果用户历史数据库较大，还需留出数据库快照和新增备份块的空间。交互式向导可以先打开，再等待旧版退出。新版本通过检查前保留旧安装。
-- 这是非官方安装器，没有项目方的代码签名。将发布页上的安装器和 `SHA256SUMS.txt` 下载到同一个空文件夹，保持两个文件的原名。在该文件夹打开 PowerShell，核对文件名、SHA-256 和发布页列出的摘要。
+- 这是非官方安装器，没有项目方的代码签名。将本次交付的安装器和 `SHA256SUMS.txt` 下载到同一个空文件夹，保持两个文件的原名。在该文件夹打开 PowerShell，核对文件名和 SHA-256，并与本机《开始使用》列出的摘要比对。
 
 ```powershell
-$name = 'Codex-Studio-Setup-0.177.4-c15-x64.exe'
+$name = 'Codex-Studio-Setup-0.177.4-c16-x64.exe'
 $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath ".\$name" -ErrorAction Stop).Hash.ToLowerInvariant()
 $expected = (Get-Content -LiteralPath '.\SHA256SUMS.txt' -Encoding ascii -Raw -ErrorAction Stop).Trim()
 if ($expected -cne "$hash  $name") { throw '安装器文件名或摘要不符，请勿运行。' }
-"c15 安装器 SHA-256 一致：$hash"
+"c16 候选安装器 SHA-256 一致：$hash"
 ```
 
 可另外使用以下命令独立检查自解压内容。只在新建的临时目录展开并逐项核对当前程序中绑定的摘要，不联网、不运行安装助手、不创建正式安装目录。成功的退出码是 0。这一步不替代从发布渠道独立核对下载文件。
 
 ```powershell
-$setup = (Resolve-Path -LiteralPath '.\Codex-Studio-Setup-0.177.4-c15-x64.exe').Path
+$setup = (Resolve-Path -LiteralPath '.\Codex-Studio-Setup-0.177.4-c16-x64.exe').Path
 $test = Start-Process -FilePath $setup -ArgumentList '/VERIFY' -WindowStyle Hidden -PassThru -Wait
 $test.ExitCode
 ```
@@ -37,11 +37,11 @@ $test.ExitCode
 
 ## 同版本覆盖
 
-已安装 c15 时，更新入口不会提示安装同一版本。请从本页顶部的链接下载并核对两份文件，双击安装器，确认目标是原来的安装目录。便携安装继续使用便携模式和原路径。无需先卸载，也不用清空会话、登录资料或本机设置。
+更新入口只检查公开新版本，不会推送本机候选。手工核对同目录的两份文件后，双击安装器，确认目标是原来的安装目录。便携安装继续使用便携模式和原路径。无需先卸载，也不用清空会话、登录资料或本机设置。
 
 向导如提示等待，先保存工作，等任务结束后再从托盘退出这份 Studio，并退出同目录的 Skydive。保留向导，它会自动继续；等待时可以取消。同版本覆盖保留已有的上一版回退目标，不额外创建一个同版本回退点。
 
-## 从旧版升级
+## 正式渠道更新（不含本机候选）
 
 1. 双击 **更新 Codex Studio**。标准安装在开始菜单和安装目录放置此入口；启用桌面快捷方式时，桌面也有一份。便携版用安装目录内的快捷方式。它只检查更新，不打开聊天窗口。
 2. 选择 **下载并安装**。核对版本和安装位置，在独立向导确认安装。也可以从 GitHub 直接下载新版安装器运行。较早的版本若没有独立入口，建议直接运行安装器，避免旧插件页随主窗口关闭。
@@ -60,13 +60,13 @@ c8 至 c12 的标准安装如果没有更新快捷方式，也可以用 PowerShe
 
 从 c6、c7、c8、c9、c10、c11 或 c12 覆盖升级时，原有 `live-compact.json` 保持不变。旧配置若没有 c9 的新字段，运行时按默认值启用工作区阅读、普通子代理优化和连续请求前缀保护；原来关闭的总开关仍有效。更新不会自动开启新的定时订阅测试。
 
-c15 沿用 c10 的[对话风格](usage.md#默认对话风格)。打开 **Studio → 设置**，在“缓存与工具结果”中调整“精简子代理汇报”和“保持压缩后的开头稳定”，在“任务续接”中调整“长间隔后智能续接”。新安装或配置中缺失的开关默认为开。已经写入 `idleTrim: false` 的旧配置仍为关，需要时再开启。升级不覆盖聊天或用户自定义基础指令。
+c16 沿用 c10 的[对话风格](usage.md#默认对话风格)。打开 **Studio → 设置**，在“缓存与工具结果”中调整“精简子代理汇报”和“保持压缩后的开头稳定”，在“任务续接”中调整“长间隔后智能续接”。新安装或配置中缺失的开关默认为开。已经写入 `idleTrim: false` 的旧配置仍为关，需要时再开启。升级不覆盖聊天或用户自定义基础指令。
 
-c12 增加“电脑操作”。升级后默认拦截已识别的前台电脑操作调用；想继续用原来的前台工具，可在此关闭“不打扰工作”。后台网页需要本机标准目录安装的 Microsoft Edge，安装器不会替你安装浏览器。后台窗口必须由你选定，安装本身不授予任何窗口权限。[使用示例与限制](usage.md#电脑操作)
+c12 增加“电脑操作”。开启“不打扰工作”后将拦截已识别的前台电脑操作调用；只有官方内置网页可以按当前会话权限、受限操作清单及指定目标单独核验。后台网页需要本机标准目录安装的 Microsoft Edge，安装器不会替你安装浏览器。后台窗口必须由你选定，安装本身不授予任何窗口权限。[使用示例与限制](usage.md#电脑操作)
 
 ## 找到 Studio 入口
 
-c15 不需要安装或配置插件。左侧看不到 **Studio** 时，确认启动的是本次安装的 **Codex Studio**，而不是原版商店应用、备用界面或已经运行的其他副本。关闭过侧栏时，可在安装目录的 `desktop` 文件夹中打开 PowerShell，运行 `& '.\Codex Studio.exe' --revision on F01`，完全退出 Studio 后重开。[分项回退说明](usage.md#分项回退)
+Studio 入口不需要安装或配置插件。左侧看不到 **Studio** 时，确认启动的是本次安装的 **Codex Studio**，而不是原版商店应用、备用界面或已经运行的其他副本。关闭过侧栏时，可在安装目录的 `desktop` 文件夹中打开 PowerShell，运行 `& '.\Codex Studio.exe' --revision on F01`，完全退出 Studio 后重开。[分项回退说明](usage.md#分项回退)
 
 在 **Studio → 路由检测** 查看折线图。升级不会给以前的请求补造型号或时延。定时核对只在本机读计数，不安装 Windows 计划任务。主动订阅抽测默认关闭，开启后会消耗订阅额度，详见[路由检测](usage.md#路由检测)。
 
