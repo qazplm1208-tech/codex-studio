@@ -16,20 +16,22 @@ const report=p=>{
 }
 const schema={type:'function',name:'read_file',description:'本地合成文件',deferLoading:false,
  inputSchema:{type:'object',properties:{n:{type:'integer'}},required:['n'],additionalProperties:false}}
-const source=Array.from({length:8},(_,n)=>Array.from({length:n<5?301:15},(_,i)=>
+const pages=hot=>Array.from({length:8},(_,n)=>Array.from({length:n<5||hot?301:15},(_,i)=>
  'pub fn page_'+n+'_line_'+(i+1)+'() -> usize { '+(n*10101+i)+' } // abcdefghijklmnopqrstuvwxyz0123456789').join('\n'))
+const source=pages(false)
 const prompt='只读本机合成工作量，保留前缀和最新三步。\n'+'0123456789ABCDEF'.repeat(24000)
 const extra=['-c','features.multi_agent_v2=true','-c','features.multi_agent_v2_dynamic_tools=true']
-function answer(q,b){
+const answer=docs=>(q,b)=>{
  if(q.method!=='item/tool/call'||q.params.tool!=='read_file')return false
- return b.answer(q.id,{success:true,contentItems:[{type:'inputText',text:source[q.params.arguments.n]}]})
+ return b.answer(q.id,{success:true,contentItems:[{type:'inputText',text:docs[q.params.arguments.n]}]})
 }
-async function projection(remaining){
+async function projection(remaining,hot=false){
+ const docs=hot?pages(true):source
  let original,refs,point,firstBytes,nextBytes
  const receipts=await play({variant,prompt,config:['model_context_window=872000','model_auto_compact_token_limit=700000'],
   dynamicTools:[schema],meter:n=>({input_tokens:90000+n*700,input_tokens_details:{cached_tokens:0},output_tokens:36,total_tokens:90036+n*700}),
   prepare(d){fs.writeFileSync(path.join(d.cwd,'下一步.txt'),'NEXT_STAGE_MARKER',{flag:'wx'})},
-  answer
+  answer:answer(docs)
  },(p,n)=>{
   if(n===1){
    assert.match(listed(p),/换阶段时随下个工具用 checkpoint/)
@@ -39,7 +41,7 @@ async function projection(remaining){
   if(n<=8)return {name:'read_file',args:{n:n-1}}
   if(n===9){
    assert.equal(results.length,8)
-   assert.ok(results.every((text,i)=>text.includes(source[i])),'样本在交接前已被其他策略缩写或截断')
+   assert.ok(results.every((text,i)=>text.includes(docs[i])),'样本在交接前已被其他策略缩写或截断')
    original=results;firstBytes=Buffer.byteLength(JSON.stringify(p))
    if(code){
     // 一个模型动作内完成阶段记录和新工作的阅读，后者不属于上个阶段。
@@ -57,8 +59,8 @@ async function projection(remaining){
    assert.deepEqual(results.slice(-3),original.slice(-3),'最近三步不得折叠')
    assert.ok(p.input.some(x=>x.role==='user'&&x.content.some(c=>c.text?.includes(prompt))),'用户原文被截断')
    refs=results.map((text,i)=>({i,id:text.match(/\[shadow:([^\]]+)\]/)?.[1]})).filter(r=>r.id)
-   if(remaining==='short'){
-    assert.deepEqual(results,original,'临近收尾不应重建缓存前缀')
+   if(remaining==='short'||hot){
+    assert.deepEqual(results,original,hot?'重建后缀过长时应放弃折叠':'临近收尾不应重建缓存前缀')
     return null
    }
    assert.ok(refs.length>0&&firstBytes-nextBytes>12000,'长上下文的有收益候选没有折叠')
@@ -80,7 +82,14 @@ async function projection(remaining){
  const log=fs.readdirSync(dir).filter(x=>x.endsWith('.jsonl')).map(x=>fs.readFileSync(path.join(dir,x),'utf8')).join('\n')
  assert.ok(!log.includes(summary)&&!log.includes('page_0_line_137'),'计量记录不能保存笔记或工具正文')
  const counted=log.split(/\r?\n/).filter(Boolean).map(JSON.parse).map(x=>x.cache?.budget).filter(x=>x?.checkpointCount)
- assert.equal(counted.length,remaining==='long'?1:0,'折叠回执丢失或重复计量')
+ assert.equal(counted.length,remaining==='long'&&!hot?1:0,'折叠回执丢失或重复计量')
+ if(hot){
+   const cost=receipts.ctl.status(receipts.thread).last.checkpoint
+   assert.ok(cost.candidateSaved>=12000&&cost.candidateRewrite>0,'应有足量的旧材料可省，不能以无候选代替成本测试')
+   assert.equal(cost.count,0)
+   assert.match(cost.reason,/重建/)
+   return {remaining,folded:0,candidateSaved:cost.candidateSaved,candidateRewrite:cost.candidateRewrite}
+ }
  if(counted.length){
    assert.equal(counted[0].checkpointCount,refs.length)
    assert.ok(counted[0].checkpointSaved>0&&counted[0].checkpointRewrite>=0)
@@ -173,7 +182,7 @@ async function child(fork,budget){
 async function ownership(){
  let parent,master=0,worker=0,done=false,original,ref
  const prefs={studioRevisions:{B11:false,B12:true}}
- await play({variant,extra,prefs,prompt,answer,dynamicTools:[schema],
+ await play({variant,extra,prefs,prompt,answer:answer(source),dynamicTools:[schema],
   config:['model_context_window=872000','model_auto_compact_token_limit=700000'],
   meter:()=>({input_tokens:63000,input_tokens_details:{cached_tokens:0},output_tokens:36,total_tokens:63036})
  },async(p,n,d,h)=>{
@@ -217,9 +226,10 @@ async function ownership(){
 }
 async function run(){
  const folded=await projection('long')
+ const hot=await projection('long',true)
  const short=await projection('short')
  await plan()
  if(!code){await gates();await child('all',true);await child('none',true);await child('none',false);await ownership()}
- console.log('阶段交接、成本门槛、原文回读和计划附带验证通过',JSON.stringify({variant,code,folded,short}))
+ console.log('阶段交接、成本门槛、原文回读和计划附带验证通过',JSON.stringify({variant,code,folded,short,hot}))
 }
 run().catch(e=>{console.error('阶段交接验证失败',e.message.slice(0,215),e.stack.split('\n').filter(s=>s.includes('stage-wire')).join('\n').slice(0,360));process.exitCode=1})
