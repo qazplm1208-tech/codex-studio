@@ -374,7 +374,7 @@ if($Mode -eq 'smoke'){
     $options=Start-Process -FilePath $runtime -ArgumentList @('revision','list') -WindowStyle Hidden -Environment $envTrial -WorkingDirectory $trial -Wait -PassThru -RedirectStandardOutput $outPath -RedirectStandardError $errPath
     if($options.ExitCode){throw '安装后的分项列表不可读。'}
     $flags=Get-Content -LiteralPath $outPath -Raw -Encoding utf8|ConvertFrom-Json
-    $expected=@('F01','F02','F03','F04','F05','F06','B01','B02','B03','B04','B05','B07','B09','V01','V02','V03','N01')
+    $expected=@('F01','F02','F03','F04','F05','F06','B01','B02','B03','B04','B05','B07','B09','B10','V01','V02','V03','N01')
     if(Compare-Object -ReferenceObject $expected -DifferenceObject @($flags.items.id)){throw '安装后分项列表与试用范围不符。'}
     foreach($entry in $flags.items){
         $on=$entry.id -notin @('B04','B05','V01')
@@ -415,7 +415,7 @@ if($Mode -eq 'smoke'){
     $oldPrefs.autoBackup=$true
     # 合成旧值及未来版本未知字段，升级和回退均不得重置其他偏好。
     $oldPrefs|Add-Member -Force -NotePropertyName performanceMode -NotePropertyValue 'light'
-    $oldPrefs|Add-Member -Force -NotePropertyName studioRevisions -NotePropertyValue ([ordered]@{B01=$false;V03=$false;F05=$false;F06=$false;B07=$false;B09=$false;X99=@{data='future'}})
+    $oldPrefs|Add-Member -Force -NotePropertyName studioRevisions -NotePropertyValue ([ordered]@{B01=$false;V03=$false;F05=$false;F06=$false;B07=$false;B09=$false;B10=$false;X99=@{data='future'}})
     $oldPrefs|Add-Member -Force -NotePropertyName studioGlass -NotePropertyValue ([ordered]@{transparency=63;blur=15})
     $oldPrefs|ConvertTo-Json -Depth 16|Set-Content -LiteralPath $settings -Encoding utf8NoBOM
     $settingsDigest=Get-RustHash $settings

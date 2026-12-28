@@ -49,6 +49,12 @@ function main(){
    ['--history=fresh','--inline'],['--history=custom','--inline'],['--history=upgrade','--long','--inline'],
  ])check(process.execPath,['--no-warnings','tests/compact-prefix.cjs',...flags],env)
  for(const variant of [[],['--custom']]){
+   test('cache-step',...variant)
+   test('cache-step','--ws',...variant)
+   test('cache-step','--menu','--ws',...variant)
+   for(const flag of ['--ordinary','--alias','--disabled','--unsupported','--non-desktop']){
+     test('cache-step','--ws',flag,...variant)
+   }
    for(const code of [[],['--code']]){
      test('recall-user',...variant,...code,...(args.includes('--stress')?['--stress']:[]))
    }

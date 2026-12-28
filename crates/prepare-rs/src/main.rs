@@ -60,6 +60,7 @@ const LAYOUT: &[Target] = &[
             "28-prior-user.patch",
             "29-window-style-choice.patch",
             "30-quiet-iab.patch",
+            "31-live-step-settings.patch",
         ],
     },
     Target {
@@ -93,6 +94,7 @@ const LAYOUT: &[Target] = &[
             "28-prior-user.patch",
             "29-window-style-choice.patch",
             "30-quiet-iab.patch",
+            "31-live-step-settings.patch",
         ],
     },
     Target {

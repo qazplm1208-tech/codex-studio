@@ -48,6 +48,7 @@ class Bridge extends EventEmitter {
   async start(){
     if(this.proc) throw Error('引擎已经启动')
     const env=environment(this.exe,this.home)
+    if(this.adapter?.loopbackOnly)env.HTTP_PROXY=env.HTTPS_PROXY=env.ALL_PROXY='http://127.0.0.1:9'
     delete env.CODEX_STUDIO_LIVE_COMPACT;delete env.CODEX_STUDIO_LC_HOME
     if(this.adapter){
       env.CODEX_STUDIO_LIVE_COMPACT='1'

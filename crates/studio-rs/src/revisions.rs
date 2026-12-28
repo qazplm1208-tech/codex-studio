@@ -58,6 +58,13 @@ const CATALOG: &[Entry] = &[
         restart: false,
     },
     Entry {
+        id: "B10",
+        default_on: true,
+        title: "本轮调整推理强度",
+        description: "内置 OpenAI 通道支持保留缓存时，从本轮下一次模型请求起调整强度。换模型、切加速或无法保留缓存时，留到下一轮。",
+        restart: false,
+    },
+    Entry {
         id: "B03",
         default_on: true,
         title: "工作区原页复用",
@@ -178,6 +185,7 @@ fn effect(item: &Entry) -> &'static str {
         "B04" => "下一次压缩、新会话或重新打开会话后生效。",
         "B05" => "下一次任务生效。",
         "B09" => "关闭后下一次调用生效；开启后请新开对话。",
+        "B10" => "从下一次修改生效。关闭后恢复原版生效时机。",
         _ => "下次打开相关页面时生效。",
     }
 }

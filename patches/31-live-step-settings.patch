@@ -1,0 +1,562 @@
+diff --git a/codex-rs/app-server/src/request_processors/turn_processor.rs b/codex-rs/app-server/src/request_processors/turn_processor.rs
+--- a/codex-rs/app-server/src/request_processors/turn_processor.rs
++++ b/codex-rs/app-server/src/request_processors/turn_processor.rs
+@@ -1169,6 +1169,32 @@
+         let (_, thread) = self.load_thread(&params.thread_id).await?;
+         self.ensure_direct_input_allowed(request_id, thread.as_ref())
+             .await?;
++        // 在条件检查和请求排队前绑定这次操作的目标，结束后不能转交给新任务。
++        let studio_target = if params.effort.is_some()
++            && params == (ThreadSettingsUpdateParams {
++                thread_id: params.thread_id.clone(),
++                model: params.model.clone(),
++                effort: params.effort.clone(),
++                service_tier: params.service_tier.clone(),
++                // 原版菜单回显已弃用的“仅明确请求”枚举。它不进入线程配置，也不改变委派策略。
++                multi_agent_mode: params.multi_agent_mode.clone().filter(|mode| {
++                    matches!(mode, codex_protocol::config_types::MultiAgentMode::ExplicitRequestOnly)
++                }),
++                ..Default::default()
++            })
++        {
++            thread.studio_step_target().await
++        } else {
++            None
++        };
++        let requirements = if studio_target.is_some() {
++            Some(self.config_manager
++                .check_thread_model_provider(thread.config().await.as_ref())
++                .await
++                .map_err(|error| config_load_error(&error))?)
++        } else {
++            None
++        };
+         let cwd = resolve_request_cwd(params.cwd)?;
+         let environments =
+             resolve_turn_environment_requests(self.thread_manager.as_ref(), params.environments)?;
+@@ -1183,7 +1209,7 @@
+         let thread_settings = self
+             .build_thread_settings_overrides(
+                 thread.as_ref(),
+-                /*requirements*/ None,
++                requirements.as_ref(),
+                 ThreadSettingsBuildParams {
+                     method: "thread/settings/update",
+                     disabled_plugin_ids: params.disabled_plugin_ids,
+@@ -1204,13 +1230,11 @@
+
+         if thread_settings != codex_protocol::protocol::ThreadSettingsOverrides::default() {
+             let (reply, outcome) = oneshot::channel();
+-            self.submit_core_op(
+-                request_id,
+-                thread.as_ref(),
+-                Op::ThreadSettings {
+-                    thread_settings,
+-                    reply: Some(reply),
+-                },
++            thread.submit_studio_thread_settings(
++                thread_settings,
++                reply,
++                self.request_trace_context(request_id).await,
++                studio_target,
+             )
+             .await
+             .map_err(|err| internal_error(format!("failed to update thread settings: {err}")))?;
+diff --git a/codex-rs/core/src/agent/control/runtime.rs b/codex-rs/core/src/agent/control/runtime.rs
+--- a/codex-rs/core/src/agent/control/runtime.rs
++++ b/codex-rs/core/src/agent/control/runtime.rs
+@@ -350,6 +350,11 @@
+ }
+
+ impl LocalAgentRuntime {
++    // 仅主任务独占这棵树时允许原位变更，不能替活动子代理更改或继承强度。
++    pub(crate) fn studio_is_solo(&self) -> bool {
++        self.shutdown_state.members.len() == 1 && self.registry.live_agents().is_empty()
++    }
++
+     pub(crate) fn admit_start(&self) -> CodexResult<AgentTreeMembership> {
+         if self.shutdown_state.members.is_closed() {
+             return Err(
+diff --git a/codex-rs/core/src/session/handlers.rs b/codex-rs/core/src/session/handlers.rs
+--- a/codex-rs/core/src/session/handlers.rs
++++ b/codex-rs/core/src/session/handlers.rs
+@@ -728,7 +728,7 @@
+                         },
+                         async {
+                             while let Some(sub) = submissions.next().await {
+-                                if let SubmissionOp::Protocol(op) = sub.op
++                                if let SubmissionOp::Protocol(op, _) = sub.op
+                                     && let Op::InterAgentCommunication { communication, start_options } = *op
+                                     && sub.message_delivery.as_ref().is_some_and(crate::agent_communication::MessageDelivery::awaits_result_write)
+                                 {
+@@ -810,7 +810,7 @@
+         );
+         let dispatch_span = submission_dispatch_span(&sub);
+         let should_exit = async {
+-            let op = match sub.op {
++            let (op, studio_target) = match sub.op {
+                 SubmissionOp::Answer(reply) => {reply.dispatch(&sess).await;return false;}
+                 SubmissionOp::TurnInput {
+                     request,
+@@ -842,7 +842,7 @@
+                     SamplingInterrupt::request(&sess, Some(reply)).await;
+                     return false;
+                 }
+-                SubmissionOp::Protocol(op) => *op,
++                SubmissionOp::Protocol(op, target) => (*op, target),
+             };
+             match op {
+                 Op::Interrupt => {
+@@ -973,7 +973,7 @@
+                         request: thread_settings,
+                         turn_extension_init: sub.turn_extension_init,
+                     };
+-                    match thread_settings::update(&sess, thread_settings, reply.is_some()).await {
++                    match thread_settings::update(&sess, thread_settings, reply.is_some(), studio_target).await {
+                         Ok(commit) => {
+                             match (reply, commit.host_acceptance) {
+                                 (Some(mut reply), Some(acceptance)) => {
+diff --git a/codex-rs/core/src/session/mod.rs b/codex-rs/core/src/session/mod.rs
+--- a/codex-rs/core/src/session/mod.rs
++++ b/codex-rs/core/src/session/mod.rs
+@@ -2343,6 +2343,7 @@
+     ) -> ConstraintResult<Option<SessionSettingsCommit>> {
+         let notify_config_contributors = !self.services.extensions.config_contributors().is_empty();
+         let windows_sandbox_changed;
++        let studio_warning;
+         let (
+             commit,
+             previous_config,
+@@ -2351,6 +2352,12 @@
+             mcp_inputs_changed,
+             credential_masking_warning,
+         ) = {
++            // 与采样捕获相同的锁顺序，线程设置和任务快照不会被读到一半。
++            let active = if updates.studio_target.is_some() {
++                Some(self.active_turn.lock().await)
++            } else {
++                None
++            };
+             let mut state = self.state.lock().await;
+             let mut updated =
+                 match self.apply_session_settings(&state.session_configuration, &updates) {
+@@ -2406,6 +2413,10 @@
+                     .turn_environments
+                     .update_configured_selections(&updated.environments);
+             }
++            studio_warning = updates.studio_target.as_ref().and_then(|step| {
++                let task = active.as_ref().and_then(|a| a.as_ref()).and_then(|a| a.task.as_ref());
++                step.publish(self, task, &state, &updated, &updates.step_settings).err()
++            });
+             state.session_configuration = updated;
+             let explicit_service_tier = updates.step_settings.service_tier.is_some();
+             let retry_failed_handoff = updates.host_acceptance_in_reply
+@@ -2452,6 +2463,12 @@
+                 credential_masking_warning,
+             )
+         };
++        if let Some(message) = studio_warning {
++            self.send_event_raw(Event {
++                id: INITIAL_SUBMIT_ID.to_owned(),
++                msg: EventMsg::Warning(WarningEvent { message: message.into() }),
++            }).await;
++        }
+         if windows_sandbox_changed {
+             crate::windows_sandbox::log_windows_sandbox_change(
+                 commit.configuration.codex_home.as_path(),
+diff --git a/codex-rs/core/src/session/reasoning_effort.rs b/codex-rs/core/src/session/reasoning_effort.rs
+--- a/codex-rs/core/src/session/reasoning_effort.rs
++++ b/codex-rs/core/src/session/reasoning_effort.rs
+@@ -144,7 +144,7 @@
+         })
+     }
+
+-    fn effort_for_configuration_update(
++    pub(super) fn effort_for_configuration_update(
+         &self,
+         settings: &ResolvedStepSettings,
+     ) -> Option<ReasoningEffort> {
+diff --git a/codex-rs/core/src/session/session.rs b/codex-rs/core/src/session/session.rs
+--- a/codex-rs/core/src/session/session.rs
++++ b/codex-rs/core/src/session/session.rs
+@@ -615,6 +615,7 @@
+
+ #[derive(Default, Clone)]
+ pub(crate) struct SessionSettingsUpdate {
++    pub(crate) studio_target: Option<super::step_activation::studio::StudioStepTarget>,
+     pub(crate) step_settings: StepSettingsUpdate,
+     pub(crate) requested_approvals_reviewer: Option<ApprovalsReviewer>,
+     /// Omission preserves the current data; an empty initializer clears it.
+diff --git a/codex-rs/core/src/session/step_activation.rs b/codex-rs/core/src/session/step_activation.rs
+--- a/codex-rs/core/src/session/step_activation.rs
++++ b/codex-rs/core/src/session/step_activation.rs
+@@ -31,6 +31,7 @@
+ use tokio::sync::Notify;
+
+ mod confirmed;
++pub(super) mod studio;
+ pub(crate) use confirmed::ProposedSettings;
+ pub(crate) use confirmed::SettingsOutcome;
+
+diff --git a/codex-rs/core/src/session/submission.rs b/codex-rs/core/src/session/submission.rs
+--- a/codex-rs/core/src/session/submission.rs
++++ b/codex-rs/core/src/session/submission.rs
+@@ -14,7 +14,7 @@
+ /// Turn input crosses this queue only after the submitting host has resolved its attachments.
+ pub(crate) enum SubmissionOp {
+     AttachEnvironment(Box<super::environment_attach::EnvironmentAttach>),
+-    Protocol(Box<Op>),
++    Protocol(Box<Op>, Option<super::step_activation::studio::StudioStepTarget>),
+     Answer(Box<super::prompts::QueuedAnswer>),
+     StopWorker(oneshot::Sender<std::sync::Arc<super::worker_stop::WorkerSlots>>),
+     TurnInput {
+@@ -26,14 +26,14 @@
+
+ impl From<Op> for SubmissionOp {
+     fn from(op: Op) -> Self {
+-        Self::Protocol(Box::new(op))
++        Self::Protocol(Box::new(op), None)
+     }
+ }
+
+ impl SubmissionOp {
+     pub(crate) fn as_protocol(&self) -> Option<&Op> {
+         match self {
+-            Self::Protocol(op) => Some(op),
++            Self::Protocol(op, _) => Some(op),
+             Self::TurnInput { .. }
+             | Self::StopWorker(_)
+             | Self::Answer(_)
+@@ -43,7 +43,7 @@
+
+     pub(super) fn kind(&self) -> &'static str {
+         match self {
+-            Self::Protocol(op) => op.kind(),
++            Self::Protocol(op, _) => op.kind(),
+             Self::Answer(reply) => reply.kind(),
+             Self::TurnInput { .. } => "turn_input",
+             Self::StopWorker(_) => "stop_worker",
+@@ -55,7 +55,7 @@
+ impl std::fmt::Debug for SubmissionOp {
+     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+         match self {
+-            Self::Protocol(op) => std::fmt::Debug::fmt(op, f),
++            Self::Protocol(op, _) => std::fmt::Debug::fmt(op, f),
+             Self::Answer(_) => f.write_str("Answer"),
+             Self::StopWorker(_) => f.write_str("StopWorker"),
+             Self::AttachEnvironment(_) => f.write_str("AttachEnvironment"),
+diff --git a/codex-rs/core/src/session/thread_settings.rs b/codex-rs/core/src/session/thread_settings.rs
+--- a/codex-rs/core/src/session/thread_settings.rs
++++ b/codex-rs/core/src/session/thread_settings.rs
+@@ -80,11 +80,13 @@
+     session: &Session,
+     overrides: impl Into<WithTurnExtensionData<ThreadSettingsOverrides>>,
+     reply_requested: bool,
++    studio_target: Option<super::step_activation::studio::StudioStepTarget>,
+ ) -> ConstraintResult<SessionSettingsCommit> {
+     let mut updates = prepare_update(overrides, &session.services.selected_capability_roots);
+     updates.persist_effort = updates.step_settings.effort.is_some()
+         || updates.step_settings.collaboration_mode.is_some();
+     updates.host_acceptance_in_reply = reply_requested;
++    updates.studio_target = studio_target;
+     let commit = session.update_settings(updates).await?;
+     let active_turn = session.active_turn.lock().await;
+     // A registered running task retains its lineage so it can be recovered after a daemon
+diff --git a/codex-rs/core/src/session/time_reminder.rs b/codex-rs/core/src/session/time_reminder.rs
+--- a/codex-rs/core/src/session/time_reminder.rs
++++ b/codex-rs/core/src/session/time_reminder.rs
+@@ -16,15 +16,19 @@
+ use crate::context::CurrentTimeUnavailable;
+ use crate::context_manager::is_user_turn_boundary;
+
+-pub(super) fn apply_persistent_defaults(config: &mut Config) {
+-    if config.current_time_reminder.is_some()
++// 当前轮已有显式值时，切换到持续模式无需重新配置时钟或工具。
++pub(super) fn studio_defaults_fixed(config: &Config) -> bool {
++    config.current_time_reminder.is_some()
+         || config
+             .config_layer_stack
+             .effective_config()
+             .get("features")
+             .and_then(|features| features.get("current_time_reminder"))
+             .is_some()
+-    {
++}
++
++pub(super) fn apply_persistent_defaults(config: &mut Config) {
++    if studio_defaults_fixed(config) {
+         return;
+     }
+
+diff --git a/codex-rs/core/src/session/step_activation/studio.rs b/codex-rs/core/src/session/step_activation/studio.rs
+new file mode 100644
+--- /dev/null
++++ b/codex-rs/core/src/session/step_activation/studio.rs
+@@ -0,0 +1,267 @@
++//! B10 只同步不改变既有请求前缀的原生强度选项。已发送的请求、运行中的工具和审批不参与更新。
++use super::Session;
++use super::SessionConfiguration;
++use super::StepSettingsUpdate;
++use super::check_legacy_turn_safety;
++use crate::CodexThread;
++use crate::session::Submission;
++use crate::session::SubmissionOp;
++use crate::session::new_submission_id;
++use crate::state::RunningTask;
++use crate::state::SessionState;
++use crate::state::TaskKind;
++use codex_model_provider_info::OPENAI_PROVIDER_ID;
++use codex_protocol::config_types::ModeKind;
++use codex_protocol::config_types::SERVICE_TIER_DEFAULT_REQUEST_VALUE;
++use codex_protocol::error::Result as CodexResult;
++use codex_protocol::openai_models::ModelOrigin;
++use codex_protocol::openai_models::ReasoningEffort;
++use codex_protocol::openai_models::ensure_reasoning_effort_supported;
++use codex_protocol::protocol::Op;
++use codex_protocol::protocol::SessionSource;
++use codex_protocol::protocol::ThreadSettingsOverrides;
++use codex_protocol::protocol::ThreadSource;
++use codex_protocol::protocol::W3cTraceContext;
++use std::sync::Arc;
++use std::sync::Weak;
++use tokio::sync::Notify;
++use tokio::sync::oneshot;
++
++const POLICY: &str = "已保留会话设置。本轮的权限或运行条件不允许切换，仍使用原设置。";
++const MODEL: &str = "本轮未切换：当前可用模型列表不包含所选模型。请核对会话设置。";
++const EFFORT: &str = "本轮未切换：所选模型不支持此推理强度。请核对会话设置。";
++
++// 只在进程内随原提交队列传递。即使恢复操作复用了轮次编号，也不会命中新任务。
++#[derive(Clone)]
++pub struct StudioStepTarget {
++    turn: String,
++    done: Weak<Notify>,
++}
++
++fn enabled() -> bool {
++    let set = |name| std::env::var_os(name).as_deref() == Some(std::ffi::OsStr::new("1"));
++    set("CODEX_STUDIO_LIVE_COMPACT")
++        && set("CODEX_STUDIO_DESKTOP")
++        && std::env::var_os("CODEX_STUDIO_LC_HOME").is_some()
++        && crate::studio_usage::options().is_some_and(|v| {
++            v.is_object()
++                && v.get("studioRevisions")
++                    .is_none_or(|r| r.is_object() && r.get("B10").is_none_or(|b| b == true))
++        })
++}
++
++impl CodexThread {
++    /// 在解析环境和模型前捕获当前主任务；没有目标时仍按原版更新后续轮次。
++    pub async fn studio_step_target(&self) -> Option<StudioStepTarget> {
++        if !enabled() {
++            return None;
++        }
++        let active = self.session.active_turn.lock().await;
++        let task = active.as_ref()?.task.as_ref()?;
++        let turn = &task.turn_context;
++        if task.kind != TaskKind::Regular
++            || task.cancellation_token.is_cancelled()
++            || turn.realtime_active
++            || turn.parent_thread_id.is_some()
++            || turn.root_capabilities_restricted
++            || !matches!(turn.session_source, SessionSource::VSCode)
++        {
++            return None;
++        }
++        Some(StudioStepTarget {
++            turn: turn.sub_id.clone(),
++            done: Arc::downgrade(&task.done),
++        })
++    }
++
++    pub async fn submit_studio_thread_settings(
++        &self,
++        settings: ThreadSettingsOverrides,
++        reply: oneshot::Sender<CodexResult<()>>,
++        trace: Option<W3cTraceContext>,
++        target: Option<StudioStepTarget>,
++    ) -> CodexResult<String> {
++        let op = Op::ThreadSettings {
++            thread_settings: settings,
++            reply: Some(reply),
++        };
++        let Some(target) = target else {
++            return self.submit_with_trace(op, trace).await;
++        };
++        let id = new_submission_id();
++        self.io
++            .submit_with_id(Box::new(Submission {
++                id: id.clone(),
++                op: SubmissionOp::Protocol(Box::new(op), Some(target)),
++                trace,
++                turn_extension_init: None,
++                parent_turn_id: None,
++                root_turn_id: None,
++                residency_guard: None,
++                message_delivery: None,
++            }))
++            .await?;
++        Ok(id)
++    }
++}
++
++// 本轮只启用固定 OpenAI 目录中能走原生增量配置项的强度；不用映射后的别名猜能力。
++fn known(level: &ReasoningEffort) -> bool {
++    matches!(
++        level,
++        ReasoningEffort::Low
++            | ReasoningEffort::Medium
++            | ReasoningEffort::High
++            | ReasoningEffort::XHigh
++            | ReasoningEffort::Max
++            | ReasoningEffort::Persistent
++            | ReasoningEffort::Ultra
++    )
++}
++
++fn tier(value: Option<&str>) -> &str {
++    value.unwrap_or(SERVICE_TIER_DEFAULT_REQUEST_VALUE)
++}
++
++impl StudioStepTarget {
++    // 在 active_turn → state 两把原生锁内核对。只替换下一次采样快照，不触碰消息、连接或工具。
++    pub(in crate::session) fn publish(
++        &self,
++        session: &Session,
++        task: Option<&RunningTask>,
++        state: &SessionState,
++        updated: &SessionConfiguration,
++        requested: &StepSettingsUpdate,
++    ) -> Result<(), &'static str> {
++        let Some(task) = task else { return Ok(()) };
++        let turn = &task.turn_context;
++        if !self.done.ptr_eq(&Arc::downgrade(&task.done))
++            || turn.sub_id != self.turn
++            || task.cancellation_token.is_cancelled()
++            || !matches!(&updated.thread_source, None | Some(ThreadSource::User))
++            || !session.services.local_agent_runtime.studio_is_solo()
++        {
++            return Ok(());
++        }
++        let Some(Some(effort)) = &requested.effort else {
++            return Ok(());
++        };
++        let current = turn.next_step_settings.load_full();
++        let model = &current.model_info;
++        let selected = current.selected();
++        let initial = &turn.initial_settings;
++        let active = current.effective_reasoning_effort();
++        if active.as_ref() == Some(effort) {
++            return Ok(());
++        }
++        let provider = &turn.provider;
++        if turn.config.model_provider_id != OPENAI_PROVIDER_ID
++            || updated.original_config_do_not_use.model_provider_id != OPENAI_PROVIDER_ID
++            || !Arc::ptr_eq(provider, &updated.provider)
++            || !provider.info().is_openai()
++            || !provider.info().requires_openai_auth
++            || !session
++                .services
++                .model_client
++                .reasoning_effort_override_enabled(model)
++            || !Arc::ptr_eq(model, &initial.model_info)
++            || model.origin == ModelOrigin::Synthetic
++            || !known(effort)
++            || !active.as_ref().is_some_and(known)
++        {
++            return Ok(());
++        }
++        // 比较本轮、旧偏好和更新后偏好，避免把待切模型或速度所附带的强度套给旧模型。
++        let active_tier = tier(selected.service_tier.as_deref());
++        if tier(current.service_tier.as_deref()) != active_tier
++            || tier(initial.service_tier.as_deref()) != active_tier
++            || [
++                selected,
++                &*state.session_configuration.step_settings,
++                &*updated.step_settings,
++            ]
++            .iter()
++            .any(|s| {
++                s.collaboration_mode.model() != model.slug
++                    || s.collaboration_mode.mode != ModeKind::Default
++                    || tier(s.service_tier.as_deref()) != active_tier
++            })
++        {
++            return Ok(());
++        }
++        if updated
++            .step_settings
++            .collaboration_mode
++            .reasoning_effort()
++            .as_ref()
++            != Some(effort)
++        {
++            return Err(EFFORT);
++        }
++        // 显式进入新委派模式不能在现有轮扩大授权。持续模式也不能临时添加工具或重置时钟。
++        if (*effort == ReasoningEffort::Ultra && turn.multi_agent_version.uses_v2_runtime())
++            || (*effort == ReasoningEffort::Persistent
++                && !crate::session::time_reminder::studio_defaults_fixed(&turn.config))
++        {
++            return Ok(());
++        }
++        let Some(pin) = state.reasoning_effort_pin.get(&model.slug) else {
++            return Ok(());
++        };
++        let available = session
++            .services
++            .models_manager
++            .try_list_models()
++            .map_err(|_| MODEL)?;
++        let preset = available
++            .iter()
++            .find(|p| p.model == model.slug)
++            .ok_or(MODEL)?;
++        ensure_reasoning_effort_supported(
++            &model.slug,
++            preset.supported_reasoning_efforts.iter().map(|p| &p.effort),
++            effort,
++        )
++        .map_err(|_| EFFORT)?;
++        let valid = |info: &codex_protocol::openai_models::ModelInfo| {
++            info.supports_reasoning_effort_updates
++                && info
++                    .supported_reasoning_levels
++                    .iter()
++                    .any(|p| p.effort == *effort)
++                && info
++                    .supported_reasoning_levels
++                    .iter()
++                    .any(|p| info.resolve_reasoning_effort(p.effort.clone()) == pin)
++        };
++        if !valid(model) {
++            return Err(EFFORT);
++        }
++        if let Some(catalog) = session.services.models_manager.refreshed_model_catalog() {
++            let live = catalog.iter().find(|m| m.slug == model.slug).ok_or(MODEL)?;
++            if !valid(live)
++                || live.resolve_reasoning_effort(effort.clone())
++                    != model.resolve_reasoning_effort(effort.clone())
++            {
++                return Err(EFFORT);
++            }
++        }
++        // 使用原生受信配置项路径，不能退成直接改请求顶层 reasoning。
++        let next = current.with_effort(effort);
++        if session.effort_for_configuration_update(&next).is_none() {
++            return Ok(());
++        }
++        session
++            .validate_active_step_settings(
++                turn,
++                &next,
++                updated,
++                &session.services.turn_environments.selections(),
++            )
++            .map_err(|_| POLICY)?;
++        check_legacy_turn_safety(turn, &current, &next, &updated.original_config_do_not_use)
++            .map_err(|_| POLICY)?;
++        turn.next_step_settings.store(Arc::new(next));
++        Ok(())
++    }
++}
