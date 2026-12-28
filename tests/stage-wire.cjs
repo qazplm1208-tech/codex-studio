@@ -26,8 +26,15 @@ const answer=docs=>(q,b)=>{
  if(q.method!=='item/tool/call'||q.params.tool!=='read_file')return false
  return b.answer(q.id,{success:true,contentItems:[{type:'inputText',text:docs[q.params.arguments.n]}]})
 }
-async function projection(remaining,hot=false){
- const docs=hot?pages(true):source
+async function projection(remaining,scenario='normal'){
+ const hot=scenario==='hot',guard=scenario==='guard'
+ const docs=hot?pages(true):source.slice()
+ if(guard){
+  // 一份确有未决项，另一份只有相似的程序标识符，不能把整批一同折叠或一同豁免。
+  const tagged=(n,label)=>docs[n].split('\n').map((line,i)=>i===136?line+' '+label:line).join('\n')
+  docs[0]=tagged(0,'REC_06_051 TODO_ARCHIVE_29: verify base evidence before correction.')
+  docs[1]=tagged(1,'TodoListPanel todoCount pending_jobs notFIXME_ARCHIVE')
+ }
  const shouldFold=remaining==='long'&&!hot
  const calls=[],frames=[],before=[]
  let original,refs,point,firstBytes,nextBytes,decision,key
@@ -99,6 +106,10 @@ async function projection(remaining,hot=false){
     return ws?ask({action:'notes',target:point.id}):null
    }
    assert.ok(refs.length>0&&(ws||firstBytes-nextBytes>12000),'长上下文的有收益候选没有折叠')
+   if(guard){
+    assert.ok(results[0]===original[0]&&results[0].includes('TODO_ARCHIVE_29:'),'中段带编号的未决项被折叠')
+    assert.ok(refs.some(r=>r.i===1),'普通标识符被误判为未决项')
+   }
    for(const {i} of refs)assert.ok(results[i].includes(point.id)&&!results[i].includes(summary),'工作预览只应含回读引用')
    return ask({action:'notes',target:point.id})
   }
@@ -112,7 +123,7 @@ async function projection(remaining,hot=false){
    return ask({action:'read',target:refs[0].id+'#L137-L139'})
   }
   assert.equal(n,12)
-  assert.ok(output(p).includes(source[refs[0].i].split('\n')[136]),'未能回读已折叠的中段')
+  assert.ok(output(p).includes(docs[refs[0].i].split('\n')[136]),'未能回读已折叠的中段')
  })
  assert.deepEqual(calls,[0,1,2,3,4,5,6,7],'旧工具被重做、漏做或顺序改变')
  let trace
@@ -289,11 +300,12 @@ async function ownership(){
 }
 async function run(){
  const folded=await projection('long')
- const hot=await projection('long',true)
+ const hot=await projection('long','hot')
+ const guard=await projection('long','guard')
  const short=await projection('short')
- if(ws){console.log('同轮 WebSocket 阶段重建和增量续接通过',JSON.stringify({variant,code,folded,short,hot}));return}
+ if(ws){console.log('同轮 WebSocket 阶段重建和增量续接通过',JSON.stringify({variant,code,folded,short,hot,guard}));return}
  await plan()
  if(!code){await gates();await child('all',true);await child('none',true);await child('none',false);await ownership()}
- console.log('阶段交接、成本门槛、原文回读和计划附带验证通过',JSON.stringify({variant,code,folded,short,hot}))
+ console.log('阶段交接、成本门槛、原文回读和计划附带验证通过',JSON.stringify({variant,code,folded,short,hot,guard}))
 }
 run().catch(e=>{console.error('阶段交接验证失败',e.message.slice(0,215),e.stack.split('\n').filter(s=>s.includes('stage-wire')).join('\n').slice(0,360));process.exitCode=1})
