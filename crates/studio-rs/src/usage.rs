@@ -223,6 +223,8 @@ fn storage(ctx: &App, range: &Range) -> Option<V> {
 #[derive(Default)]
 struct Statistics {
     screen: Option<screen::Counts>,
+    // 缓存异常页仅展示任务总数，不为每轮构建明细。只在本次查询内保留匿名任务键。
+    cache_tasks: Option<HashSet<String>>,
     counts: [u64; 5],
     brief: bool,
     top: usize,
@@ -389,7 +391,11 @@ impl Statistics {
                 self.owners
                     .insert(x.thread.clone(), (role(x).into(), parent.into()));
             }
-            if !self.brief {
+            if let Some(tasks) = &mut self.cache_tasks {
+                tasks.insert(format!("{parent}/{}", x.root));
+                push(&mut self.by_role, role(x), x);
+                push(&mut self.by_build, &version(x), x);
+            } else if !self.brief {
                 push(&mut self.by_kind, kind(x), x);
                 push(&mut self.by_role, role(x), x);
                 if whole {
@@ -419,6 +425,7 @@ impl Statistics {
             if c["schema"] == 1 {
                 self.counts[4] += 1;
                 if !self.brief
+                    && self.cache_tasks.is_none()
                     && let Some(tools) = c["tools"].as_object()
                 {
                     for (name, value) in tools {
@@ -724,21 +731,39 @@ fn caps(whole: bool, detail: &str, key: &str) -> usize {
 fn bounded(vec: Vec<V>, n: usize) -> V {
     V::Array(vec.into_iter().take(n).collect())
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum View {
+    Full,
+    Usage,
+    Cache,
+}
+const ISSUE_MAX: usize = 500;
+
 pub fn collect(ctx: &App, query: &V, whole: bool) -> Res<V> {
-    collect_inner(ctx, query, whole, false)
+    collect_inner(ctx, query, whole, View::Full)
 }
-pub(crate) fn collect_screen(ctx: &App, query: &V) -> Res<V> {
-    collect_inner(ctx, query, false, true)
+pub(crate) fn collect_view(ctx: &App, query: &V, view: View) -> Res<V> {
+    collect_inner(ctx, query, false, view)
 }
-fn collect_inner(ctx: &App, query: &V, whole: bool, screen: bool) -> Res<V> {
+fn collect_inner(ctx: &App, query: &V, whole: bool, view: View) -> Res<V> {
     let mut r = Range::read(query)?;
-    let config = ctx.config()?;
+    let (config, cache) = {
+        let (raw, config) = crate::settings::snapshot(ctx)?;
+        let cache = view == View::Cache
+            && r.detail == "issues"
+            && crate::revisions::configured(&raw, "B07").unwrap_or(false);
+        (config, cache)
+    };
     let mut stats = Statistics {
-        screen: (screen && screen::supports(&r.detail)).then(screen::Counts::default),
+        screen: (view == View::Usage && screen::supports(&r.detail)).then(screen::Counts::default),
+        cache_tasks: cache.then(HashSet::new),
         brief: whole && flag(&query["brief"]),
         top: query["top"].as_u64().unwrap_or(10).clamp(1, 200) as usize,
-        issue_limit: if r.detail == "issues" || flag(&query["issues"]) {
-            500
+        issue_limit: if cache {
+            // 仍检查全部异常供总数和分页使用，只展开能排到当前页末尾的候选项。
+            ((r.page + 1) * 16).min(ISSUE_MAX)
+        } else if r.detail == "issues" || flag(&query["issues"]) {
+            ISSUE_MAX
         } else {
             10
         },
@@ -829,7 +854,9 @@ fn collect_inner(ctx: &App, query: &V, whole: bool, screen: bool) -> Res<V> {
                 root_id(&t.key, &catalog.parents),
                 whole,
             );
-            limits.extend(batch.limits);
+            if !cache {
+                limits.extend(batch.limits);
+            }
             for (key, (n, len)) in batch.study {
                 let t = study.entry(key).or_default();
                 t.0 += n;
@@ -882,8 +909,12 @@ fn collect_inner(ctx: &App, query: &V, whole: bool, screen: bool) -> Res<V> {
             2
         ))
     }
+    let task_count = stats
+        .cache_tasks
+        .as_ref()
+        .map_or_else(|| stats.tasks.len(), HashSet::len);
     let mut report = json!({"缓存健康":stats.health.result(),"统计覆盖":coverage,"总计":stats.all.totals(),"压缩合计":stats.compact.totals(),"压缩后首条":after,
-  "任务轮数":stats.tasks.len(),"用户轮次及子任务轮次":stats.turns.len(),"会话数":stats.threads.len(),"忽略重复":stats.dup,"忽略异常":failures.malformed,"无法读取的文件":failures.unreadable,
+  "任务轮数":task_count,"用户轮次及子任务轮次":stats.turns.len(),"会话数":stats.threads.len(),"忽略重复":stats.dup,"忽略异常":failures.malformed,"无法读取的文件":failures.unreadable,
   "最后响应时间戳":stats.all.last,"开始日期":r.from,"结束日期":r.to,"异常数":stats.errors,"读取来源":names,"模式":r.mode,"detail":r.detail,"resumeEnabled":config["checkpointResume"],"largeInput":config["resumeMinTokens"],
   "单次响应均值":{"输入":stats.all.avg(stats.all.input,2),"输出":stats.all.avg(stats.all.out,2),"未命中":stats.all.avg_known(stats.all.lost(),2)}});
     report["新增输入"] = stats.fresh.report();
@@ -895,6 +926,18 @@ fn collect_inner(ctx: &App, query: &V, whole: bool, screen: bool) -> Res<V> {
     }
     if r.mode != "history" && r.thread.is_empty() && r.build.is_empty() {
         report["本地上下文估算"] = storage(ctx, &r).unwrap_or(V::Null)
+    }
+    if cache {
+        // 缓存页用的是异常明细、执行者拆分、版本筛选和零命中压缩样本；
+        // 额度保护仍由调用方实时检查，不读之前请求的报表。
+        report["按版本"] = V::Array(simple(&stats.by_build, "版本", 12));
+        report["按执行者"] = V::Array(simple(&stats.by_role, "执行者", 12));
+        top(&mut stats.lost, 10);
+        report["零命中压缩样本"] = V::Array(stats.lost.into_iter().map(|(_, _, v)| v).collect());
+        top(&mut stats.issues, stats.issue_limit);
+        let issues: Vec<_> = stats.issues.into_iter().map(|(_, _, v)| v).collect();
+        report["records"] = page(&issues, r.page, (stats.errors as usize).min(ISSUE_MAX));
+        return Ok(report);
     }
     let n = if whole { usize::MAX } else { 12 };
     let mut by_day = simple(&stats.dates, "日期", usize::MAX);
@@ -958,14 +1001,7 @@ fn collect_inner(ctx: &App, query: &V, whole: bool, screen: bool) -> Res<V> {
     let mut tools=stats.tools.into_iter().map(|(k,[n,c,res,b])|json!({"工具":k,"请求数":n,"调用出现次数":c,"结果出现次数":res,"输入结果字节":b,"估算Token":b.div_ceil(4)})).collect::<Vec<_>>();
     tools.sort_by_key(|a| std::cmp::Reverse(a["输入结果字节"].as_u64()));
     report["工具输入估算"] = V::Array(tools);
-    top(
-        &mut stats.issues,
-        if r.detail == "issues" || flag(&query["issues"]) {
-            500
-        } else {
-            10
-        },
-    );
+    top(&mut stats.issues, stats.issue_limit);
     top(&mut stats.lost, 10);
     report["缓存异常"] = V::Array(stats.issues.into_iter().map(|(_, _, v)| v).collect());
     // 旧版完整 CLI 报表没有样本时不输出此字段。应用页维持便于展示的空数组。

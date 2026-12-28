@@ -44,6 +44,13 @@ const CATALOG: &[Entry] = &[
         restart: false,
     },
     Entry {
+        id: "B07",
+        default_on: true,
+        title: "缓存异常按页统计",
+        description: "查看缓存异常时只计算本页所需的分组，仍会重新读取用量和额度。关闭后恢复完整统计。",
+        restart: false,
+    },
+    Entry {
         id: "B03",
         default_on: true,
         title: "工作区原页复用",

@@ -101,11 +101,15 @@ fn parse(raw: &[u8]) -> Res<(V, V)> {
     }
     Ok((all, val))
 }
+// 需要同时判断分项和普通偏好时，从同一份文件取得两个视图。
+pub(crate) fn snapshot(ctx: &App) -> Res<(V, V)> {
+    parse(&small(ctx.prefs(), 32768)?)
+}
 pub fn values(ctx: &App) -> Res<V> {
-    Ok(parse(&small(ctx.prefs(), 32768)?)?.1)
+    Ok(snapshot(ctx)?.1)
 }
 pub(crate) fn original(ctx: &App) -> Res<V> {
-    Ok(parse(&small(ctx.prefs(), 32768)?)?.0)
+    Ok(snapshot(ctx)?.0)
 }
 pub fn change(ctx: &App, args: &V) -> Res<V> {
     validate("studio_settings_update", args)?;

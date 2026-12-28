@@ -40,7 +40,7 @@ pub fn preferences(ctx: &App) -> Res<V> {
 }
 
 // 同参在途请求由标准管道接收端合并。不保存已经结束的用量报表。
-fn report(ctx: &App, a: &V, screen: bool) -> Res<V> {
+fn report(ctx: &App, a: &V, view: usage::View) -> Res<V> {
     if !matches!(
         string(&a["detail"]),
         "" | "overview"
@@ -61,11 +61,7 @@ fn report(ctx: &App, a: &V, screen: bool) -> Res<V> {
     ) {
         return Err("请选择有效的视图。".into());
     }
-    let mut data = if screen {
-        usage::collect_screen(ctx, a)?
-    } else {
-        usage::collect(ctx, a, false)?
-    };
+    let mut data = usage::collect_view(ctx, a, view)?;
     let values = ctx.config()?;
     data["allowance"] = monitor::quota(ctx, &values, now());
     if matches!(string(&a["period"]), "" | "today")
@@ -77,13 +73,20 @@ fn report(ctx: &App, a: &V, screen: bool) -> Res<V> {
     Ok(data)
 }
 
-/// 只优化此页需要的分组；对外查询、缓存诊断与命令行都保留原有口径和完整字段。
+/// 界面只计算本页需要的分组；对外查询和命令行始终提供完整字段。
 pub fn usage_page(ctx: &App, a: &V, cache: bool) -> Res<V> {
     settings::validate("studio_query", a)?;
     if a["view"] != "usage" {
         return Err("请选择用量统计。".into());
     }
-    report(ctx, a, !cache && crate::revisions::enabled(ctx, "B02"))
+    let view = if cache {
+        usage::View::Cache
+    } else if crate::revisions::enabled(ctx, "B02") {
+        usage::View::Usage
+    } else {
+        usage::View::Full
+    };
+    report(ctx, a, view)
 }
 #[cfg(feature = "storage")]
 fn storage(ctx: &App, name: &str, a: &V) -> Res<V> {
@@ -118,7 +121,7 @@ pub fn query(ctx: &App, a: &V) -> Res<V> {
         return Ok(data);
     }
     match string(&a["view"]) {
-        "usage" => report(ctx, a, false),
+        "usage" => report(ctx, a, usage::View::Full),
         "status" => jobs::status(ctx),
         "performance" => crate::performance::read(ctx),
         "tasks" | "preview" | "snapshots" | "verify" => storage(ctx, "studio_query", a),

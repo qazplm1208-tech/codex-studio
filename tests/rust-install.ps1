@@ -370,7 +370,7 @@ if($Mode -eq 'smoke'){
     $options=Start-Process -FilePath $runtime -ArgumentList @('revision','list') -WindowStyle Hidden -Environment $envTrial -WorkingDirectory $trial -Wait -PassThru -RedirectStandardOutput $outPath -RedirectStandardError $errPath
     if($options.ExitCode){throw '安装后的分项列表不可读。'}
     $flags=Get-Content -LiteralPath $outPath -Raw -Encoding utf8|ConvertFrom-Json
-    $expected=@('F01','F02','F03','F04','F05','F06','B01','B02','B03','B04','B05','V01','V02','V03','N01')
+    $expected=@('F01','F02','F03','F04','F05','F06','B01','B02','B03','B04','B05','B07','V01','V02','V03','N01')
     if(Compare-Object -ReferenceObject $expected -DifferenceObject @($flags.items.id)){throw '安装后分项列表与试用范围不符。'}
     foreach($entry in $flags.items){
         $on=$entry.id -notin @('B04','B05','V01')
