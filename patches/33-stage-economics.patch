@@ -1,0 +1,673 @@
+diff --git a/codex-rs/core/src/studio_budget.rs b/codex-rs/core/src/studio_budget.rs
+--- a/codex-rs/core/src/studio_budget.rs
++++ b/codex-rs/core/src/studio_budget.rs
+@@ -33,6 +33,8 @@
+     checkpoint_saved: i64,
+     #[serde(default, rename = "checkpointRewrite")]
+     checkpoint_rewrite: i64,
++    #[serde(default)]
++    phase: Value,
+ }
+
+ #[derive(Clone)]
+@@ -42,6 +44,7 @@
+     digest: u64,
+     raw: i64,
+     rows: usize,
++    bundled: bool,
+ }
+
+ struct Pending {
+@@ -63,6 +66,7 @@
+     previous: Option<Observed>,
+     pending: Option<Pending>,
+     quota: Option<Value>,
++    economy: Measurement,
+ }
+
+ #[derive(Default)]
+@@ -141,7 +145,21 @@
+         let first = items.first().and_then(ResponseItem::id).map(|id|id.to_string());
+         let base_scope = uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_OID, base.as_bytes());
+         anchor["resumeScope"] = json!([base_scope.simple().to_string(), first]);
+-        let snapshot = Input { scope, count: items.len(), digest: running.finish(), raw, rows };
++        // 只在前缀一致时检查这次真正新增的工具调用。代码模式里的不透明单调用按独立交接计算。
++        let bundled = prior.as_ref().filter(|_|anchor["input"].is_u64()).is_some_and(|old| {
++            let mut calls = 0;
++            for item in &items[old.input.count..] {
++                match item {
++                    ResponseItem::FunctionCall {name,..} | ResponseItem::CustomToolCall {name,..} => {
++                        calls += 1;
++                        if name=="update_plan" || calls>1 {return true;}
++                    }
++                    _ => {}
++                }
++            }
++            false
++        });
++        let snapshot = Input { scope, count: items.len(), digest: running.finish(), raw, rows, bundled };
+         Some((snapshot, anchor))
+     }
+
+@@ -192,3 +210,532 @@
+         Some(stats)
+     }
+ }
++
++// 阶段账本只在本会话内工作。核对真实响应后才生成数值和枚举，旧版回执不反推。
++// 观测配对不是因果对照；后续是否覆盖成本只给保守估计，不能当作账户扣费。
++#[derive(Default)]
++struct Measurement {
++    in_flight: bool,
++    action: Option<(u64, &'static str)>,
++    previous: Option<Sample>,
++    observed: Option<(u64, u64, Value)>,
++    serial: u32,
++    history: std::collections::VecDeque<u64>,
++    tracking: Option<Tracking>,
++}
++
++#[derive(Clone, Copy)]
++struct Sample {
++    scope: u64,
++    input: u64,
++    cached: u64,
++    output: u64,
++    write: u64,
++    reported: Option<bool>,
++    usable: bool,
++}
++
++struct Tracking {
++    chain: u64,
++    saved: u64,
++    debt: u64,
++    premium: u64,
++    step: u64,
++}
++
++fn quantity(v: &Value, maximum: u64) -> u64 {
++    v.as_u64().filter(|n| *n <= maximum).unwrap_or(0)
++}
++
++impl Sample {
++    fn extract(event: &Value, provider: u64) -> Self {
++        let r = &event["route"];
++        let identity = |x: &Value| SEED.hash_one(x.as_str());
++        let scope = SEED.hash_one((
++            provider,
++            identity(&event["thread"]),
++            identity(&event["turn"]),
++            identity(&event["role"]),
++            identity(&event["model"]),
++            identity(&event["tier"]),
++            identity(&event["effort"]),
++            identity(&r["transport"]),
++            identity(&r["header"]),
++            identity(&r["body"]),
++            identity(&r["connection"]),
++            identity(&r["reportedTier"]),
++        ));
++        let input = quantity(&event["input"], 1_000_000_000);
++        let cached = event["cached"].as_u64().unwrap_or(u64::MAX);
++        let write = event["write"].as_u64().unwrap_or(u64::MAX);
++        let output = event["output"].as_u64().unwrap_or(u64::MAX);
++        let usable = input > 0
++            && cached <= input
++            && write <= input
++            && output <= 1_000_000_000
++            && r["v"] == 1
++            && r["endStatus"] == "completed"
++            && r["conflict"] == false
++            && r["attempts"] == 1
++            && r["streams"] == 1;
++        Self {
++            scope,
++            input,
++            cached,
++            write,
++            output,
++            reported: event["cacheReported"].as_bool(),
++            usable,
++        }
++    }
++
++    fn observation(&self, old: Option<Sample>, cache: &Value, projected: bool) -> &'static str {
++        let Some(old) = old else {
++            return if cache["afterCompact"] == true || cache["prior"] == "compact" {
++                "boundary"
++            } else if self.reported == Some(false) {
++                "unreported"
++            } else {
++                "missing"
++            };
++        };
++        if self.scope != old.scope
++            || cache["afterCompact"] == true
++            || cache["prior"] != "sample"
++            || [
++                "windowChanged",
++                "baseChanged",
++                "toolsChanged",
++                "modelChanged",
++                "routeChanged",
++                "tierChanged",
++                "effortChanged",
++            ]
++            .iter()
++            .any(|k| cache[*k] == true)
++            || cache["gapMs"].as_u64().is_some_and(|n| n > 900_000)
++        {
++            return "boundary";
++        }
++        if self.reported == Some(false) || old.reported == Some(false) {
++            return "unreported";
++        }
++        if self.reported != Some(true)
++            || old.reported != Some(true)
++            || !self.usable
++            || !old.usable
++            || cache["previousInput"] != old.input
++            || cache["gapMs"].as_u64().is_none()
++            || cache["afterCompact"] != false
++            || cache["schema"] != 1
++            || [
++                "windowChanged",
++                "baseChanged",
++                "toolsChanged",
++                "modelChanged",
++                "routeChanged",
++                "tierChanged",
++                "effortChanged",
++            ]
++            .iter()
++            .any(|k| cache[*k] != false)
++        {
++            return "missing";
++        }
++        if (projected && cache["change"] == "tool_output")
++            || (!projected && matches!(cache["change"].as_str(), Some("same" | "append")))
++        {
++            "paired"
++        } else {
++            "boundary"
++        }
++    }
++}
++
++impl Measurement {
++    // 旧读数已包含在输入中。只向后续同一条已验证输入链传递数字，不传路由或响应标识。
++    fn packet(&self, turn: &str, anchor: &Value, provider: u64) -> Value {
++        let mut data = json!({"v":1,"anchor":anchor});
++        let scope = SEED.hash_one(turn);
++        if let Some((key, status)) = self.action
++            && key == scope
++        {
++            data["stageEvent"] = json!(status);
++        }
++        if let Some((key, route, signal)) = &self.observed
++            && *route == provider
++            && *key == scope
++            && anchor["input"].is_u64()
++            && anchor["input"] == signal["input"]
++        {
++            data["feedback"] = signal.clone();
++        }
++        data
++    }
++
++    // 折叠请求本身不计回收。先计入实测非缓存输入和预计重建量中较大者，另计交接输出；
++    // 无法证明与其他工作同批时，保守计入前一个完整请求的输入。后续只按已报告的
++    // 缓存比例折算仍在使用的同一批节省，断链、再折叠或超出 32 次观察立即停止。
++    fn track(
++        &mut self,
++        event: &Value,
++        now: Sample,
++        old: Sample,
++        p: &Value,
++        bundled: bool,
++        stats: &mut Value,
++    ) {
++        let carried = quantity(&p["carried"], 1_000_000_000);
++        let Some(stamp) = p["chain"]
++            .as_str()
++            .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
++        else {
++            self.tracking = None;
++            return;
++        };
++        let chain = SEED.hash_one(stamp);
++        if stats["state"] == "projected" {
++            self.tracking = None;
++            // 响应回报了另一种型号时，不把所请求型号的权重套给实际路线。
++            if ["header", "body", "connection"].iter().any(|key| {
++                let reported = &event["route"][*key];
++                reported.is_string() && *reported != event["model"]
++            }) {
++                return;
++            }
++            let rate = match event["model"].as_str() {
++                Some(
++                    "gpt-6.3-astra" | "gpt-6.2-astra" | "gpt-6.2-sol" | "gpt-6.1-sol"
++                    | "gpt-6.1-terra",
++                ) => 20,
++                Some("gpt-6-astra" | "gpt-6-sol" | "gpt-6-luna") => 10,
++                _ => return,
++            };
++            let saved = quantity(&stats["saved"], 1_000_000_000);
++            let rewrite = quantity(&stats["rewrite"], 1_000_000_000);
++            if saved == 0 || carried < saved || old.input <= saved || old.cached == 0 {
++                return;
++            }
++            let premium = rate - 1;
++            let extra = if bundled {
++                0
++            } else {
++                old.input + (old.input - old.cached) * premium
++            };
++            let debt = extra
++                + old.output * rate * 5
++                + (now.input - now.cached).max(rewrite) * premium
++                + 128 * rate;
++            self.tracking = Some(Tracking {
++                chain,
++                saved,
++                debt,
++                premium,
++                step: 0,
++            });
++            stats["payback"] = json!("pending");
++            return;
++        }
++        let Some(mut watch) = self.tracking.take() else {
++            return;
++        };
++        if watch.chain != chain || carried == 0 || watch.step >= 32 {
++            return;
++        }
++        watch.step += 1;
++        let credit = watch.saved.min(carried) * now.cached / now.input;
++        watch.debt = (watch.debt + old.cached.saturating_sub(now.cached) * watch.premium)
++            .saturating_sub(credit);
++        if watch.debt == 0 && watch.step >= 2 {
++            stats["payback"] = json!("reached");
++            stats["paybackStep"] = json!(watch.step);
++        } else {
++            stats["payback"] = json!("pending");
++            self.tracking = Some(watch);
++        }
++    }
++
++    #[allow(clippy::too_many_arguments)]
++    fn record(
++        &mut self,
++        turn: &str,
++        event: &Value,
++        cache: &Value,
++        provider: u64,
++        invalid: bool,
++        receipt: Option<&Receipt>,
++        bundled: bool,
++    ) -> Option<Value> {
++        let turn = SEED.hash_one(turn);
++        self.in_flight = false;
++        let action = self
++            .action
++            .take()
++            .filter(|(k, _)| *k == turn)
++            .map(|(_, v)| v);
++        let response = SEED.hash_one(event["response"].as_str()?);
++        if self.history.contains(&response) {
++            return None;
++        }
++        if self.history.len() >= 64 {
++            self.history.pop_front();
++        }
++        self.history.push_back(response);
++        self.serial = self.serial.saturating_add(1);
++        let p = receipt.map_or(&Value::Null, |r| &r.phase);
++        let projected = receipt.is_some_and(|r| r.checkpoint_count > 0 && r.checkpoint_saved > 0);
++        let (state, reason) = match (invalid, projected, action, p["reason"].as_str()) {
++            (true, _, Some(_), _) | (true, true, _, _) => ("failed", "incomplete"),
++            (false, true, _, _) => ("projected", "applied"),
++            (_, _, Some("unavailable"), _) => ("failed", "unavailable"),
++            (_, _, Some("rejected"), _) => ("failed", "rejected"),
++            (
++                _,
++                _,
++                _,
++                Some(
++                    r @ ("expired" | "cost" | "protected" | "cooldown" | "capacity" | "backoff"
++                    | "cache"),
++                ),
++            ) => ("skipped", r),
++            (_, _, _, Some("short")) => ("saved", "short"),
++            (_, _, Some("queued"), _) if receipt.is_none() => ("failed", "unavailable"),
++            (_, _, Some(r @ ("short" | "small" | "updated" | "duplicate")), _) => ("saved", r),
++            (_, _, Some(_), _) => ("saved", "recorded"),
++            _ => ("none", "none"),
++        };
++        let mode = match p["mode"].as_str() {
++            Some(v @ ("guarded" | "strict")) => v,
++            _ => "base",
++        };
++        let mut stats = json!({"v":1,"state":state,"reason":reason,"count":0,"saved":0,"rewrite":0,
++            "carried":quantity(&p["carried"],1_000_000_000),"mode":mode,"payback":"unknown",
++            "tier":quantity(&p["tier"],4),"horizon":quantity(&p["horizon"],16),
++            "backoff":quantity(&p["backoff"],8)});
++        if let Some(r) = receipt
++            && state == "projected"
++        {
++            stats["count"] = json!(r.checkpoint_count);
++            stats["saved"] = json!(r.checkpoint_saved);
++            stats["rewrite"] = json!(r.checkpoint_rewrite);
++        }
++        let current = Sample::extract(event, provider);
++        let old = self.previous.take();
++        self.observed = None;
++        let observed = if invalid {
++            "missing"
++        } else {
++            current.observation(old, cache, projected)
++        };
++        stats["observation"] = json!(observed);
++        if let Some(old) = old
++            && observed == "paired"
++        {
++            stats["beforeInput"] = json!(old.input);
++            stats["beforeCached"] = json!(old.cached);
++            self.track(event, current, old, p, bundled, &mut stats);
++            self.observed = Some((
++                turn,
++                provider,
++                json!({"v":1,"sequence":self.serial,"paired":true,"input":current.input,
++                "cached":current.cached,"write":current.write,"output":current.output,
++                "projected":projected,"rewrite":stats["rewrite"],"recovered":stats["payback"]=="reached"}),
++            ));
++        } else {
++            self.tracking = None;
++        }
++        if !invalid {
++            self.previous = Some(current);
++        }
++        Some(stats)
++    }
++}
++
++impl Book {
++    pub(crate) fn attempt(&self, turn: &str, action: Option<&'static str>) {
++        if let Ok(mut state) = self.0.lock() {
++            if state.economy.in_flight {
++                state.economy.previous = None;
++                state.economy.observed = None;
++                state.economy.tracking = None;
++            }
++            state.economy.in_flight = true;
++            state.economy.action = action.map(|s| (SEED.hash_one(turn), s));
++        }
++    }
++
++    pub(crate) fn packet(&self, turn: &str, anchor: &Value, provider: u64) -> Value {
++        self.0
++            .lock()
++            .ok()
++            .map(|s| s.economy.packet(turn, anchor, provider))
++            .unwrap_or_else(|| json!({"v":1,"anchor":anchor}))
++    }
++
++    #[allow(clippy::too_many_arguments)]
++    pub(crate) fn measure_phase(
++        &self,
++        turn: &str,
++        kind: &str,
++        event: &Value,
++        cache: Option<&Value>,
++        provider: u64,
++        invalid: bool,
++        enabled: bool,
++    ) -> Option<Value> {
++        let mut state = self.0.lock().ok()?;
++        let State {
++            pending, economy, ..
++        } = &mut *state;
++        if kind == "background" {
++            economy.tracking = None;
++            economy.previous = None;
++            economy.observed = None;
++            return None;
++        }
++        if !enabled || kind != "sample" || cache.is_none() {
++            *economy = Measurement::default();
++            return None;
++        }
++        let pending = pending.as_ref().filter(|p| p.turn == turn);
++        economy.record(
++            turn,
++            event,
++            cache?,
++            provider,
++            invalid,
++            pending.map(|p| &p.receipt),
++            pending.is_some_and(|p| p.input.bundled),
++        )
++    }
++
++    pub(crate) fn provider(id: &str, endpoint: Option<&str>, agent: bool) -> u64 {
++        SEED.hash_one((id, endpoint, agent))
++    }
++}
++
++impl Receipt {
++    pub(crate) fn checkpoint_count_valid(&self, applied: usize) -> bool {
++        self.checkpoint_count >= 0 && self.checkpoint_count as usize <= applied
++    }
++}
++
++#[cfg(test)]
++mod phase_tests {
++    use super::*;
++
++    fn line(seq: u32, change: &str) -> (Value, Value) {
++        let event = json!({"thread":"a","turn":"b","response":format!("r{seq}"),"role":"main",
++            "model":"gpt-6.3-astra","tier":"default","effort":"high","input":200000,
++            "cached":199500,"output":10,"write":0,"cacheReported":true,
++            "route":{"v":1,"streams":1,"attempts":1,"endStatus":"completed","conflict":false,"transport":"http"}});
++        let cache = json!({"schema":1,"afterCompact":false,"previousInput":200000,"gapMs":30,
++            "prior":"sample","change":change,"windowChanged":false,"toolsChanged":false,"modelChanged":false,
++            "baseChanged":false,"tierChanged":false,"effortChanged":false,"routeChanged":false});
++        (event, cache)
++    }
++
++    fn receipt(fold: bool) -> Receipt {
++        serde_json::from_value(
++            json!({"seal":"e".repeat(64),"local":200000,"estimate":200000,
++            "anchored":true,"added":0,"idle":0,"checkpointCount":if fold{5}else{0},
++            "checkpointSaved":if fold{20000}else{0},"checkpointRewrite":if fold{500}else{0},
++            "phase":{"v":1,"carried":20000,"chain":"f".repeat(64),"reason":"未知字符串不得输出"}}),
++        )
++        .unwrap()
++    }
++
++    #[test]
++    fn observes_only_comparable_samples_and_never_doubles_counts() {
++        let mut m = Measurement::default();
++        let (e, c) = line(1, "append");
++        let first = m.record("b", &e, &c, 1, false, None, false).unwrap();
++        assert_eq!(first["observation"], "missing");
++        let mut reached = Vec::new();
++        for n in 2..=8 {
++            let (e, c) = line(n, if n == 2 { "tool_output" } else { "append" });
++            let p = m
++                .record("b", &e, &c, 1, false, Some(&receipt(n == 2)), true)
++                .unwrap();
++            assert_eq!(p["observation"], "paired");
++            assert_eq!(p["beforeCached"], 199500);
++            assert_eq!(p["count"], if n == 2 { 5 } else { 0 });
++            assert_eq!(p["state"], if n == 2 { "projected" } else { "none" });
++            if p["payback"] == "reached" {
++                reached.push(p["paybackStep"].as_u64().unwrap());
++            }
++            assert!(!p.to_string().contains("未知字符串"));
++            assert!(p.get("chain").is_none());
++            assert!(
++                m.record("b", &e, &c, 1, false, Some(&receipt(n == 2)), true)
++                    .is_none()
++            );
++        }
++        assert_eq!(reached, vec![2]);
++    }
++
++    #[test]
++    fn independent_handoff_missing_cache_and_compaction_never_guess_credit() {
++        let mut m = Measurement::default();
++        for n in 1..=4 {
++            let (e, c) = line(n, if n == 2 { "tool_output" } else { "append" });
++            let p = m
++                .record("b", &e, &c, 1, false, Some(&receipt(n == 2)), false)
++                .unwrap();
++            assert_ne!(p["payback"], "reached");
++        }
++        let (mut e, c) = line(5, "append");
++        e["cacheReported"] = json!(false);
++        e["cached"] = json!(0);
++        let p = m.record("b", &e, &c, 1, false, None, true).unwrap();
++        assert_eq!(p["observation"], "unreported");
++        assert!(p.get("beforeInput").is_none());
++        assert_eq!(p["payback"], "unknown");
++        assert!(m.observed.is_none());
++        let (e, mut c) = line(6, "append");
++        c["afterCompact"] = json!(true);
++        assert_eq!(
++            m.record("b", &e, &c, 1, false, None, true).unwrap()["observation"],
++            "boundary"
++        );
++        let (e, c) = line(7, "append");
++        assert_eq!(
++            m.record("b", &e, &c, 2, false, None, true).unwrap()["observation"],
++            "boundary"
++        );
++        let (mut e, c) = line(8, "append");
++        e["role"] = json!("agent");
++        assert_eq!(
++            m.record("b", &e, &c, 2, false, None, true).unwrap()["observation"],
++            "boundary"
++        );
++    }
++
++    #[test]
++    fn no_receipt_and_no_next_usage_are_separate_from_no_action() {
++        let book = Book::default();
++        let (e, c) = line(1, "append");
++        book.attempt("b", Some("rejected"));
++        let p = book
++            .measure_phase("b", "sample", &e, Some(&c), 1, false, true)
++            .unwrap();
++        assert_eq!(p["state"], "failed");
++        book.attempt("b", None);
++        book.attempt("b", Some("short"));
++        let (e, c) = line(2, "append");
++        let p = book
++            .measure_phase("b", "sample", &e, Some(&c), 1, false, true)
++            .unwrap();
++        assert_eq!(p["state"], "saved");
++        assert_eq!(p["observation"], "missing");
++        assert!(
++            book.measure_phase("b", "sample", &e, Some(&c), 1, false, false)
++                .is_none()
++        );
++        assert!(
++            book.packet("b", &json!({"input":200000}), 1)
++                .get("feedback")
++                .is_none()
++        );
++    }
++}
+diff --git a/codex-rs/core/src/studio_compact.rs b/codex-rs/core/src/studio_compact.rs
+--- a/codex-rs/core/src/studio_compact.rs
++++ b/codex-rs/core/src/studio_compact.rs
+@@ -379,3 +379,26 @@
+
++// 交接操作先落在本地工具步骤，下一次组装请求时再移交账本，避免流式工具先于上个用量事件完成。
++#[derive(Default)]
++struct StageMark(std::sync::Mutex<Option<&'static str>>);
++
+ pub(crate) async fn checkpoint(t: &TurnContext, thread: &str, args: &Value) -> (String, bool) {
++    let (text, ok) = save_checkpoint(t, thread, args).await;
++    let data = ok.then(|| text.split_once('\n').and_then(|(_,s)|serde_json::from_str::<Value>(s).ok())).flatten();
++    let status = match data {
++        Some(ref v) if v["pending"]==true => "queued",
++        Some(ref v) if v["duplicate"]==true => "duplicate",
++        Some(ref v) if v["replaces"].is_string() => "updated",
++        Some(_) if args["remaining"]=="short" => "short",
++        Some(_) => "small",
++        None if text.contains("服务暂不可用") => "unavailable",
++        None => "rejected",
++    };
++    let mark=t.extension_data.get_or_init(StageMark::default);
++    if let Ok(mut current)=mark.0.lock() && (*current!=Some("queued") || status=="updated") {
++        *current=Some(status);
++    }
++    (text,ok)
++}
++
++async fn save_checkpoint(t: &TurnContext, thread: &str, args: &Value) -> (String, bool) {
+     let fail = |msg: &str| (msg.to_string(), false);
+@@ -722,2 +745,4 @@
+     let pending=take_inputs(t,thread);
++    let action=t.extension_data.get::<StageMark>().and_then(|m|m.0.lock().ok().and_then(|mut x|x.take()));
++    book.attempt(&t.sub_id,action);
+     let prefix = base.len().div_ceil(4);
+@@ -786,3 +811,3 @@
+     let plan = book.plan(base, model, &t.config.model_provider_id, window, items, total, rows.len());
+-    let budget = plan.as_ref().map(|(_, anchor)| json!({"v":1,"anchor":anchor}));
++    let budget = plan.as_ref().map(|(_, anchor)| book.packet(&t.sub_id,anchor, crate::studio_budget::Book::provider(&t.config.model_provider_id,t.config.model_provider.base_url.as_deref(),worker(t))));
+     let encode_rows = |rows: &[Row<'_>]| {
+@@ -830,6 +855,5 @@
+     }
+-    if let (Some((snapshot, _)), Some(receipt)) = (plan, reply.receipt) {
+-        book.stage(&t.sub_id, snapshot, receipt);
+-    }
+     let tail=rows.last().map(|r|(r.item,r.slot));
++    let replacements=edits.len();
++    let expected=projection.edits.len()+replacements;
+     drop(rows);
+@@ -837,2 +861,9 @@
+         projection.record(items, i, slot, Some(source), Change::Preview(text));
++    }
++    // 只有全部替换写入本次工作副本后才登记，失败时不把规划当作已应用。
++    if projection.edits.len()==expected
++        && let (Some((snapshot, _)), Some(receipt)) = (plan, reply.receipt)
++        && receipt.checkpoint_count_valid(replacements)
++    {
++        book.stage(&t.sub_id, snapshot, receipt);
+     }
+diff --git a/codex-rs/core/src/studio_usage.rs b/codex-rs/core/src/studio_usage.rs
+--- a/codex-rs/core/src/studio_usage.rs
++++ b/codex-rs/core/src/studio_usage.rs
+@@ -102,6 +102,10 @@
+     if let Some(row) = event.as_object_mut() {
+         if opts.get("routeMonitor").and_then(Value::as_bool)==Some(false) { row.remove("route"); }
+         if opts.get("cacheDiagnostics").and_then(Value::as_bool)==Some(false) { row.remove("cache"); }
++        if !revision(&opts,"B14") && let Some(budget)=row.get_mut("cache")
++            .and_then(|v|v.get_mut("budget")).and_then(Value::as_object_mut) {
++            budget.remove("phase");
++        }
+     }
+     let days = opts.get("usageRetentionDays").and_then(Value::as_i64).unwrap_or(60).clamp(1,365);
+     let dir = home.join("usage-v1");
+@@ -179,7 +183,14 @@
+         }
+     }
+     let diagnostic = meter.complete(&turn.sub_id, kind, usage.input_tokens, unusable);
+-    let receipt = meter.budget().complete(&turn.sub_id, kind, usage.input_tokens, unusable);
++    let track=diagnostic.is_some() && crate::studio_compact::active(turn) && options().is_some_and(|cfg|
++        cfg["usageStats"]==true && cfg.get("cacheDiagnostics").is_none_or(|v|v==true)
++        && revision(&cfg,"B14") && crate::studio_compact::phase_config(&cfg,role=="agent"));
++    let provider=crate::studio_budget::Book::provider(&turn.config.model_provider_id,
++        turn.config.model_provider.base_url.as_deref(),role=="agent");
++    let phase=meter.budget().measure_phase(&turn.sub_id,kind,&event,diagnostic.as_ref(),provider,unusable,track);
++    let mut receipt = meter.budget().complete(&turn.sub_id, kind, usage.input_tokens, unusable);
++    if let Some(phase)=phase { receipt.get_or_insert_with(||json!({"v":1}))["phase"]=phase; }
+     if turn.config.model_provider_id == "openai" && turn.config.model_provider.is_openai()
+         && turn.config.model_provider.base_url.is_none()
+         && let Some(mut quota) = meter.budget().quota()
