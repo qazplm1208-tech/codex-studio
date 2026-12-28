@@ -62,6 +62,9 @@ const LAYOUT: &[Target] = &[
             "30-quiet-iab.patch",
             "31-live-step-settings.patch",
             "32-stage-and-wait.patch",
+            "33-stage-economics.patch",
+            "34-tool-semantics.patch",
+            "35-compact-evidence.patch",
         ],
     },
     Target {
@@ -97,6 +100,9 @@ const LAYOUT: &[Target] = &[
             "30-quiet-iab.patch",
             "31-live-step-settings.patch",
             "32-stage-and-wait.patch",
+            "33-stage-economics.patch",
+            "34-tool-semantics.patch",
+            "35-compact-evidence.patch",
         ],
     },
     Target {
@@ -421,6 +427,35 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn both_services_apply_stage_extensions_once_in_order() {
+        let sequence = [
+            "32-stage-and-wait.patch",
+            "33-stage-economics.patch",
+            "34-tool-semantics.patch",
+            "35-compact-evidence.patch",
+        ];
+        for name in ["official", "custom"] {
+            let target = LAYOUT.iter().find(|t| t.name == name).unwrap();
+            assert!(
+                target.patches.windows(sequence.len()).any(|s| s == sequence),
+                "{name} 的阶段补丁缺失或顺序错误"
+            );
+            for patch in sequence {
+                assert_eq!(
+                    target.patches.iter().filter(|&&p| p == patch).count(),
+                    1,
+                    "{name} 重复登记补丁：{patch}"
+                );
+            }
+        }
+        let voice = LAYOUT.iter().find(|t| t.name == "voice").unwrap();
+        assert!(
+            !voice.patches.iter().any(|p| sequence.contains(p)),
+            "本组阶段补丁不应应用到听写组件"
+        );
+    }
+
     fn options(s: &str) -> super::Result<Option<Options>> {
         parse(s.split_whitespace().map(OsString::from))
     }
