@@ -51,6 +51,13 @@ const CATALOG: &[Entry] = &[
         restart: false,
     },
     Entry {
+        id: "B09",
+        default_on: true,
+        title: "内置网页操作",
+        description: "开启不打扰工作时，仅允许通过核验的内置网页操作。关闭后不再提供此例外。不影响独立网页。",
+        restart: false,
+    },
+    Entry {
         id: "B03",
         default_on: true,
         title: "工作区原页复用",
@@ -170,6 +177,7 @@ fn effect(item: &Entry) -> &'static str {
         "B03" => "从下一次读取生效，已发送的内容不改写。",
         "B04" => "下一次压缩、新会话或重新打开会话后生效。",
         "B05" => "下一次任务生效。",
+        "B09" => "关闭后下一次调用生效；开启后请新开对话。",
         _ => "下次打开相关页面时生效。",
     }
 }

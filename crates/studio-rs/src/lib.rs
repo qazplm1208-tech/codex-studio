@@ -385,6 +385,7 @@ pub fn file_lock(path: &Path) -> Res<File> {
         .map_err(|_| "另一个窗口正在操作，请稍后重试。".into())
 }
 pub mod history;
+pub mod iab;
 pub mod jobs;
 pub mod mcp;
 pub mod memory;

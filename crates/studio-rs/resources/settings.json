@@ -214,12 +214,12 @@
       "quietComputer": {
         "type": "boolean",
         "title": "不打扰工作",
-        "description": "拦截 Studio 已识别的前台 Computer Use 操作，不自动换用真实键鼠。不会限制其他程序或命令行。"
+        "description": "限制前台电脑操作。内置网页须通过当前会话的范围核验；桌面、真实键鼠和外部浏览器仍受限。此项不限制其他程序或命令行。"
       },
       "backgroundWeb": {
         "type": "boolean",
-        "title": "独立网页",
-        "description": "使用独立的无界面 Edge。临时浏览数据不与日常浏览器共享，不接入登录会话。"
+        "title": "独立网页（临时 Edge）",
+        "description": "使用独立的无界面 Edge，不会继承 Codex 内置网页或日常浏览器的登录状态。"
       },
       "backgroundControls": {
         "type": "boolean",
@@ -234,7 +234,7 @@
       "backgroundIdleMinutes": {
         "type": "integer",
         "title": "空闲释放（分钟）",
-        "description": "连续空闲达到此时长，退出本次后台进程并释放网页和窗口授权。",
+        "description": "连续空闲达到此时长，退出本次后台进程并释放临时 Edge 和窗口授权。",
         "minimum": 1,
         "maximum": 30
       },
