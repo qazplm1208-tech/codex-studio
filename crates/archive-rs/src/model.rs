@@ -96,6 +96,8 @@ pub struct Wire {
     pub round: u32,
     pub prefix: Option<i64>,
     pub read: bool,
+    // 仅信任本机派发层核对过的操作。旧请求缺省为 false，不能签发冷启动回放凭证。
+    pub verified: bool,
     pub inline: bool,
     pub inherited: bool,
     pub failed: bool,

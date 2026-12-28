@@ -237,11 +237,11 @@ impl Vault {
             PRIMARY KEY(scope,ref)) WITHOUT ROWID;
             CREATE INDEX IF NOT EXISTS compact_proof_time ON compact_proof_v1(scope,ts DESC)",
         )?;
-        tx.execute(
-            "DELETE FROM compact_proof_v1 WHERE ts<?",
-            [expires_before(cfg) as i64],
-        )?;
         let key = scope(thread);
+        tx.execute(
+            "DELETE FROM compact_proof_v1 WHERE scope=? AND ts<?",
+            params![key, expires_before(cfg) as i64],
+        )?;
         let mut total = self.total_bytes()?;
         let mut indexed = self.evidence_bytes()?;
         let mut mine = tx
@@ -310,14 +310,7 @@ impl Vault {
         page["source"] = json!("原生压缩前的工具结果；仅是当时的归档证据，不代表当前文件状态。");
         // 同一素材只有一个经济性标识；proof 回查和普通 shadow 回查共用原件名。
         if cfg.studioRevisions.B15 {
-            let has_data = page["text"].as_str().is_some_and(|v| {
-                v.split('\n').any(|s| {
-                    s.split_once("  ")
-                        .is_some_and(|(_, body)| !body.trim().is_empty())
-                })
-            }) || page["hit"]["text"]
-                .as_str()
-                .is_some_and(|s| !s.trim().is_empty());
+            let has_data = crate::recall::has_content(&page);
             let sources = if has_data {
                 std::slice::from_ref(&binding.original)
             } else {
@@ -340,7 +333,7 @@ impl Vault {
         let mut found = stmt.query(params![
             scope(thread),
             expires_before(cfg) as i64,
-            number(&args["limit"], 8, 1, 8) as i64,
+            number(&args["limit"], 20, 1, 40) as i64,
             (number(&args["offset"], 1, 1, 1_000_001) - 1) as i64
         ])?;
         let mut list = Vec::new();
@@ -399,5 +392,318 @@ impl Vault {
             }
         }
         Ok(result)
+    }
+}
+
+// 冷重开只回放已在严格路径签发的普通预览。ref 也是加密正文的 AAD；
+// 历史工具即使同名、同调用号和同输出，参数或分段不同也不复用。
+impl Vault {
+    pub(crate) fn semantic_key(
+        &self,
+        thread: &str,
+        row: &crate::model::Wire,
+        visible: &str,
+    ) -> String {
+        let tag = format!(
+            "studio-read-v1\n{thread}\n{}\n{}\n{}\n{visible}",
+            row.id, row.name, row.source
+        );
+        format!("g{}", &self.key.object_id(tag.as_bytes())[..20])
+    }
+    pub(crate) fn replay_reads(&self, thread: &str, q: &Request, cfg: &Settings) -> Result<Value> {
+        if !cfg.studioRevisions.B17
+            || cfg.mode == Mode::Off
+            || q.agent
+            || !valid_thread(thread)
+            || q.wire != 2
+            || q.rows.len() > 512
+            || self.paused(thread)?
+        {
+            return Err(UNAVAILABLE);
+        }
+        let mut ids = HashSet::new();
+        let mut edits = Vec::new();
+        let mut remaining = 1024 * 1024usize;
+        for (i, row) in q.rows.iter().enumerate() {
+            if row.index != i
+                || !row.read
+                || row.failed
+                || row.inherited
+                || row.text.is_some()
+                || row.inline
+                || !valid_id(&row.id)
+                || !accepted(&row.name)
+                || !crate::util::valid_sig(&row.source)
+                || !digest(&row.signature)
+                || row.bytes < 256
+                || row.bytes > 2 * 1024 * 1024
+                || !ids.insert(&row.id)
+            {
+                return Err(INPUT);
+            }
+            let Some(record) = self.by_id(thread, &row.id, &row.signature)? else {
+                continue;
+            };
+            let key = self.semantic_key(thread, row, &row.signature);
+            if record.tool != row.name
+                || record.id != row.id
+                || !cfg.use_preview(&record.kind)
+                || record.source != row.signature
+                || record.name != format!("{}:{}", record.kind, &key[1..])
+                || record.payload.len() > 3 * 1024 * 1024
+            {
+                continue;
+            }
+            let Ok(body) = record.decode(&self.key, thread) else {
+                continue;
+            };
+            if body.phase.is_some()
+                || body.raw.len() != row.bytes
+                || restricted(&body.raw)
+                || body.preview.is_empty()
+                || body.preview.len() >= row.bytes
+                || body.preview.len() > remaining
+            {
+                continue;
+            }
+            remaining -= body.preview.len();
+            edits.push(json!({"index":i,"id":row.id,"text":body.preview}));
+        }
+        Ok(json!({"edits":edits,"success":true}))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::Wire;
+    use crate::vault::Write;
+    use tempfile::TempDir;
+
+    const OWNER: &str = "qa_read_7";
+    const OTHER: &str = "qa_read_9";
+    const CONTENT: &str = "B19 合成开头\n关键证据 QA_ROW_57\nB19 合成结尾";
+    fn setup() -> (TempDir, Vault, Settings) {
+        let temp = tempfile::tempdir().unwrap();
+        let db = Vault::open(&temp.path().join("live-compact")).unwrap();
+        let prefs = Settings::default();
+        assert!(prefs.studioRevisions.B19);
+        (temp, db, prefs)
+    }
+    fn original(db: &Vault, thread: &str, id: &str, raw: &str, visible: &str) -> Wire {
+        let sig = hash(visible);
+        let name = format!("ingress:{id}");
+        let tx = db.transaction().unwrap();
+        db.write(
+            thread,
+            Write {
+                name: &name,
+                id,
+                tool: "exec_command",
+                kind: "ingress",
+                visible: &sig,
+                raw,
+                preview: "合成工具摘要",
+                before: raw.len().div_ceil(4),
+            },
+        )
+        .unwrap();
+        tx.commit().unwrap();
+        Wire {
+            id: id.to_owned(),
+            name: "exec_command".into(),
+            bytes: visible.len(),
+            read: true,
+            source: sig,
+            ..Default::default()
+        }
+    }
+    fn packet(row: Wire) -> Request {
+        Request {
+            kind: "evidence".into(),
+            wire: 2,
+            turn: Some(hash("本机压缩事件")),
+            rows: vec![row],
+            ..Default::default()
+        }
+    }
+    fn args(v: Value) -> Request {
+        Request {
+            kind: "archive".into(),
+            turn: Some("t1".into()),
+            arguments: v,
+            ..Default::default()
+        }
+    }
+    fn list(db: &Vault, cfg: &Settings) -> Value {
+        db.evidence_action(OWNER, &args(json!({"action":"list"})), cfg)
+            .unwrap()
+    }
+    fn accept(db: &Vault, cfg: &Settings) -> String {
+        let row = original(db, OWNER, "one", CONTENT, CONTENT);
+        let q = packet(row);
+        assert_eq!(db.capture_evidence(OWNER, &q, cfg).unwrap()["saved"], 1);
+        let b = db.total_bytes().unwrap();
+        assert!(b > CONTENT.len());
+        assert_eq!(db.capture_evidence(OWNER, &q, cfg).unwrap()["saved"], 0);
+        assert_eq!(db.total_bytes().unwrap(), b);
+        let directory = list(db, cfg);
+        assert!(!directory.to_string().contains("QA_ROW_57"));
+        directory["evidence"][0]["ref"].as_str().unwrap().to_owned()
+    }
+    #[test]
+    fn encrypted_references_require_original_and_exact_scope() {
+        let (_temp, db, cfg) = setup();
+        let id = accept(&db, &cfg);
+        let loaded: Vec<u8> = db
+            .db
+            .query_row("SELECT payload FROM compact_proof_v1", [], |r| r.get(0))
+            .unwrap();
+        assert!(
+            !loaded
+                .windows("ingress:one".len())
+                .any(|w| w == b"ingress:one")
+        );
+        assert!(!loaded.windows(9).any(|w| w == b"QA_ROW_57"));
+        let q = args(json!({"action":"read","target":format!("{id}#L2-L2")}));
+        let actual = db.evidence_action(OWNER, &q, &cfg).unwrap();
+        assert!(actual["text"].as_str().unwrap().contains("QA_ROW_57"));
+        assert!(!actual["text"].as_str().unwrap().contains("结尾"));
+        assert!(db.evidence_action(OTHER, &q, &cfg).is_err());
+        for target in [
+            format!("{id}#L2-L0"),
+            format!("{id}#L2#L1"),
+            format!("{id}:catalog"),
+            id[..14].to_owned(),
+        ] {
+            assert!(
+                db.evidence_action(OWNER, &args(json!({"action":"read","target":target})), &cfg)
+                    .is_err()
+            );
+        }
+        db.db
+            .execute("DELETE FROM archive WHERE thread=?", [OWNER])
+            .unwrap();
+        assert!(db.evidence_action(OWNER, &q, &cfg).is_err());
+    }
+    #[test]
+    fn damaged_and_expired_index_never_break_ordinary_reads() {
+        for damage in ["过期", "索引密文", "原件密文", "表结构"] {
+            let (_temp, db, cfg) = setup();
+            let id = accept(&db, &cfg);
+            let sql = match damage {
+                "过期" => "UPDATE compact_proof_v1 SET ts=1",
+                "索引密文" => "UPDATE compact_proof_v1 SET payload=zeroblob(120)",
+                "原件密文" => "UPDATE archive SET payload=zeroblob(120)",
+                _ => "ALTER TABLE compact_proof_v1 RENAME COLUMN payload TO missing",
+            };
+            db.db.execute_batch(sql).unwrap();
+            assert!(
+                db.evidence_action(OWNER, &args(json!({"action":"read","target":id})), &cfg)
+                    .is_err()
+            );
+            assert_eq!(list(&db, &cfg)["items"].as_array().unwrap().len(), 1);
+            assert!(
+                db.evidence_action(OWNER, &args(json!({"action":"help"})), &cfg)
+                    .is_ok()
+            );
+            if damage != "原件密文" {
+                let ordinary = args(json!({"action":"read","target":"ingress:one"}));
+                assert!(
+                    db.evidence_action(OWNER, &ordinary, &cfg).unwrap()["text"]
+                        .as_str()
+                        .unwrap()
+                        .contains("QA_ROW_57")
+                );
+            }
+        }
+    }
+    #[test]
+    fn reject_hidden_incomplete_mismatched_or_unapproved_sources() {
+        let (_temp, db, mut cfg) = setup();
+        let hidden = original(
+            &db,
+            OWNER,
+            "hidden",
+            &format!("尚未展示的部分\n{CONTENT}"),
+            CONTENT,
+        );
+        let mut q = packet(hidden);
+        assert_eq!(db.capture_evidence(OWNER, &q, &cfg).unwrap()["saved"], 0);
+        q.rows[0] = original(&db, OWNER, "one", CONTENT, CONTENT);
+        q.rows[0].source = hash("替代文本");
+        assert_eq!(db.capture_evidence(OWNER, &q, &cfg).unwrap()["saved"], 0);
+        q.rows[0].source = hash(CONTENT);
+        q.rows[0].inherited = true;
+        assert!(db.capture_evidence(OWNER, &q, &cfg).is_err());
+        q.rows[0].inherited = false;
+        q.rows[0].text = Some(CONTENT.into());
+        assert!(db.capture_evidence(OWNER, &q, &cfg).is_err());
+        q.rows[0].text = None;
+        q.rows[0].failed = true;
+        assert!(db.capture_evidence(OWNER, &q, &cfg).is_err());
+        q.rows[0].failed = false;
+        q.rows[0].read = false;
+        assert!(db.capture_evidence(OWNER, &q, &cfg).is_err());
+        q.rows[0].read = true;
+        q.agent = true;
+        assert!(db.capture_evidence(OWNER, &q, &cfg).is_err());
+        q.agent = false;
+        cfg.studioRevisions.B19 = false;
+        assert!(db.capture_evidence(OWNER, &q, &cfg).is_err());
+        cfg.studioRevisions.B19 = true;
+        db.control(OWNER, "pause").unwrap();
+        assert!(db.capture_evidence(OWNER, &q, &cfg).is_err());
+        db.control(OWNER, "resume").unwrap();
+        cfg.mode = Mode::Off;
+        assert!(db.capture_evidence(OWNER, &q, &cfg).is_err());
+        assert!(!db.evidence_active().unwrap());
+    }
+    #[test]
+    fn capacity_and_bounded_selection() {
+        let (_temp, db, mut cfg) = setup();
+        let mut q = packet(original(&db, OWNER, "a", CONTENT, CONTENT));
+        let cap = cfg.maxMB;
+        cfg.maxMB = 0;
+        assert_eq!(db.capture_evidence(OWNER, &q, &cfg).unwrap_err().0, QUOTA.0);
+        assert_eq!(db.evidence_bytes().unwrap(), 0);
+        cfg.maxMB = cap;
+        for n in 1..12 {
+            q.rows
+                .push(original(&db, OWNER, &format!("call{n}"), CONTENT, CONTENT));
+        }
+        assert_eq!(db.capture_evidence(OWNER, &q, &cfg).unwrap()["saved"], 4);
+        let old = db.evidence_bytes().unwrap();
+        assert!(old > 0 && old < 4096);
+        assert_eq!(list(&db, &cfg)["evidence"].as_array().unwrap().len(), 4);
+        let first = packet(original(&db, OTHER, "old", CONTENT, CONTENT));
+        assert_eq!(
+            db.capture_evidence(OTHER, &first, &cfg).unwrap()["saved"],
+            1
+        );
+        db.db
+            .execute("UPDATE compact_proof_v1 SET ts=0", [])
+            .unwrap();
+        assert!(list(&db, &cfg)["evidence"].is_null());
+        let next = packet(original(&db, OWNER, "new", CONTENT, CONTENT));
+        assert_eq!(db.capture_evidence(OWNER, &next, &cfg).unwrap()["saved"], 1);
+        let rows: i64 = db
+            .db
+            .query_row(
+                "SELECT COUNT(*) FROM compact_proof_v1 WHERE scope=?",
+                [scope(OTHER)],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(rows, 1);
+        let rows: i64 = db
+            .db
+            .query_row(
+                "SELECT COUNT(*) FROM compact_proof_v1 WHERE scope=?",
+                [scope(OWNER)],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(rows, 1);
     }
 }

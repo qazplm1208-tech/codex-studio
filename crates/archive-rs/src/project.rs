@@ -52,7 +52,20 @@ fn documents(
             .take(thread, &w.id, &segment.text)
             .filter(|_| !w.inline);
         let captured = (w.inline || capture.is_some()) && (!q.agent || w.group == q.group);
-        let key = Doc::new_key(thread, &w.id, &segment.digest);
+        // 将原调用及来源绑定到预览自身的加密 AAD。只在严格模式的实际成功读取上签发。
+        let key = if q.wire == 2
+            && !q.agent
+            && settings.studioRevisions.B17
+            && w.verified
+            && w.read
+            && !w.failed
+            && !w.inherited
+            && crate::util::valid_sig(&w.source)
+        {
+            db.semantic_key(thread, &w, &segment.digest)
+        } else {
+            Doc::new_key(thread, &w.id, &segment.digest)
+        };
         let old = segment.previous(db, thread, &w.id)?;
         if q.agent && !captured && old.is_none() && !session.seen.contains(&key) {
             continue;
