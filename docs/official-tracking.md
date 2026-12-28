@@ -2,6 +2,16 @@
 
 当前规则见 [AGENTS.md](../AGENTS.md)。按发行版本记录已检查的官方组件，而非只看当前机器安装的版本。
 
+## 2026-12-29 · 0.177.4-c20 本机候选
+
+07:08（台北时间）核对 [Windows x64 原包](https://persistent.oaistatic.com/codex-app-prod/ChatGPT-x64.msix)：855,231,348 字节、ETag `"0x8DF614B1C6697CB"`，与 c19 已验签的 26.1218.6710.0 一致。[Codex 更新日志](https://developers.openai.com/codex/changelog/)中的 0.180.0 是 CLI 版本，[ChatGPT 更新说明](https://help.openai.com/en/articles/6825453-chatgpt-release-notes)里的声音生成与 Dot 会议由官方按账号开放。这次不更换固定引擎、官方窗口、Dot 和 Skydive。账号能力不属于本机合成数据的验收范围。
+
+同时复核了 [DSH Live Compact v1.3.5](https://github.com/Tranquillitatis-Lab/dsh-live-compact/releases/tag/v1.3.5)。相对[初始移植版本 v1.2.1](https://github.com/Tranquillitatis-Lab/dsh-live-compact/compare/v1.2.1...v1.3.5)，差异为 69 次提交、120 个文件；[正式版之后的提交](https://github.com/Tranquillitatis-Lab/dsh-live-compact/compare/fef1c7b4549197cb38e5c0106a7253a212c5d2ac...4f818bae75e5a69435904fe2431507a7aa6a8213)只涉及文档和基准图。
+
+- **移植或改写**：收益观察、回读去重、超长行定位、异常和数值证据、工具调用分类、退避、压缩前证据引用。反馈调节只依据本机可比较样本。
+- **沿用本机机制**：Studio 的输入量已包含缓存读取，沿用当前线程的加密原件、前缀保护和原生压缩；不按模型名一律禁用阶段交接。既有缓存诊断负责展示，不新增上下文面板。
+- **不启用**：上游 JavaScript 自动加载、DSH 专属界面、模型预设及进程锁。已使用原生 Rust 宿主，暂不移植异步写入；改写前仍须确认原件可读。
+
 ## 2026-12-29 · 0.177.4-c19 本机试用
 
 01:35（台北时间）核对 [Windows x64 官方原包](https://persistent.oaistatic.com/codex-app-prod/ChatGPT-x64.msix)：855,231,348 字节，ETag `"0x8DF614B1C6697CB"`，对应已验签的 26.1218.6710.0。与 c18 相同。[Codex 更新日志](https://developers.openai.com/codex/changelog/)与 [ChatGPT 更新说明](https://help.openai.com/en/articles/6825453-chatgpt-release-notes)未显示需要更换 Windows 原包的新版本。
