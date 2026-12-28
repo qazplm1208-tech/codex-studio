@@ -58,6 +58,7 @@ function main(){
    }
    for(const code of [[],['--code']]){
      test('stage-wire',...variant,...code)
+     test('stage-wire','--ws',...variant,...code)
      test('recall-user',...variant,...code,...(args.includes('--stress')?['--stress']:[]))
    }
    for(const mode of ['manual','custom'])for(const setting of [[],['--off']]){

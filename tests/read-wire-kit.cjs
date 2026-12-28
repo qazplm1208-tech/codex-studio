@@ -50,26 +50,46 @@ async function play(options,route){
  const data={folder,cwd,home,runtime,ctl,received:0,errors:[],events:[]}
  if(prepare)prepare(data)
  let problem,bridge
+ const frames=new Set()
+ async function dispatch(payload,res,headers){
+  const n=++data.received
+  if(n>Math.min(192,options.fixtureBudget??50))throw Error('合成回环请求次数超限')
+  const next=await route(payload,n,data,headers)
+  reply(res,n,next,options.meter?.(n),options.transformations?.(n))
+ }
  const service=http.createServer(async(req,res)=>{
   try{
    if(!req.url.endsWith('/responses')){res.writeHead(404);res.end();return}
+   if(options.ws)throw Error('WebSocket 断开后意外回退到 HTTP')
    const pieces=[];for await(const chunk of req)pieces.push(chunk)
    const body=Buffer.concat(pieces),payload=JSON.parse(req.headers['content-encoding']==='zstd'?zlib.zstdDecompressSync(body):body)
-   const n=++data.received
-   if(n>Math.min(192,options.fixtureBudget??50))throw Error('合成回环请求次数超限')
-   const next=await route(payload,n,data,req.headers)
-   reply(res,n,next,options.meter?.(n),options.transformations?.(n))
+   await dispatch(payload,res,req.headers)
   }catch(e){problem??=e;res.writeHead(500);res.end()}
  })
+ if(options.ws){
+  // 仅转换模拟服务的响应封装。交给断言的请求是网络上收到的原始帧，不补历史。
+  data.ws={connections:0,warm:0}
+  service.on('upgrade',()=>data.ws.connections++)
+  require('./wire-ws.cjs').websocket(service,(payload,emit)=>{
+   if(payload.generate===false){
+    const id='local_warm_'+(++data.ws.warm)
+    const response={id,model:payload.model,object:'response',created_at:Math.floor(Date.now()/1000),output:[]}
+    emit({type:'response.created',response:{...response,status:'in_progress'}})
+    emit({type:'response.completed',response:{...response,status:'completed',usage:{input_tokens:0,output_tokens:0,total_tokens:0}}})
+    return
+   }
+   dispatch(payload,{writeHead(){},end(){},write(line){emit(JSON.parse(line.split('\ndata: ')[1]))}},{}).catch(e=>{problem??=e})
+  },frames,data.errors)
+ }
  try{
   await new Promise(ok=>service.listen(0,'127.0.0.1',ok))
   fs.writeFileSync(path.join(home,'config.toml'),['model_provider="local"','model="'+model+'"','check_for_update_on_startup=false',
     'sandbox_mode="read-only"','approval_policy="on-request"',...config,
     '[model_providers.local]','name="本机隔离用例"','base_url="http://127.0.0.1:'+service.address().port+'/v1"',
-    'wire_api="responses"','supports_websockets=false','request_max_retries=0','stream_max_retries=0',
+    'wire_api="responses"','supports_websockets='+Boolean(options.ws),'request_max_retries=0','stream_max_retries=0',
     ...(options.remoteCompact?['[model_providers.local.capabilities]','remote_compaction="v2"']:[]),
     '[analytics]','enabled=false','[feedback]','enabled=false'].join('\n'))
-  bridge=new Bridge(path.join(source,'engine/bin/codex.exe'),home,cwd,extra,await ctl.adapter(variant))
+  bridge=new Bridge(path.join(source,'engine/bin/codex.exe'),home,cwd,extra,{...await ctl.adapter(variant),loopbackOnly:!!options.ws})
   bridge.on('request',q=>{
    if(answer?.(q,bridge,data))return
    if(variant==='custom'&&ctl.answer(bridge,q))return
@@ -100,6 +120,7 @@ async function play(options,route){
   bridge?.stop()
   for(let i=0;i<120&&bridge?.proc&&bridge.proc.exitCode==null;i++)await delay(40)
   ctl.close()
+  for(const socket of frames)socket.destroy()
   service.closeAllConnections()
   await new Promise(done=>service.close(done))
  }

@@ -4,6 +4,7 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('n
 const {play,output,delay}=require('./read-wire-kit.cjs')
 const variant=process.argv.includes('--custom')?'custom':'official'
 const code=process.argv.includes('--code')
+const ws=process.argv.includes('--ws')
 const ask=args=>code?{exec:'text(await tools.live_compact_context('+JSON.stringify(args)+'))'}:{name:'live_compact_context',args}
 const summary='本地样本已读；约束：只读；证据：第137行；未通过：空目录；下一步：复核尾部。'
 const stage=(remaining='medium',extra={})=>({action:'checkpoint',summary,remaining,...extra})
@@ -27,17 +28,48 @@ const answer=docs=>(q,b)=>{
 }
 async function projection(remaining,hot=false){
  const docs=hot?pages(true):source
- let original,refs,point,firstBytes,nextBytes
- const receipts=await play({variant,prompt,config:['model_context_window=872000','model_auto_compact_token_limit=700000'],
+ const shouldFold=remaining==='long'&&!hot
+ const calls=[],frames=[],before=[]
+ let original,refs,point,firstBytes,nextBytes,decision,key
+ const receipts=await play({variant,prompt,ws,config:['model_context_window=872000','model_auto_compact_token_limit=700000'],
   dynamicTools:[schema],meter:n=>({input_tokens:90000+n*700,input_tokens_details:{cached_tokens:0},output_tokens:36,total_tokens:90036+n*700}),
   prepare(d){fs.writeFileSync(path.join(d.cwd,'下一步.txt'),'NEXT_STAGE_MARKER',{flag:'wx'})},
-  answer:answer(docs)
- },(p,n)=>{
+  answer(q,b){
+   if(q.method==='item/tool/call'&&q.params.tool==='read_file')calls.push(q.params.arguments.n)
+   return answer(docs)(q,b)
+  }
+ },(p,n,d)=>{
+  if(ws){
+   const bytes=Buffer.byteLength(JSON.stringify(p.input))
+   const delta=!!p.previous_response_id
+   if(n===1){key=p.prompt_cache_key;assert.ok(key)}
+   assert.equal(p.prompt_cache_key,key,'同轮不能更换缓存键')
+   const rebuild=n===10&&shouldFold
+   if(n>1&&!rebuild){
+    assert.equal(p.previous_response_id,'local_reader_'+(n-1),'预期复用紧邻的上一帧：'+n)
+    assert.equal(p.input.length,1,'增量帧重新携带了历史：'+n)
+    assert.equal(p.input[0].call_id,'readcall_'+(n-1),'增量帧的工具结果归属错误')
+    assert.ok(['function_call_output','custom_tool_call_output'].includes(p.input[0].type))
+   }else{
+    assert.ok(!delta&&p.input.some(x=>x.role==='user'&&x.content.some(c=>c.text?.includes(prompt))),
+      '首帧或重建帧缺少完整用户前缀')
+    if(rebuild){
+     // 历史调用和结果均须保留一份。重发历史与重新执行工具是两件不同的事。
+     for(let id=1;id<=8;id++){
+      const pair=p.input.filter(x=>x.call_id==='readcall_'+id).map(x=>x.type)
+      assert.deepEqual(pair,['function_call','function_call_output'])
+     }
+    }
+   }
+   frames.push({delta,bytes})
+  }
   if(n===1){
    assert.match(listed(p),/换阶段时随下个工具用 checkpoint/)
    assert.ok(listed(p).includes('remaining')&&listed(p).includes('long'))
   }
-  const results=p.input.filter(x=>x.type==='function_call_output').slice(0,8).map(x=>body(x.output))
+  const received=p.input.filter(x=>x.type==='function_call_output'&&/^readcall_[1-8]$/.test(x.call_id)).map(x=>body(x.output))
+  if(ws&&n<=9)before.push(...received)
+  const results=ws&&n<=9?before:received
   if(n<=8)return {name:'read_file',args:{n:n-1}}
   if(n===9){
    assert.equal(results.length,8)
@@ -56,14 +88,17 @@ async function projection(remaining,hot=false){
    assert.match(point.id,/^memo:[a-f0-9]{32}$/)
    assert.equal(point.pending,remaining==='long')
    nextBytes=Buffer.byteLength(JSON.stringify(p))
-   assert.deepEqual(results.slice(-3),original.slice(-3),'最近三步不得折叠')
-   assert.ok(p.input.some(x=>x.role==='user'&&x.content.some(c=>c.text?.includes(prompt))),'用户原文被截断')
-   refs=results.map((text,i)=>({i,id:text.match(/\[shadow:([^\]]+)\]/)?.[1]})).filter(r=>r.id)
-   if(remaining==='short'||hot){
-    assert.deepEqual(results,original,hot?'重建后缀过长时应放弃折叠':'临近收尾不应重建缓存前缀')
-    return null
+   if(!ws||shouldFold){
+    assert.deepEqual(results.slice(-3),original.slice(-3),'最近三步不得折叠')
+    assert.ok(p.input.some(x=>x.role==='user'&&x.content.some(c=>c.text?.includes(prompt))),'用户原文被截断')
    }
-   assert.ok(refs.length>0&&firstBytes-nextBytes>12000,'长上下文的有收益候选没有折叠')
+   refs=results.map((text,i)=>({i,id:text.match(/\[shadow:([^\]]+)\]/)?.[1]})).filter(r=>r.id)
+   if(!shouldFold){
+    if(!ws)assert.deepEqual(results,original,hot?'重建后缀过长时应放弃折叠':'临近收尾不应重建缓存前缀')
+    if(hot)decision=d.ctl.status(d.thread).last.checkpoint
+    return ws?ask({action:'notes',target:point.id}):null
+   }
+   assert.ok(refs.length>0&&(ws||firstBytes-nextBytes>12000),'长上下文的有收益候选没有折叠')
    for(const {i} of refs)assert.ok(results[i].includes(point.id)&&!results[i].includes(summary),'工作预览只应含回读引用')
    return ask({action:'notes',target:point.id})
   }
@@ -72,29 +107,38 @@ async function projection(remaining,hot=false){
    assert.equal(card.summary,summary)
    assert.equal(card.checkpoint,true)
    assert.equal(card.agent,false)
+   if(!shouldFold){assert.ok(!card.ids?.length);return null}
    assert.ok(refs.some(r=>card.ids.includes(r.id)),'笔记没有关联原件')
    return ask({action:'read',target:refs[0].id+'#L137-L139'})
   }
   assert.equal(n,12)
   assert.ok(output(p).includes(source[refs[0].i].split('\n')[136]),'未能回读已折叠的中段')
  })
+ assert.deepEqual(calls,[0,1,2,3,4,5,6,7],'旧工具被重做、漏做或顺序改变')
+ let trace
+ if(ws){
+   assert.equal(receipts.ws.connections,1,'同轮意外重新连接')
+   const full=frames.flatMap((x,i)=>x.delta?[]:[i+1])
+   assert.deepEqual(full,shouldFold?[1,10]:[1])
+   trace={full,deltas:frames.length-full.length,reads:calls.length,atStage:frames[9].bytes,next:frames[10].bytes}
+ }
  const dir=path.join(receipts.folder,'live-compact/usage-v1')
  const log=fs.readdirSync(dir).filter(x=>x.endsWith('.jsonl')).map(x=>fs.readFileSync(path.join(dir,x),'utf8')).join('\n')
  assert.ok(!log.includes(summary)&&!log.includes('page_0_line_137'),'计量记录不能保存笔记或工具正文')
  const counted=log.split(/\r?\n/).filter(Boolean).map(JSON.parse).map(x=>x.cache?.budget).filter(x=>x?.checkpointCount)
  assert.equal(counted.length,remaining==='long'&&!hot?1:0,'折叠回执丢失或重复计量')
  if(hot){
-   const cost=receipts.ctl.status(receipts.thread).last.checkpoint
+   const cost=decision
    assert.ok(cost.candidateSaved>=12000&&cost.candidateRewrite>0,'应有足量的旧材料可省，不能以无候选代替成本测试')
    assert.equal(cost.count,0)
    assert.match(cost.reason,/重建/)
-   return {remaining,folded:0,candidateSaved:cost.candidateSaved,candidateRewrite:cost.candidateRewrite}
+   return {remaining,folded:0,candidateSaved:cost.candidateSaved,candidateRewrite:cost.candidateRewrite,trace}
  }
  if(counted.length){
    assert.equal(counted[0].checkpointCount,refs.length)
    assert.ok(counted[0].checkpointSaved>0&&counted[0].checkpointRewrite>=0)
  }
- return {remaining,folded:refs.length,firstBytes,nextBytes}
+ return ws?{remaining,folded:refs.length,trace}:{remaining,folded:refs.length,firstBytes,nextBytes}
 }
 async function plan(){
  const steps=[{step:'本机检查',status:'completed'},{step:'复查',status:'in_progress'}]
@@ -138,6 +182,25 @@ async function gates(){
    assert.match(output(p),/未开启|关闭|未启用/)
   })
  }
+ // 使用已经声明过 checkpoint 的窗口。分项回退应阻止新增，但保留原有证据。
+ let id
+ const state=await play({variant,fixtureBudget:4},(p,n,d)=>{
+  if(n===1)return ask(stage('short'))
+  if(n===2){
+   id=report(p).id
+   const file=path.join(d.runtime,'live-compact.json')
+   const cfg=JSON.parse(fs.readFileSync(file,'utf8'))
+   cfg.studioRevisions={...cfg.studioRevisions,B11:false}
+   fs.writeFileSync(file,JSON.stringify(cfg))
+   return ask(stage('long',{summary:'关闭后的新笔记不应写入。'}))
+  }
+  if(n===3){assert.match(output(p),/未开启/);return ask({action:'notes'})}
+  const result=report(p)
+  assert.equal(result.total,1)
+  assert.equal(result.items[0].id,id)
+  assert.equal(result.items[0].summary,summary)
+ })
+ assert.equal(state.received,4)
 }
 async function child(fork,budget){
  let parent,master=0,worker=0,done=false,own
@@ -228,6 +291,7 @@ async function run(){
  const folded=await projection('long')
  const hot=await projection('long',true)
  const short=await projection('short')
+ if(ws){console.log('同轮 WebSocket 阶段重建和增量续接通过',JSON.stringify({variant,code,folded,short,hot}));return}
  await plan()
  if(!code){await gates();await child('all',true);await child('none',true);await child('none',false);await ownership()}
  console.log('阶段交接、成本门槛、原文回读和计划附带验证通过',JSON.stringify({variant,code,folded,short,hot}))
