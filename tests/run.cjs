@@ -28,6 +28,10 @@ function main(){
  if(!full){console.log('独立运行时全部通过。');return}
  if(!fs.existsSync(path.join(config,'engine/bin/codex-studio-native.exe')))throw Error('请先装配完整的隔离样本。')
  test('compact-switches')
+ if(args.includes('--with-c19')||env.STUDIO_C19_ROOT){
+   assert.ok(env.STUDIO_C19_ROOT,'请为跨版本归档测试提供 STUDIO_C19_ROOT')
+   test('archive-c19')
+ }
  for(const [name,...flags] of [
    ['rust-revisions'],['menu-test'],['access-test'],['access-default'],['access-default','--custom'],['route-signal'],['route-signal','--ws'],['rust-archive'],['rust-archive-recovery',...(args.includes('--stress')?['--stress']:[])],
    ['preview-integrity'],['tool-compact'],['economy'],['budget-test'],['resume-policy'],['resume-wire'],['resume-wire','--custom'],['edges'],['verify-context'],['delta-test'],
