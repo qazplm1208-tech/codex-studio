@@ -65,6 +65,27 @@ const CATALOG: &[Entry] = &[
         restart: false,
     },
     Entry {
+        id: "B11",
+        default_on: true,
+        title: "阶段笔记与局部折叠",
+        description: "主会话在复杂任务换阶段时记下结果、证据和待办。只有预计节省超过重建成本时，才精简后续请求中的旧工具输出。可按需回读原文。",
+        restart: false,
+    },
+    Entry {
+        id: "B12",
+        default_on: true,
+        title: "子代理独立预算",
+        description: "独立任务优先交接目标、约束和证据位置。普通子代理按自己的进度和预算记录阶段，只精简本线程的工具输出，保留指定的继承方式。",
+        restart: false,
+    },
+    Entry {
+        id: "B13",
+        default_on: true,
+        title: "长命令按需等待",
+        description: "模型可让本机等待已启动的非交互命令。结束、发现错误提示、命中指定文字、收到消息或到达上限时返回，最长 5 分钟。不改变普通命令。",
+        restart: false,
+    },
+    Entry {
         id: "B03",
         default_on: true,
         title: "工作区原页复用",
@@ -186,6 +207,9 @@ fn effect(item: &Entry) -> &'static str {
         "B05" => "下一次任务生效。",
         "B09" => "关闭后下一次调用生效；开启后请新开对话。",
         "B10" => "从下一次修改生效。关闭后恢复原版生效时机。",
+        "B11" => "需开启任务记忆和轮内精简。下次任务生效，不删除已有笔记。",
+        "B12" => "阶段记录需开启子代理工具、任务记忆和轮内精简。下次任务生效。",
+        "B13" => "关闭后不再接受新的长等待；开启后下次任务可用。",
         _ => "下次打开相关页面时生效。",
     }
 }
@@ -323,7 +347,7 @@ mod tests {
         assert_eq!(update("F03", false)["feedbackEntry"], "");
         let shown = update("F03", true);
         assert_eq!(shown["feedbackEntry"], crate::page::feedback_entry(false));
-        assert_eq!(shown["items"].as_array().unwrap().len(), 18);
+        assert_eq!(shown["items"].as_array().unwrap().len(), 21);
         assert!(!enabled(&app, "F01"));
         assert!(enabled(&app, "F03"));
     }

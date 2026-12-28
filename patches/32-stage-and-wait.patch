@@ -1,0 +1,772 @@
+diff --git a/codex-rs/core/src/session/multi_agents.rs b/codex-rs/core/src/session/multi_agents.rs
+--- a/codex-rs/core/src/session/multi_agents.rs
++++ b/codex-rs/core/src/session/multi_agents.rs
+@@ -110,7 +110,11 @@ pub(crate) fn resolve_usage_hints(
+     if let Some(MultiAgentRoleInstructions::Composed { base, .. })=&mut root
+         && crate::studio_efficiency::enabled("scopedAgents")
+     {
+-        base.push_str("\n\nWhen delegation is authorized, prefer fork_turns=none for independent tasks. Pass the goal, constraints, relevant paths and evidence. Inherit history when continuity matters. Keep required detail and respect explicit fork choices.");
++        if crate::studio_usage::options().is_some_and(|cfg| crate::studio_compact::phase_config(&cfg, true)) {
++            base.push_str("\n\n仅已授权且可独立完成的任务优先 fork_turns=none，用短任务书交代目标、约束、证据位置和待验证项，按需回读。相关后续复用原有子代理。依赖上下文时保留继承，遵守指定的继承、权限和模型。");
++        } else {
++            base.push_str("\n\nWhen delegation is authorized, prefer fork_turns=none for independent tasks. Pass the goal, constraints, relevant paths and evidence. Inherit history when continuity matters. Keep required detail and respect explicit fork choices.");
++        }
+     }
+     ResolvedMultiAgentV2UsageHints {
+         root,
+diff --git a/codex-rs/core/src/session/turn.rs b/codex-rs/core/src/session/turn.rs
+--- a/codex-rs/core/src/session/turn.rs
++++ b/codex-rs/core/src/session/turn.rs
+@@ -2333,6 +2333,7 @@ async fn run_sampling_request(
+         if has_audio && !guardian {
+             audio_recovery.prepare(&input.history, &projected);
+         }
++        let inherited = crate::studio_compact::inherited(&turn_context, &projected);
+         let mut prompt_input = projected
+             .into_iter()
+             .map(ResponseItemEnvelope::into_item)
+@@ -2362,6 +2363,7 @@ async fn run_sampling_request(
+                 &turn_context, &sess.thread_id.to_string(), &step_context.settings.model_info.slug,
+                 step_context.settings.model_info.usable_context_window(),
+                 &base_instructions.text, &mut prompt_input,
++                &inherited,
+                 sess.studio_meter().await.budget(),
+                 &mut studio_projection,
+             ).await;
+diff --git a/codex-rs/core/src/studio_budget.rs b/codex-rs/core/src/studio_budget.rs
+--- a/codex-rs/core/src/studio_budget.rs
++++ b/codex-rs/core/src/studio_budget.rs
+@@ -27,6 +27,12 @@ pub(crate) struct Receipt {
+     saved_bytes: i64,
+     #[serde(default, rename = "joinedBytes")]
+     joined_bytes: i64,
++    #[serde(default, rename = "checkpointCount")]
++    checkpoint_count: i64,
++    #[serde(default, rename = "checkpointSaved")]
++    checkpoint_saved: i64,
++    #[serde(default, rename = "checkpointRewrite")]
++    checkpoint_rewrite: i64,
+ }
+
+ #[derive(Clone)]
+@@ -140,7 +146,9 @@ impl Book {
+     }
+
+     pub(crate) fn stage(&self, turn: &str, input: Input, receipt: Receipt) {
+-        let numbers = [receipt.estimate, receipt.local, receipt.added, receipt.idle, receipt.idle_bytes, receipt.resume_minutes, receipt.protected, receipt.saved_bytes, receipt.joined_bytes];
++        let numbers = [receipt.estimate, receipt.local, receipt.added, receipt.idle, receipt.idle_bytes,
++            receipt.resume_minutes, receipt.protected, receipt.saved_bytes, receipt.joined_bytes,
++            receipt.checkpoint_count, receipt.checkpoint_saved, receipt.checkpoint_rewrite];
+         if receipt.seal.len() != 64 || !receipt.seal.bytes().all(|b| b.is_ascii_hexdigit())
+             || numbers.iter().any(|n| !(0..=1_000_000_000).contains(n))
+             || receipt.local == 0 || receipt.estimate == 0
+@@ -170,11 +178,17 @@ impl Book {
+         state.previous = Some(Observed {
+             input: pending.input, tokens, seal: r.seal, at: chrono::Local::now().timestamp_millis(),
+         });
+-        Some(json!({
++        let mut stats = json!({
+             "v": 1, "local": r.local, "estimate": r.estimate, "anchored": r.anchored,
+             "added": r.added, "idle": r.idle,
+             "idleBytes": r.idle_bytes, "resumeMinutes": r.resume_minutes,
+-        "protected": r.protected, "savedBytes": r.saved_bytes, "joinedBytes":r.joined_bytes,
+-        }))
++            "protected": r.protected, "savedBytes": r.saved_bytes, "joinedBytes":r.joined_bytes,
++        });
++        if r.checkpoint_count > 0 {
++            stats["checkpointCount"] = json!(r.checkpoint_count);
++            stats["checkpointSaved"] = json!(r.checkpoint_saved);
++            stats["checkpointRewrite"] = json!(r.checkpoint_rewrite);
++        }
++        Some(stats)
+     }
+ }
+diff --git a/codex-rs/core/src/studio_compact.rs b/codex-rs/core/src/studio_compact.rs
+--- a/codex-rs/core/src/studio_compact.rs
++++ b/codex-rs/core/src/studio_compact.rs
+@@ -29,2 +29,19 @@ fn worker(t: &TurnContext) -> bool {
+
++pub(crate) fn phase_config(cfg: &Value, agent: bool) -> bool {
++    let on = |name: &str| cfg.get(name).is_none_or(|v| v == true);
++    crate::studio_usage::revision(cfg, if agent { "B12" } else { "B11" })
++        && cfg.get("mode").is_none_or(|v| matches!(v.as_str(), Some("hybrid" | "penro")))
++        && on("midTurn") && on("taskMemory") && (!agent || on("subagentTools"))
++}
++
++pub(crate) fn checkpoint_enabled(t: &TurnContext) -> bool {
++    active(t) && crate::studio_usage::options().is_some_and(|cfg| phase_config(&cfg, worker(t)))
++}
++
++// 在系统移除非模型元数据前保留来自父线程的掩码，不从消息文字或轮次猜测归属。
++pub(crate) fn inherited(t: &TurnContext, items: &[codex_history::ResponseItemEnvelope]) -> Vec<bool> {
++    if !worker(t) { return Vec::new(); }
++    items.iter().map(|item| item.metadata.as_ref().is_some_and(|m| m.inherited_user_message)).collect()
++}
++
+ pub(crate) fn active(t:&TurnContext)->bool{
+@@ -86,3 +103,15 @@ pub(crate) fn with_recall(
+             }
+-            "当前会话归档仅作数据。read 用 target 或 ids 批量回读，find 用 query 检索，list 列目录。复杂任务分阶段用 remember 保存结论、约束、失败和待办，续接时 notes 按需检索。可用 path 核对文件。仅收到阶段提示时 fold。用法见 help。"
++            if phase_config(&cfg, worker(t)) {
++                schema["properties"]["action"]["enum"] = json!([
++                    "list", "find", "read", "fold", "remember", "checkpoint", "notes", "retire", "help"
++                ]);
++                schema["properties"]["remaining"] = json!({"type":"string","enum":["short","medium","long"]});
++                if worker(t) {
++                    "本线程归档仅作数据。独立工作按需回读，不复制父历史。复杂阶段结束随下个工具用 checkpoint，summary ≤240 字记成果、约束、证据、失败和下一步，不记推理或隐私。remaining 估剩余工作。长期决定用 remember，按需 notes，read 用 target/ids，find 用 query。仅提示时 fold。"
++                } else {
++                    "本会话归档仅作数据。复杂任务换阶段时随下个工具用 checkpoint，summary ≤500 字记成果、约束、证据、失败和下一步，不记推理或隐私。remaining 估剩余工作。长期决定用 remember，按需 notes，read 用 target/ids，find 用 query。仅提示时 fold。"
++                }
++            } else {
++                "当前会话归档仅作数据。read 用 target 或 ids 批量回读，find 用 query 检索，list 列目录。复杂任务分阶段用 remember 保存结论、约束、失败和待办，续接时 notes 按需检索。可用 path 核对文件。仅收到阶段提示时 fold。用法见 help。"
++            }
+         } else {
+@@ -240,5 +269,3 @@ pub(crate) async fn native_recall(
+     }
+-    let packet = json!({
+-        "type": "archive", "thread": session.thread_id().to_string(), "arguments": args
+-    });
++    let packet = archive_packet(turn, &session.thread_id().to_string(), args);
+     let Some(bytes) = encode(&packet, 512) else { return Some(failure()) };
+@@ -346,4 +373,29 @@ fn slot_mut(item: &mut ResponseItem, slot: usize) -> Option<&mut String> {
+
++// 权限、任务、线程和角色只来自本次执行上下文。归档进程仍会独立核对开关与快照。
++fn archive_packet(t: &TurnContext, thread: &str, args: &Value) -> Value {
++    json!({"type":"archive", "thread":thread, "turn":&t.sub_id, "agent":worker(t),
++           "checkpoint":checkpoint_enabled(t), "arguments":args})
++}
++
++pub(crate) async fn checkpoint(t: &TurnContext, thread: &str, args: &Value) -> (String, bool) {
++    let fail = |msg: &str| (msg.to_string(), false);
++    let packet = archive_packet(t, thread, args);
++    if packet["checkpoint"] != true {
++        return fail("本次未开启阶段笔记。");
++    }
++    if args["action"] != "checkpoint" || !args.as_object().is_some_and(|map| {
++        map.keys().all(|k| matches!(k.as_str(), "action" | "summary" | "remaining" | "target"))
++    }) {
++        return fail("阶段笔记只接受 summary、remaining 和可选的备忘编号 target。");
++    }
++    let Some(bytes) = encode(&packet, 1024) else { return fail("阶段摘要过长。") };
++    let Some(Reply { archive: Some(text), success: Some(ok), .. }) = exchange(bytes).await else {
++        return fail("阶段笔记服务暂不可用。");
++    };
++    (text, ok)
++}
++
+ // 任务笔记对同会话按需可见。文件校验仍走选中环境的原始文件沙箱，不把归档服务变成文件读取器。
+ pub(crate) async fn notes(
++    t: &TurnContext,
+     env: &crate::session::turn_context::TurnEnvironment,
+@@ -373,3 +425,3 @@ pub(crate) async fn notes(
+     }
+-    let packet = json!({"type":"archive","thread":thread,"arguments":params});
++    let packet = archive_packet(t, thread, &params);
+     let Some(bytes) = encode(&packet, 1024) else {
+@@ -441,2 +493,3 @@ struct Project<'a> {
+     agent: bool,
++    checkpoint: bool,
+     #[serde(rename = "type")]
+@@ -511,2 +564,3 @@ pub(crate) async fn capture(t: &TurnContext, thread: &str, items: &[codex_histor
+     for item in items {
++        if worker(t) && item.metadata.as_ref().is_some_and(|m| m.inherited_user_message) { continue; }
+         let Some((id, value)) = result(&item.item) else { continue };
+@@ -659,2 +713,3 @@ pub(crate) async fn project(
+     items: &mut [ResponseItem],
++    inherited: &[bool],
+     book: &crate::studio_budget::Book,
+@@ -664,3 +719,4 @@ pub(crate) async fn project(
+     book.reset_pending();
+-    book.1.apply(items,projection);
++    if worker(t) && inherited.len() != items.len() { return; }
++    book.1.apply(items,projection,inherited);
+     let pending=take_inputs(t,thread);
+@@ -685,3 +741,4 @@ pub(crate) async fn project(
+                 if new_step { round = round.saturating_add(1); new_step = false; }
+-                let v = (name.as_str(), looks_like_read(name,arguments), excluded(name,arguments), round, arguments.as_str());
++                let skip = inherited.get(i) == Some(&true) || excluded(name,arguments);
++                let v = (name.as_str(), looks_like_read(name,arguments), skip, round, arguments.as_str());
+                 if calls.insert(call_id,v).is_some() { return; }
+@@ -692,2 +749,3 @@ pub(crate) async fn project(
+                 }
++                if inherited.get(i) == Some(&true) { continue; }
+                 let Some((id,value)) = result(item) else { continue };
+@@ -721,2 +779,3 @@ pub(crate) async fn project(
+         .and_then(|u|u.host_str().map(|h|h.trim_matches(&['[',']'][..]).to_owned()));
++    let checkpoint = checkpoint_enabled(t);
+     // 只在第一次发送或本地缓存淘汰后补交历史原文。宿主缺项时不允许部分替换。
+@@ -732,3 +791,3 @@ pub(crate) async fn project(
+             host: &host, thread, turn: &t.sub_id, model, provider: &t.config.model_provider_id,
+-            window, total, group, round, rows,
++            window, total, group, round, rows, checkpoint,
+         };
+diff --git a/codex-rs/core/src/studio_read_delta.rs b/codex-rs/core/src/studio_read_delta.rs
+--- a/codex-rs/core/src/studio_read_delta.rs
++++ b/codex-rs/core/src/studio_read_delta.rs
+@@ -177,7 +177,7 @@ impl Ledger {
+     }
+
+     // 仅当原页在这份实际输入中仍完整存在，才保留缩写。每次重建均重新逐字核对。
+-    pub(super) fn apply(&self, items: &mut [ResponseItem], projection: &mut Projection) {
++    pub(super) fn apply(&self, items: &mut [ResponseItem], projection: &mut Projection, inherited: &[bool]) {
+         let Ok(entries) = self.0.lock() else { return };
+         if entries.is_empty() {
+             return;
+@@ -193,6 +193,7 @@ impl Ledger {
+                 pages.clear();
+                 calls.clear();
+             }
++            if inherited.get(index) == Some(&true) { continue; }
+             let link = match item {
+                 ResponseItem::FunctionCall {
+                     call_id,
+diff --git a/codex-rs/core/src/studio_usage.rs b/codex-rs/core/src/studio_usage.rs
+--- a/codex-rs/core/src/studio_usage.rs
++++ b/codex-rs/core/src/studio_usage.rs
+@@ -74,6 +74,13 @@ pub(crate) fn feature(name: &str) -> bool {
+     options().is_some_and(|v| v.is_object() && v.get(name).is_none_or(|x| x.as_bool() == Some(true)))
+ }
+
++// 单项回退采用稀疏覆盖：未列出时默认启用，损坏的配置不开放新入口。
++pub(crate) fn revision(cfg: &Value, name: &str) -> bool {
++    cfg.is_object() && cfg.get("studioRevisions").is_none_or(|flags| {
++        flags.is_object() && flags.get(name).is_none_or(|v| v == true)
++    })
++}
++
+ pub(crate) fn options() -> Option<Value> {
+     let exe = std::env::current_exe().ok()?;
+     let config = exe.parent()?.parent()?.parent()?.join("live-compact.json");
+diff --git a/codex-rs/core/src/tools/handlers/dynamic.rs b/codex-rs/core/src/tools/handlers/dynamic.rs
+--- a/codex-rs/core/src/tools/handlers/dynamic.rs
++++ b/codex-rs/core/src/tools/handlers/dynamic.rs
+@@ -166,15 +166,21 @@ impl DynamicToolHandler {
+         if self.tool_name.namespace.is_none()
+             && (self.tool_name.name == crate::studio_background::NAME
+                 || (self.tool_name.name == "live_compact_context"
+-                && (matches!(args["action"].as_str(),Some("remember"|"notes"|"retire"))
++                && (matches!(args["action"].as_str(),Some("remember"|"notes"|"retire"|"checkpoint"))
+                     || args["target"]=="user:prior")))
+             && !session.dynamic_tools().await.iter().any(|tool|match tool{
+                 codex_protocol::dynamic_tools::DynamicToolSpec::Function(f)=>f.name==self.tool_name.name,
+                 codex_protocol::dynamic_tools::DynamicToolSpec::Namespace(n)=>n.name==self.tool_name.name,
+             })
+         {
+-            let env = crate::tools::handlers::selected_executor(&environments, &step_context.environments)?;
+             let thread = session.thread_id().to_string();
++            if self.tool_name.name == "live_compact_context" && args["action"] == "checkpoint" {
++                let (text, ok) = crate::studio_compact::checkpoint(&turn, &thread, &args)
++                    .or_cancel(&cancellation_token).await
++                    .map_err(|_| FunctionCallError::RespondToModel("已取消阶段笔记请求。".into()))?;
++                return Ok(boxed_tool_output(FunctionToolOutput::from_text(text, Some(ok))));
++            }
++            let env = crate::tools::handlers::selected_executor(&environments, &step_context.environments)?;
+             if self.tool_name.name == crate::studio_background::NAME {
+                 if env.environment().is_remote(){
+                     return Err(FunctionCallError::RespondToModel("仅允许本地环境使用后台操作。".into()));
+@@ -199,7 +205,7 @@ impl DynamicToolHandler {
+                 return Ok(boxed_tool_output(FunctionToolOutput::from_text(
+                     result.unwrap_or_else(str::to_owned),Some(ok))));
+             }
+-            let (text, ok)=crate::studio_compact::notes(env,&thread,&args)
++            let (text, ok)=crate::studio_compact::notes(&turn,env,&thread,&args)
+                 .or_cancel(&cancellation_token).await
+                 .map_err(|_|FunctionCallError::RespondToModel("已取消任务记忆请求。".into()))?;
+             return Ok(boxed_tool_output(FunctionToolOutput::from_text(text,Some(ok))));
+diff --git a/codex-rs/core/src/tools/handlers/plan.rs b/codex-rs/core/src/tools/handlers/plan.rs
+--- a/codex-rs/core/src/tools/handlers/plan.rs
++++ b/codex-rs/core/src/tools/handlers/plan.rs
+@@ -6,19 +6,33 @@ use crate::tools::context::boxed_tool_output;
+ use crate::tools::handlers::plan_spec::create_update_plan_tool;
+ use crate::tools::registry::CoreToolRuntime;
+ use crate::tools::registry::ToolExecutor;
++use codex_async_utils::OrCancelExt;
+ use codex_code_mode::CodeModeToolResult;
+ use codex_protocol::config_types::ModeKind;
+ use codex_protocol::models::FunctionCallOutputPayload;
+ use codex_protocol::models::ResponseInputItem;
+-use codex_protocol::plan_tool::UpdatePlanArgs;
++use codex_protocol::plan_tool::{PlanItemArg, StepStatus, UpdatePlanArgs};
+ use codex_protocol::protocol::EventMsg;
+ use codex_tools::ToolName;
+ use codex_tools::ToolSpec;
+ use serde_json::Value as JsonValue;
+
+-pub struct PlanHandler;
++#[derive(Default)]
++pub struct PlanHandler {
++    pub checkpoint: bool,
++}
++
++pub struct PlanToolOutput(Option<String>);
+
+-pub struct PlanToolOutput;
++// 不向原生事件注入自定义参数，也不把计划正文当作已核实的阶段笔记。
++#[derive(serde::Deserialize)]
++#[serde(deny_unknown_fields)]
++struct StagePlan {
++    explanation: Option<String>,
++    plan: Vec<PlanItemArg>,
++    checkpoint: JsonValue,
++    remaining: Option<JsonValue>,
++}
+
+ const PLAN_UPDATED_MESSAGE: &str = "Plan updated";
+
+@@ -32,7 +46,9 @@ impl ToolOutput for PlanToolOutput {
+     }
+
+     fn to_response_item(&self, call_id: &str, _payload: &ToolPayload) -> ResponseInputItem {
+-        let mut output = FunctionCallOutputPayload::from_text(PLAN_UPDATED_MESSAGE.to_string());
++        let text = self.0.as_ref().map_or_else(|| PLAN_UPDATED_MESSAGE.to_string(),
++            |status| format!("{PLAN_UPDATED_MESSAGE}\n{status}"));
++        let mut output = FunctionCallOutputPayload::from_text(text);
+         output.success = Some(true);
+
+         ResponseInputItem::FunctionCallOutput {
+@@ -42,7 +58,11 @@ impl ToolOutput for PlanToolOutput {
+     }
+
+     fn code_mode_result(&self, _payload: &ToolPayload) -> CodeModeToolResult {
+-        CodeModeToolResult::from(JsonValue::Object(serde_json::Map::new()))
++        let mut result = serde_json::Map::new();
++        if let Some(status) = &self.0 {
++            result.insert("checkpoint".to_owned(), JsonValue::String(status.clone()));
++        }
++        CodeModeToolResult::from(JsonValue::Object(result))
+     }
+ }
+
+@@ -52,7 +72,7 @@ impl ToolExecutor<ToolInvocation> for PlanHandler {
+     }
+
+     fn spec(&self) -> ToolSpec {
+-        create_update_plan_tool()
++        create_update_plan_tool(self.checkpoint)
+     }
+
+     fn handle(&self, invocation: ToolInvocation) -> codex_tools::ToolExecutorFuture<'_> {
+@@ -68,6 +88,7 @@ impl PlanHandler {
+         let ToolInvocation {
+             session,
+             turn,
++            cancellation_token,
+             call_id: _,
+             payload,
+             ..
+@@ -88,12 +109,38 @@ impl PlanHandler {
+             ));
+         }
+
+-        let args = parse_update_plan_arguments(&arguments)?;
++        let (args, checkpoint) = match parse_update_plan_arguments(&arguments) {
++            Ok(args) => (args, None),
++            Err(error) if self.checkpoint => {
++                let stage = serde_json::from_str::<StagePlan>(&arguments).map_err(|_| error)?;
++                let mut params = serde_json::json!({"action":"checkpoint","summary":stage.checkpoint});
++                if let Some(remaining) = stage.remaining {
++                    params["remaining"] = remaining;
++                }
++                let completed = stage.plan.iter().any(|p| matches!(p.status, StepStatus::Completed));
++                (UpdatePlanArgs { explanation: stage.explanation, plan: stage.plan }, Some((completed, params)))
++            }
++            Err(error) => return Err(error),
++        };
+         session
+             .send_event(turn.as_ref(), EventMsg::PlanUpdate(args))
+             .await;
+
+-        Ok(boxed_tool_output(PlanToolOutput))
++        // 计划已经发布，归档失败只反馈附加操作的结果，不能撤销或重发原计划。
++        let status = match checkpoint {
++            None => None,
++            Some((false, _)) => Some("没有已完成的步骤，未记录阶段笔记。".to_owned()),
++            Some((true, params)) => {
++                let report = crate::studio_compact::checkpoint(&turn, &session.thread_id().to_string(), &params)
++                    .or_cancel(&cancellation_token).await;
++                Some(match report {
++                    Ok((text, true)) => text,
++                    Ok((text, false)) => format!("阶段笔记未保存：{text}"),
++                    Err(_) => "已取消等待阶段笔记，请按需用 notes 核对。".to_owned(),
++                })
++            }
++        };
++        Ok(boxed_tool_output(PlanToolOutput(status)))
+     }
+ }
+
+diff --git a/codex-rs/core/src/tools/handlers/plan_spec.rs b/codex-rs/core/src/tools/handlers/plan_spec.rs
+--- a/codex-rs/core/src/tools/handlers/plan_spec.rs
++++ b/codex-rs/core/src/tools/handlers/plan_spec.rs
+@@ -4,7 +4,7 @@ use codex_tools::ToolSpec;
+ use serde_json::json;
+ use std::collections::BTreeMap;
+
+-pub fn create_update_plan_tool() -> ToolSpec {
++pub fn create_update_plan_tool(stage: bool) -> ToolSpec {
+     let plan_item_properties = BTreeMap::from([
+         (
+             "step".to_string(),
+@@ -19,7 +19,7 @@ pub fn create_update_plan_tool() -> ToolSpec {
+         ),
+     ]);
+
+-    let properties = BTreeMap::from([
++    let mut properties = BTreeMap::from([
+         (
+             "explanation".to_string(),
+             JsonSchema::string(Some(
+@@ -39,6 +39,15 @@ pub fn create_update_plan_tool() -> ToolSpec {
+         ),
+     ]);
+
++    if stage {
++        properties.insert("checkpoint".into(), JsonSchema::string(Some(
++            "复杂阶段完成时可附成果、约束、证据、失败和下一步，代替单独 checkpoint；不记推理或隐私。".into(),
++        )));
++        properties.insert("remaining".into(), JsonSchema::string_enum(
++            vec![json!("short"), json!("medium"), json!("long")],
++            Some("仅随 checkpoint 估剩余工作。".into()),
++        ));
++    }
+     ToolSpec::Function(ResponsesApiTool {
+         name: "update_plan".to_string(),
+         description: r#"Updates the task plan.
+diff --git a/codex-rs/core/src/tools/handlers/shell_spec.rs b/codex-rs/core/src/tools/handlers/shell_spec.rs
+--- a/codex-rs/core/src/tools/handlers/shell_spec.rs
++++ b/codex-rs/core/src/tools/handlers/shell_spec.rs
+@@ -96,7 +96,7 @@ pub(crate) fn create_exec_command_tool(options: ExecCommandHandlerOptions) -> To
+ }
+
+ pub fn create_write_stdin_tool() -> ToolSpec {
+-    let properties = BTreeMap::from([
++    let mut properties = BTreeMap::from([
+         (
+             "session_id".to_string(),
+             JsonSchema::number(Some(
+@@ -123,6 +123,14 @@ pub fn create_write_stdin_tool() -> ToolSpec {
+         ),
+     ]);
+
++    if crate::unified_exec::studio_wait::enabled() {
++        properties.insert("wait".into(), JsonSchema::boolean(Some(
++            "等本机非交互长命令时设 true，留空 chars；完成、错误提示、消息或上限时返回。yield_time_ms 默认且最多 300000，代码模式同步设首行 // @exec: {\"yield_time_ms\":300000}。".into(),
++        )));
++        properties.insert("until".into(), JsonSchema::string(Some(
++            "仅 wait=true：遇到这段单行原文也返回，最多 128 字节。".into(),
++        )));
++    }
+     ToolSpec::Function(ResponsesApiTool {
+         name: "write_stdin".to_string(),
+         description:
+diff --git a/codex-rs/core/src/tools/handlers/unified_exec/write_stdin.rs b/codex-rs/core/src/tools/handlers/unified_exec/write_stdin.rs
+--- a/codex-rs/core/src/tools/handlers/unified_exec/write_stdin.rs
++++ b/codex-rs/core/src/tools/handlers/unified_exec/write_stdin.rs
+@@ -26,8 +26,10 @@ use super::post_unified_exec_tool_use_payload;
+ struct WriteStdinArgs {
+     #[serde(default)]
+     chars: String,
+-    #[serde(default = "super::default_write_stdin_yield_time_ms")]
+-    yield_time_ms: u64,
++    yield_time_ms: Option<u64>,
++    #[serde(default)]
++    wait: bool,
++    until: Option<String>,
+     #[serde(default)]
+     max_output_tokens: Option<usize>,
+ }
+@@ -85,6 +87,33 @@ impl WriteStdinHandler {
+             ));
+         };
+         let args = WriteStdinArgs::parse(&payload)?;
++        if args.until.is_some() && !args.wait {
++            return Err(FunctionCallError::RespondToModel("指定 until 时请同时使用 wait=true。".into()));
++        }
++        let wait_until = if args.wait {
++            if !crate::unified_exec::studio_wait::enabled() {
++                return Err(FunctionCallError::RespondToModel("本机未开启长命令等待。".into()));
++            }
++            if !args.chars.is_empty()
++                || step_context.environments.resolve_env(Some(&terminal.environment_id))?.environment().is_remote()
++            {
++                return Err(FunctionCallError::RespondToModel("长等待只接受本机命令和空输入，未发送字符。".into()));
++            }
++            if args.until.as_ref().is_some_and(|s| {
++                s.trim().is_empty() || s.len() > 128 || s.chars().any(char::is_control)
++            }) {
++                return Err(FunctionCallError::RespondToModel("until 需要 1 至 128 字节的单行文字。".into()));
++            }
++            Some(args.until.as_deref().unwrap_or_default())
++        } else {
++            None
++        };
++        let yield_time_ms = if args.wait {
++            let cap = crate::unified_exec::DEFAULT_MAX_BACKGROUND_TERMINAL_TIMEOUT_MS;
++            args.yield_time_ms.unwrap_or(cap).min(cap)
++        } else {
++            args.yield_time_ms.unwrap_or_else(super::default_write_stdin_yield_time_ms)
++        };
+         let started = std::time::Instant::now();
+         let context = UnifiedExecContext::new(
+             session.clone(),
+@@ -100,7 +129,8 @@ impl WriteStdinHandler {
+                 WriteStdinRequest {
+                     terminal: &terminal,
+                     input: &args.chars,
+-                    yield_time_ms: args.yield_time_ms,
++                    wait_until,
++                    yield_time_ms,
+                     max_output_tokens: args.max_output_tokens,
+                     truncation_policy: context
+                         .step_context
+@@ -127,6 +157,7 @@ impl WriteStdinHandler {
+             Err(UnifiedExecError::StdinApproval(ToolError::Codex(err))) => {
+                 format!("write_stdin approval failed: {err}")
+             }
++            Err(UnifiedExecError::ProcessFailed { message }) if args.wait => format!("长命令等待失败：{message}"),
+             Err(err) => format!("write_stdin failed: {err}"),
+         };
+         Err(FunctionCallError::RespondToModel(message))
+diff --git a/codex-rs/core/src/tools/registry_tests.rs b/codex-rs/core/src/tools/registry_tests.rs
+--- a/codex-rs/core/src/tools/registry_tests.rs
++++ b/codex-rs/core/src/tools/registry_tests.rs
+@@ -794,7 +794,7 @@ async fn hook_updates_use_validated_payload_bytes_for_freshness() -> anyhow::Res
+         let session = Arc::new(session);
+         let tool_name = codex_tools::ToolName::plain(name);
+         let handler: Box<dyn CoreToolRuntime> = match name {
+-            "update_plan" => Box::new(crate::tools::handlers::PlanHandler),
++            "update_plan" => Box::new(crate::tools::handlers::PlanHandler::default()),
+             "wait_agent" => {
+                 Box::new(crate::tools::handlers::multi_agents_v2::WaitAgentHandler::default())
+             }
+diff --git a/codex-rs/core/src/tools/spec_plan.rs b/codex-rs/core/src/tools/spec_plan.rs
+--- a/codex-rs/core/src/tools/spec_plan.rs
++++ b/codex-rs/core/src/tools/spec_plan.rs
+@@ -1513,7 +1513,9 @@ fn add_core_utility_tools(
+     let model_messages = ResolvedModelMessages::from_model(context.model_info);
+
+     if turn_context.config.update_plan_enabled {
+-        registry.add(PlanHandler);
++        registry.add(PlanHandler {
++            checkpoint: crate::studio_compact::checkpoint_enabled(turn_context),
++        });
+     }
+
+     if features.enabled(Feature::DeferredExecutor) {
+diff --git a/codex-rs/core/src/tools/spec_plan_tests.rs b/codex-rs/core/src/tools/spec_plan_tests.rs
+--- a/codex-rs/core/src/tools/spec_plan_tests.rs
++++ b/codex-rs/core/src/tools/spec_plan_tests.rs
+@@ -524,7 +524,7 @@ async fn allowed_tools_filter_sources_before_code_mode_and_discovery() {
+             allowed_tools: allowed.clone(),
+             ..Default::default()
+         }));
+-        registry.add(crate::tools::handlers::PlanHandler);
++        registry.add(crate::tools::handlers::PlanHandler::default());
+         let hosted = append_source_tools(
+             &turn,
+             turn.model_info(),
+diff --git a/codex-rs/core/src/unified_exec/mod.rs b/codex-rs/core/src/unified_exec/mod.rs
+--- a/codex-rs/core/src/unified_exec/mod.rs
++++ b/codex-rs/core/src/unified_exec/mod.rs
+@@ -54,6 +54,7 @@ mod process_manager;
+ pub(crate) use process_manager::exec_env_policy_from_shell_policy;
+ mod process_state;
+ mod shell_snapshot;
++pub(crate) mod studio_wait;
+ mod stdin_approval;
+
+ pub(crate) fn set_deterministic_process_ids_for_tests(enabled: bool) {
+@@ -126,6 +127,8 @@ pub(crate) struct TerminalSession {
+ #[derive(Debug)]
+ pub(crate) struct WriteStdinRequest<'a> {
+     pub terminal: &'a TerminalSession,
++    /// None 沿用原版；空串只监听状态，非空串额外匹配指定标记。
++    pub wait_until: Option<&'a str>,
+     pub input: &'a str,
+     pub yield_time_ms: u64,
+     pub max_output_tokens: Option<usize>,
+diff --git a/codex-rs/core/src/unified_exec/mod_tests.rs b/codex-rs/core/src/unified_exec/mod_tests.rs
+--- a/codex-rs/core/src/unified_exec/mod_tests.rs
++++ b/codex-rs/core/src/unified_exec/mod_tests.rs
+@@ -324,6 +324,7 @@ async fn write_stdin(
+             ),
+             WriteStdinRequest {
+                 terminal: &terminal,
++                wait_until: None,
+                 input,
+                 yield_time_ms,
+                 max_output_tokens: None,
+@@ -1077,6 +1078,7 @@ async fn stdin_approval_preserves_the_reviewed_terminal() -> anyhow::Result<()>
+             &context,
+             WriteStdinRequest {
+                 terminal: &original,
++                wait_until: None,
+                 input: "",
+                 yield_time_ms: 250,
+                 max_output_tokens: None,
+@@ -1129,6 +1131,7 @@ async fn stdin_approval_observes_strict_review_enabled_while_queued() -> anyhow:
+         &context,
+         WriteStdinRequest {
+             terminal: &terminal,
++            wait_until: None,
+             // NUL input must be rejected when strict review becomes required.
+             input: "\0",
+             yield_time_ms: 250,
+diff --git a/codex-rs/core/src/unified_exec/process_manager.rs b/codex-rs/core/src/unified_exec/process_manager.rs
+--- a/codex-rs/core/src/unified_exec/process_manager.rs
++++ b/codex-rs/core/src/unified_exec/process_manager.rs
+@@ -1034,7 +1034,15 @@ impl UnifiedExecProcessManager {
+             tracing::Span::current().record("original_exec_call_id", call_id);
+         }
+         // Serialize writes and polls on the original terminal.
+-        let _interaction_guard = locked_process.interaction_lock().lock_owned().await;
++        let lock = locked_process.interaction_lock();
++        let _interaction_guard = if request.wait_until.is_some() {
++            // 不排队叠加多个长等待。冲突时原会话仍由之前的操作持有。
++            lock.try_lock_owned().map_err(|_| UnifiedExecError::process_failed(
++                "同一终端仍有操作，请在该操作返回后使用原 session_id 继续。".to_owned(),
++            ))?
++        } else {
++            lock.lock_owned().await
++        };
+         // A queued write must observe strict review enabled while it was waiting.
+         let strict_auto_review = context.step_context.turn.strict_auto_review_enabled();
+         let approval = {
+@@ -1044,6 +1052,11 @@ impl UnifiedExecProcessManager {
+                 .get(&process_id)
+                 .filter(|entry| Arc::ptr_eq(&entry.process, locked_process))
+                 .ok_or(UnifiedExecError::UnknownProcessId { process_id })?;
++            if request.wait_until.is_some() && (entry.tty || !request.input.is_empty()) {
++                return Err(UnifiedExecError::process_failed(
++                    "长等待只支持非交互命令的空输入，未发送字符。".to_owned(),
++                ));
++            }
+             entry.stdin_approval(context, request.input, strict_auto_review)?
+         };
+         if let Some((approval, approval_reason)) = approval {
+@@ -1174,6 +1187,11 @@ impl UnifiedExecProcessManager {
+         };
+         let start = Instant::now();
+         let deadline = start + Duration::from_millis(yield_time_ms);
++        let deadline = if let Some(marker) = request.wait_until {
++            super::studio_wait::observe(context, &request, &output, marker, deadline).await?
++        } else {
++            deadline
++        };
+         let collected_output =
+             Self::collect_output_until_deadline(&output, pause_state, deadline).await;
+         let wall_time = Instant::now().saturating_duration_since(start);
+diff --git a/codex-rs/core/src/unified_exec/process_manager_tests.rs b/codex-rs/core/src/unified_exec/process_manager_tests.rs
+--- a/codex-rs/core/src/unified_exec/process_manager_tests.rs
++++ b/codex-rs/core/src/unified_exec/process_manager_tests.rs
+@@ -652,6 +652,7 @@ async fn accepted_terminal_input_starts_the_output_window_immediately() {
+             &context,
+             WriteStdinRequest {
+                 terminal: &terminal,
++                wait_until: None,
+                 input: "hello\n",
+                 yield_time_ms: MIN_YIELD_TIME_MS,
+                 max_output_tokens: None,
+@@ -709,6 +710,7 @@ async fn cancelled_write_after_remote_exit_preserves_output_and_normal_cleanup()
+     // A surviving Code Mode call still has a live call token after its turn is cancelled.
+     let request = |input| WriteStdinRequest {
+         terminal: &terminal,
++        wait_until: None,
+         input,
+         yield_time_ms: MIN_YIELD_TIME_MS,
+         max_output_tokens: None,
+diff --git a/codex-rs/core/src/unified_exec/studio_wait.rs b/codex-rs/core/src/unified_exec/studio_wait.rs
+new file mode 100644
+--- /dev/null
++++ b/codex-rs/core/src/unified_exec/studio_wait.rs
+@@ -0,0 +1,90 @@
++//! 仅用于显式的非交互长等待。观察期间不读取用户输入，不消耗终端字节，不重启命令。
++use super::process::OutputHandles;
++use super::{UnifiedExecContext, UnifiedExecError, WriteStdinRequest, resolve_max_tokens};
++use codex_utils_output_truncation::TruncationPolicy;
++use tokio::time::{Duration, Instant};
++
++pub(crate) fn enabled() -> bool {
++    std::env::var_os("CODEX_STUDIO_LIVE_COMPACT").as_deref() == Some(std::ffi::OsStr::new("1"))
++        && std::env::var_os("CODEX_STUDIO_LC_HOME")
++            .is_some_and(|p| !std::path::Path::new(&p).join("disabled").exists())
++        && crate::studio_usage::options().is_some_and(|cfg| crate::studio_usage::revision(&cfg, "B13"))
++}
++
++// 错误文字只触发提前交回输出，不能代替退出码。普通进度、错误计数和任意子串不算。
++fn significant(bytes: &[u8], marker: &str) -> bool {
++    let text = String::from_utf8_lossy(bytes);
++    if !marker.is_empty() && text.contains(marker) {
++        return true;
++    }
++    text.lines().any(|line| {
++        let line = line.trim_start().to_ascii_lowercase();
++        ["error:", "fatal:", "fatal error:", "npm error ", "npm err! ", "[error]",
++            "错误：", "致命错误：", "失败：", "traceback (most recent call last):"]
++            .iter().any(|prefix| line.starts_with(prefix))
++            || (line.starts_with("error[") && line.contains("]:"))
++            || line.contains(": error: ")
++            || line.contains(": fatal error ")
++            || line.contains(": error msb")
++            || line.contains(": error cs")
++    })
++}
++
++pub(super) async fn observe(
++    context: &UnifiedExecContext,
++    request: &WriteStdinRequest<'_>,
++    output: &OutputHandles,
++    marker: &str,
++    deadline: Instant,
++) -> Result<Instant, UnifiedExecError> {
++    let cap = TruncationPolicy::Tokens(resolve_max_tokens(request.max_output_tokens))
++        .byte_budget().min(request.truncation_policy.byte_budget()).min(128 * 1024);
++    let watermark = (cap - cap / 4).max(1);
++    // 订阅后检查整个未交付窗口，可识别跨分块的标记和调用前已经到达的错误。
++    // 限制扫描频率和单次快照体积，最终只由原采集器取走一次输出。
++    let changed = async {
++        loop {
++            let notify = output.output_notify.notified();
++            let snapshot = {
++                let buffer = output.output_buffer.lock().await;
++                if buffer.pending.total_bytes() >= watermark {
++                    return;
++                }
++                buffer.pending.to_bytes()
++            };
++            if significant(&snapshot, marker) {
++                return;
++            }
++            notify.await;
++            tokio::time::sleep(Duration::from_millis(40)).await;
++        }
++    };
++    let input = crate::thread_input::wait_for_input_activity(
++        &context.session,
++        &context.step_context.turn.sub_id,
++        deadline.saturating_duration_since(Instant::now()),
++    );
++    tokio::select! {
++        biased;
++        _ = context.cancellation_token.cancelled() => Err(UnifiedExecError::Cancelled),
++        _ = context.step_context.turn_cancellation.cancelled() => Err(UnifiedExecError::Cancelled),
++        _ = output.cancellation_token.cancelled() => Ok(deadline),
++        _ = input => Ok(Instant::now()),
++        _ = tokio::time::sleep_until(deadline) => Ok(deadline),
++        _ = changed => Ok(deadline.min(Instant::now() + Duration::from_millis(50))),
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::significant;
++    #[test]
++    fn signal_is_not_an_error_count_or_a_pattern() {
++        assert!(!significant(b"progress: 5/8\n0 errors, 2 warnings\n", ""));
++        assert!(!significant(b"error count: 0\nwarning: error code not set", "[a-z]+"));
++        assert!(significant(b"progress\r\n error[E0425]: missing\n", ""));
++        assert!(significant(b"FILE : error MSB1009: missing", ""));
++        assert!(significant("阶段.2[完成]".as_bytes(), ".2[完成]"));
++        assert!(significant(b"bad utf8:\xff\nfatal: missing", ""));
++    }
++}

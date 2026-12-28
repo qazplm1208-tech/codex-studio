@@ -17,7 +17,7 @@ async function scenario(fork,mode){
   if(customRole)cfg.push('subagent_usage_hint_text='+JSON.stringify(custom))
  if(customDeveloper)cfg.push('subagent_developer_instructions='+JSON.stringify(custom))
  const extra=['-c','features.multi_agent_v2_dynamic_tools=true']
- const prefs=mode==='scope-off'?{scopedAgents:false}:control?{briefAgentReports:false}:mode==='separate'?{subagentTools:false,briefAgentReports:true}:{}
+ const prefs=mode==='scope-off'?{scopedAgents:false}:mode==='budget-off'?{studioRevisions:{B12:false}}:control?{briefAgentReports:false}:mode==='separate'?{subagentTools:false,briefAgentReports:true}:{}
  const wanted=Number(!control&&!customRole&&!customDeveloper)
  let main=0,child=0,parent,finished=false,initial
  await play({variant,prefs,extra,config:cfg},async(q,n,ctx,h)=>{
@@ -45,7 +45,11 @@ async function scenario(fork,mode){
   }
   main++
   assert.equal(count,0,'主会话不应被子代理汇报规则影响')
-  assert.equal(parts.filter(x=>x.includes('When delegation is authorized, prefer fork_turns=none')).length,['scope-off','root'].includes(mode)?0:1,'按需继承建议必须尊重独立开关和自定义角色')
+  const hint=parts.filter(x=>x.includes('仅已授权且可独立完成的任务优先 fork_turns=none'))
+  const legacy=parts.filter(x=>x.includes('When delegation is authorized, prefer fork_turns=none'))
+  assert.equal(hint.length+legacy.length,['scope-off','root'].includes(mode)?0:1,'按需继承建议必须尊重独立开关和自定义角色')
+  assert.equal(legacy.length,['separate','budget-off'].includes(mode)?1:0,'关闭独立预算时应恢复原有建议')
+  if(hint.length)assert.match(hint[0],/目标、约束、证据位置和待验证项.*复用原有子代理.*保留继承.*权限和模型/)
   if(mode==='root')assert.ok(parts.some(x=>x.includes(custom)))
   if(main===1)return {name:'spawn_agent',namespace:'collaboration',args:{task_name:'brief_case',message:'模拟校验，按指定格式报告。',fork_turns:fork}}
   for(let i=0;!finished&&i<160;i++)await delay(50)
@@ -56,7 +60,7 @@ async function scenario(fork,mode){
 }
 async function run(){
  for(const f of ['all','none'])await scenario(f,'default')
- for(const mode of ['off','separate','role','developer','scope-off','root'])await scenario('none',mode)
+ for(const mode of ['off','separate','budget-off','role','developer','scope-off','root'])await scenario('none',mode)
  console.log('普通子代理回环通过：继承/全新、开关独立、自定义角色与开发者覆盖，父线程不受影响，连续请求不重复。',variant)
 }
 run().catch(e=>{console.error('子代理汇报验证失败',e.message.slice(0,185),e.stack.split('\n').find(s=>s.includes('worker-reports'))?.slice(-103));process.exitCode=1})
