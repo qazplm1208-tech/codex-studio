@@ -90,7 +90,7 @@ pub(super) fn render(data: &V, enabled: bool) -> String {
     if !enabled && observed == 0 {
         return String::new();
     }
-    let mut out = String::from("<h3>阶段压缩收益（估算）</h3>");
+    let mut out = String::from(r#"<h3 id="phase-savings" tabindex="-1">阶段压缩收益（估算）</h3>"#);
     if !enabled {
         out += "<p class=\"help\">观察已关闭，仅显示已有记录。</p>";
     }

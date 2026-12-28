@@ -327,6 +327,70 @@ function simulatedWindow(){
   c.workspace=workspaceFixture(c)
   return c
 }
+test('阶段收益：原版点击和键盘都只滚动 Studio，避开吸顶导航并把焦点交给原卡标题',async()=>{
+  const a=simulatedWindow()
+  a.enter();await a.delay()
+  await a.render('cache',{period:'month',page:3})
+  const calls=a.calls.length,view=a.state
+  const button=a.$('phase-locate'),title=a.$('phase-savings'),scroll=a.root.querySelector('.shell')
+  button.dataset.bind=JSON.stringify({locate:'phase'})
+  button.closest=q=>q.includes('button[data-bind]')?button:null
+  a.main.contains=n=>n===title
+  scroll.querySelector=q=>q==='header'?{getBoundingClientRect:()=>({bottom:147})}:null
+  title.getBoundingClientRect=()=>({top:1680-scroll.scrollTop})
+  let focused=0
+  title.focus=options=>{assert.equal(options.preventScroll,true);focused++;a.root.activeElement=title}
+  const click=(trusted,detail)=>a.root.fire('click',{target:button,isTrusted:trusted,detail,stopPropagation(){}})
+  click(false,1)
+  assert.equal(focused,0)
+  for(const key of [null,'Enter',' ']){
+    scroll.scrollTop=54
+    if(key){
+      // 浏览器在原生按钮上将未被拦截的键盘激活转换为 detail=0 的 click。
+      a.root.fire('keydown',{target:button,isTrusted:true,key,preventDefault(){assert.fail('不应拦截原生按钮键盘激活')}})
+    }
+    click(true,key?0:1)
+    await a.delay()
+    assert.equal(scroll.scrollTop,1521)
+    assert.equal(a.root.activeElement,title)
+  }
+  assert.equal(focused,3)
+  a.main.contains=()=>false
+  scroll.scrollTop=90
+  click(true,1)
+  await a.delay()
+  assert.equal(scroll.scrollTop,90)
+  assert.equal(focused,3)
+  assert.equal(a.route,'cache')
+  assert.equal(a.state,view)
+  assert.equal(a.calls.length,calls,'定位不能刷新、调工具或更换原版路由')
+  a.leave(true)
+})
+test('阶段收益：备用界面只调整本框架的文档位置，失效按钮不能改变滚动或发请求',async()=>{
+  const script=fs.readFileSync(path.join(__dirname,'../crates/studio-rs/resources/host.js'),'utf8')
+  const from=script.indexOf('async function run(node)'),to=script.indexOf("\ndocument.addEventListener('click'",from)
+  assert.ok(from>0&&to>from)
+  const scroll={scrollTop:67}
+  const button={dataset:{bind:JSON.stringify({locate:'phase'})}}
+  let focused=0
+  const title={getBoundingClientRect:()=>({top:945-scroll.scrollTop}),
+    focus(opts){assert.equal(opts.preventScroll,true);focused++}}
+  const env={route:'cache',locked:false,closed:false,ready:true,
+    $:id=>id==='phase-locate'?button:id==='phase-savings'?title:null,
+    main:{contains:n=>n===title},document:{scrollingElement:scroll,
+      querySelector:q=>q==='.shell>header'?{getBoundingClientRect:()=>({bottom:55})}:null},
+    render:()=>assert.fail('不应重载页面'),call:()=>assert.fail('不应向宿主发消息')}
+  const run=vm.runInNewContext('('+script.slice(from,to).trim()+')',env)
+  await run(button)
+  assert.equal(scroll.scrollTop,878)
+  assert.equal(focused,1)
+  scroll.scrollTop=17
+  await run({...button})
+  env.route='home'
+  await run(button)
+  assert.equal(scroll.scrollTop,17)
+  assert.equal(focused,1)
+})
 test('F05 同窗从原版其他线程重开性能页，另一窗口冷启为用量，旧定时器不会继续读取',async()=>{
   const a=simulatedWindow(),b=simulatedWindow()
   a.enter();await a.delay()

@@ -754,6 +754,15 @@
     }
     if (!node.dataset.bind) return
     const a = JSON.parse(node.dataset.bind)
+    if (a.locate==='phase') {
+      // 原生按钮同时响应键盘和点击。只滚动 Studio 的容器，避开吸顶导航，不动原版页面。
+      const target=$('phase-savings'),scroll=root.querySelector('.shell')
+      if (route!=='cache'||node!==$('phase-locate')||!scroll||!target||!main.contains(target)) return
+      const top=scroll.querySelector('header')?.getBoundingClientRect().bottom ?? scroll.getBoundingClientRect().top
+      scroll.scrollTop=Math.max(0,scroll.scrollTop+target.getBoundingClientRect().top-top-12)
+      target.focus({preventScroll:true})
+      return
+    }
     if (reading && a.call) {
       if (node.type === 'checkbox') node.checked = saves.pending.get(node.id)?.wanted ?? node.defaultChecked
       toast('页面正在加载，请稍后重试。')

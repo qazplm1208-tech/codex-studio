@@ -86,7 +86,7 @@ fn filters(s: &V, r: &V, explain: bool) -> String {
     }
     out + "</div>"
 }
-fn headline(r: &V) -> String {
+fn headline(r: &V, has_phase: bool) -> String {
     let totals = &r["总计"];
     let unknown = millis(&totals["缺少缓存读数"]) > 0;
     let rate = &totals["缓存命中率百分比"];
@@ -132,12 +132,20 @@ fn headline(r: &V) -> String {
     out.push_str("</div>");
     let _ = write!(
         out,
-        "<div class=\"line caption overview-line\"><span>{} 条响应</span><span>{} 个会话</span><span>{} 轮任务</span><span>总计 {} Token</span></div>",
+        "<div class=\"line caption overview-line\"><span>{} 条响应</span><span>{} 个会话</span><span>{} 轮任务</span><span>总计 {} Token</span>",
         num(&totals["请求"]),
         num(&r["会话数"]),
         num(&r["任务轮数"]),
         num(&totals["合计"])
     );
+    if has_phase {
+        let _ = write!(
+            out,
+            r#"<button type="button" class="link" id="phase-locate" aria-controls="phase-savings" {}>阶段收益</button>"#,
+            bind(&json!({"locate":"phase"}))
+        );
+    }
+    out.push_str("</div>");
     if unknown {
         out += &note(
             &format!(
@@ -447,7 +455,7 @@ fn entries(data: &V, detail: &str) -> String {
 fn history_id(s: &str) -> bool {
     crate::hex_id(s, 8, 32)
 }
-fn cache(ctx: &App, s: &V, r: &V) -> String {
+fn cache(ctx: &App, s: &V, r: &V, stage: &str) -> String {
     let h = &r["缓存健康"];
     let lost = millis(&r["总计"]["未命中输入"]).max(0) as f64;
     let mut bars = String::new();
@@ -559,9 +567,8 @@ fn cache(ctx: &App, s: &V, r: &V) -> String {
     out += &group(
         "压缩前后",
         &card(&format!(
-            "<div class=\"double\">{compare}</div>{prefix_note}<p class=\"help\">配对输入缩短比例：{}。压缩请求和压缩后的第一条请求分别计量。</p>{}",
-            pct(&r["压缩后首条"]["输入缩短比例百分比"]),
-            phase::render(&h["压缩收益"], crate::revisions::enabled(ctx, "B14"))
+            "<div class=\"double\">{compare}</div>{prefix_note}<p class=\"help\">配对输入缩短比例：{}。压缩请求和压缩后的第一条请求分别计量。</p>{stage}",
+            pct(&r["压缩后首条"]["输入缩短比例百分比"])
         )),
         "",
     );
@@ -610,6 +617,12 @@ pub fn view(ctx: &App, s: &V, is_cache: bool, enhanced: bool) -> Res<String> {
         }
     }
     let r = operations::usage_page(ctx, &args, is_cache)?;
+    // 只生成一次，使页首定位动作和当前筛选内实际可见的标题始终成对。
+    let stage = if is_cache {
+        phase::render(&r["缓存健康"]["压缩收益"], crate::revisions::enabled(ctx, "B14"))
+    } else {
+        String::new()
+    };
     let date = format!(
         "{} 至 {} · 后台和共享历史按响应去重",
         string(&r["开始日期"]),
@@ -624,12 +637,12 @@ pub fn view(ctx: &App, s: &V, is_cache: bool, enhanced: bool) -> Res<String> {
         &date,
         "",
     ) + &filters(s, &r, enhanced)
-        + &headline(&r);
+        + &headline(&r, !stage.is_empty());
     if flag(&r["allowance"]["low"]) {
         out += &note(&monitor::warning(&r["allowance"]), true)
     }
     if is_cache {
-        out += &cache(ctx, s, &r)
+        out += &cache(ctx, s, &r, &stage)
     } else if !matches!(detail, "uncached" | "tool") {
         out += &timeline(array(&r["按日期"]));
         out += &quota(&r);

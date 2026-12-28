@@ -48,6 +48,20 @@ const focus={period:'custom',from:date,to:date}
 const report=(state={})=>app.query({...focus,...state}).缓存健康.压缩收益
 const cache=(state={})=>app.call('studio_view',{view:'cache',state:{...focus,...state}}).html
 const revision=(flag,id)=>JSON.parse(app.command(['revision',flag,id]))
+function shortcut(html,present){
+ const links=html.match(/id="phase-locate"/g)||[],targets=html.match(/id="phase-savings"/g)||[]
+ assert.equal(links.length,Number(present),'定位动作不应缺失或重复')
+ assert.equal(targets.length,links.length,'定位动作与收益标题不成对')
+ if(!present)return
+ const row=html.match(/<div class="line caption overview-line">([\s\S]*?)<\/div>/)?.[1]
+ const button=row?.match(/<button ([^>]*id="phase-locate"[^>]*)>阶段收益<\/button>/)?.[1]
+ assert.ok(button&&row.indexOf('总计')<row.indexOf('阶段收益'),'按钮应位于页首总计之后')
+ assert.match(button,/type="button"/)
+ assert.match(button,/aria-controls="phase-savings"/)
+ assert.doesNotMatch(button,/href=|onclick=/)
+ assert.deepEqual(JSON.parse(button.match(/data-bind="([^"]+)"/)[1].replaceAll('&quot;','"')),{locate:'phase'})
+ assert.match(html,/<h3 id="phase-savings" tabindex="-1">阶段压缩收益（估算）<\/h3>/)
+}
 const r=report()
 const {合计:all,主会话:m,子代理:a}=r
 assert.deepEqual([all.已观察,all.未提供,all.记录异常],[12,1,3])
@@ -70,6 +84,8 @@ assert.ok(!JSON.stringify(cli).includes(secret),'任意错误文字、聊天或�
 assert.deepEqual(report({thread:actor.slice(0,12),family:false}).合计,a)
 assert.deepEqual(report({thread:main.slice(0,12),family:false}).合计,m)
 const html=cache()
+shortcut(html,true)
+shortcut(app.call('studio_view',{view:'home',state:focus}).html,false)
 for(const s of ['阶段压缩收益（估算）','主会话：1 次','子代理：4 次','仅存笔记 1 次','跳过 3 次','失败 1 次',
  '保留近期内容或关键证据','预计节省不足以抵消重建成本','估算回本 1 次','2 组配对','112,000','41,000','输入已包含缓存读取','账单']){
  assert.ok(html.includes(s),'缺少诊断信息：'+s)
@@ -82,6 +98,7 @@ assert.equal(cache({page:2}).split('阶段压缩收益（估算）')[1]?.split('
  html.split('阶段压缩收益（估算）')[1]?.split('</section>')[0])
 revision('off','B07')
 assert.equal(cache(),html,'缓存页走完整报表时口径不应改变')
+shortcut(cache(),true)
 revision('on','B07')
 const legacy=report({build:'c19'}).合计
 assert.equal(legacy.未提供,1)
@@ -94,10 +111,16 @@ assert.ok(disabled.items.find(x=>x.id==='B20').enabled,'关闭观察不改写用
 assert.deepEqual(report(),r,'关闭观察不得清除以前的证据')
 assert.ok(cache().includes('观察已关闭，仅显示已有记录'))
 assert.ok(!cache({build:'c19'}).includes('阶段压缩收益（估算）'))
+for(const value of ['off','on']){
+ revision(value,'B07')
+ shortcut(cache(),true)
+ shortcut(cache({build:'c19'}),false)
+}
 revision('on','B14')
 assert.equal(cache(),html)
 const older={from:prior,to:prior}
 assert.ok(cache(older).includes('缺少观察样本'))
+shortcut(cache(older),true)
 app.save([sample(19,{}, {at:at-86400000})],prior)
 assert.equal(report(older).合计.未发生,1)
 assert.equal(report(older).合计.已缩短,0)

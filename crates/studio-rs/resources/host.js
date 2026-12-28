@@ -98,6 +98,15 @@ const value=n=>n.type==='checkbox'?n.checked:n.type==='number'?n.valueAsNumber:n
 async function run(node){
  if(locked||closed||!ready)return
  const a=JSON.parse(node.dataset.bind),patch={...(a.set||{})},params=a.args||{}
+ if(a.locate==='phase'){
+   // 备用界面只调整本框架的文档滚动，不跳转锚点、不向外层窗口发送导航请求。
+   const target=$('phase-savings'),scroll=document.scrollingElement
+   if(route!=='cache'||node!==$('phase-locate')||!scroll||!target||!main.contains(target))return
+   const top=document.querySelector('.shell>header')?.getBoundingClientRect().bottom ?? 0
+   scroll.scrollTop=Math.max(0,scroll.scrollTop+target.getBoundingClientRect().top-top-12)
+   target.focus({preventScroll:true})
+   return
+ }
  let fields=a.fields||[]
  if(a.input||a.setting)fields=[node.id]
  for(const id of fields){
