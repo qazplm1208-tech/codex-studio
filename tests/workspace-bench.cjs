@@ -11,9 +11,11 @@ const data=Array.from({length:400},(_,i)=>'SAMPLE_'+String(i+1).padStart(3,'0')+
 const runs=process.argv.includes('--short')?1:3
 const iterations=process.argv.includes('--short')?5:9
 const bytes=v=>Buffer.byteLength(JSON.stringify(v))
-const byName={c8:[],c13:[]}
+const manifest=path.join(root,'desktop/resources/app/package.json')
+const current=fs.existsSync(manifest)&&/^0\.177\.4-(c[1-9]\d*)$/.exec(require(manifest).version)?.[1]||'current'
+const byName={c8:[],[current]:[]}
 async function test(native){
- const tag=native?'c13':'c8',round={ms:[],added:[],startBytes:0,grants:0}
+ const tag=native?current:'c8',round={ms:[],added:[],startBytes:0,grants:0}
  let start=0,prior=[],approved='',offset
  await play({variant:'official',source:native?root:old,
    prepare:({cwd,runtime})=>{

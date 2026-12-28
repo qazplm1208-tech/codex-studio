@@ -19,6 +19,8 @@ use windows_sys::Win32::{
     },
 };
 const ROWS: usize = 12000;
+const CURRENT: &str = env!("CARGO_PKG_VERSION_PRE");
+const BRIEF: &str = concat!(env!("CARGO_PKG_VERSION_PRE"), "-brief");
 fn base(k: &str, v: &str) -> PathBuf {
     let root = PathBuf::from(env::var_os(k).expect("请指定完整的已校验程序目录"));
     assert!(root.is_absolute());
@@ -298,7 +300,7 @@ fn paired_offline() {
             };
             println!(
                 "本机基准 {}",
-                json!({"round":n,"version":if legacy{"c7"}else if override_root.is_some(){"dev"}else{"c13"},"plugin":p,"verify":v})
+                json!({"round":n,"version":if legacy{"c7"}else if override_root.is_some(){"dev"}else{CURRENT},"plugin":p,"verify":v})
             );
         }
     }
@@ -319,7 +321,7 @@ fn summary_offline() {
     for n in 0..5 {
         for pick in 0..3 {
             let operation = (n + pick) % 3;
-            let version = ["c8", "c13", "c13-brief"][operation];
+            let version = ["c8", CURRENT, BRIEF][operation];
             let folder = if operation == 0 { &old } else { &new };
             let mut cmd = child(
                 &folder.join("desktop/resources/app/StudioRuntime.exe"),

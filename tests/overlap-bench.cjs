@@ -1,10 +1,12 @@
 'use strict'
 // 读取相同的合成工具历史，交替发出重复片段和全新片段。协议、写库与回读都在真实进程运行。
 const {Lab,sha,root}=require('./rust-archive-kit.cjs')
-const assert=require('node:assert/strict'),path=require('node:path'),cp=require('node:child_process')
+const assert=require('node:assert/strict'),path=require('node:path'),cp=require('node:child_process'),fs=require('node:fs')
 const old=process.env.STUDIO_C8_ROOT
 assert.ok(old&&path.isAbsolute(old),'请用 STUDIO_C8_ROOT 指定原始 c8 载荷')
 const short=process.argv.includes('--short')
+const manifest=path.join(root,'desktop/resources/app/package.json')
+const current=fs.existsSync(manifest)&&/^0\.177\.4-(c[1-9]\d*)$/.exec(require(manifest).version)?.[1]||'current'
 const make=(text,i)=>({id:'read_'+i,index:i,group:1,round:i+1,name:'read_file',read:true,failed:false,
      signature:sha(text).slice(0,32),source:sha('query_'+i).slice(0,32),bytes:Buffer.byteLength(text),text})
 function body(i){
@@ -37,7 +39,7 @@ function verify(shortened,expected){
  assert.equal(lines.join('\n'),expected,'按引用展开后的正文不一致')
 }
 async function trial(modern,join,loops=short?22:80){
- const key=(modern?'c13':'c8')+(join?'-joined':'')
+ const key=(modern?current:'c8')+(join?'-joined':'')
  const p=new Lab(key+'-overlap',modern?root:old)
  const thread='cost',turn='turn'
  const msg={type:'project',thread,turn,wire:2,round:raw.length+1,group:1,total:328000,
