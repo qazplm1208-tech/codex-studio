@@ -1,4 +1,4 @@
-# c18 安装与回退验收。仅向新建的便携测试目录安装，不接受已有用户安装目录。
+# c19 安装与回退验收。仅向新建的便携测试目录安装，不接受已有用户安装目录。
 # smoke 保留可测的独立副本；cleanup 只运行同一份已核验的测试卸载器。
 [CmdletBinding()]
 param(
@@ -56,11 +56,13 @@ if($Mode -ne 'cleanup'){
     if($Mode -eq 'rollback'){
         if(!$Previous){throw '回退验收需要指定已核验的旧版。'}
         $previousFile=(Resolve-Path -LiteralPath $Previous).Path
-        if((Split-Path -Leaf $previousFile) -cnotmatch '^Codex-Studio-Setup-(0\.177\.4-c(?:[6789]|1[01234567]))-x64\.exe$'){
-            throw '只接受 c6 至 c17 的已核验安装器。'
+        if((Split-Path -Leaf $previousFile) -cnotmatch '^Codex-Studio-Setup-(0\.177\.4-c(?:[6789]|1[0-8]))-x64\.exe$'){
+            throw '只接受 c6 至 c18 的已核验安装器。'
         }
         $previousVersion=$Matches[1]
-        $previousDigest=if($previousVersion -eq '0.177.4-c17'){
+        $previousDigest=if($previousVersion -eq '0.177.4-c18'){
+            '8a4735d1ff725f6abd0549abeb35f393386eed0d7a65cc2fd94bbef3b2443b28'
+        }elseif($previousVersion -eq '0.177.4-c17'){
             'eb806035becd88df0bef7b2ad42408c07ef44e033eb245b1d912588821df34f1'
         }elseif($previousVersion -eq '0.177.4-c16'){
             '5dd3166c87abff0344ecafc820d441d5c3c662f25ea09f036065855c8ae9aa1d'
@@ -376,7 +378,7 @@ if($Mode -eq 'smoke'){
     $options=Start-Process -FilePath $runtime -ArgumentList @('revision','list') -WindowStyle Hidden -Environment $envTrial -WorkingDirectory $trial -Wait -PassThru -RedirectStandardOutput $outPath -RedirectStandardError $errPath
     if($options.ExitCode){throw '安装后的分项列表不可读。'}
     $flags=Get-Content -LiteralPath $outPath -Raw -Encoding utf8|ConvertFrom-Json
-    $expected=@('F01','F02','F03','F04','F05','F06','B01','B02','B03','B04','B05','B07','B09','B10','V01','V02','V03','N01')
+    $expected=@('F01','F02','F03','F04','F05','F06','B01','B02','B03','B04','B05','B07','B09','B10','B11','B12','B13','V01','V02','V03','N01')
     if(Compare-Object -ReferenceObject $expected -DifferenceObject @($flags.items.id)){throw '安装后分项列表与试用范围不符。'}
     foreach($entry in $flags.items){
         $on=$entry.id -notin @('B04','B05','V01')
@@ -402,7 +404,7 @@ if($Mode -eq 'smoke'){
     Write-Output '安装、来源核对、连接、卸载及保留外来文件完成。'
 }else{
     Install-IsolatedStudio $previousFile $previousVersion
-    $withoutPlugin=$previousVersion -in '0.177.4-c15','0.177.4-c16','0.177.4-c17'
+    $withoutPlugin=$previousVersion -in '0.177.4-c15','0.177.4-c16','0.177.4-c17','0.177.4-c18'
     if($withoutPlugin){
         if(Test-Path -LiteralPath "$destination\$pluginFile"){throw '上个样本不应登记 Studio 插件。'}
     }else{
@@ -417,7 +419,7 @@ if($Mode -eq 'smoke'){
     $oldPrefs.autoBackup=$true
     # 合成旧值及未来版本未知字段，升级和回退均不得重置其他偏好。
     $oldPrefs|Add-Member -Force -NotePropertyName performanceMode -NotePropertyValue 'light'
-    $oldPrefs|Add-Member -Force -NotePropertyName studioRevisions -NotePropertyValue ([ordered]@{B01=$false;V03=$false;F05=$false;F06=$false;B07=$false;B09=$false;B10=$false;X99=@{data='future'}})
+    $oldPrefs|Add-Member -Force -NotePropertyName studioRevisions -NotePropertyValue ([ordered]@{B01=$false;V03=$false;F05=$false;F06=$false;B07=$false;B09=$false;B10=$false;B11=$false;B12=$false;B13=$false;X99=@{data='future'}})
     $oldPrefs|Add-Member -Force -NotePropertyName studioGlass -NotePropertyValue ([ordered]@{transparency=63;blur=15})
     $oldPrefs|ConvertTo-Json -Depth 16|Set-Content -LiteralPath $settings -Encoding utf8NoBOM
     $settingsDigest=Get-RustHash $settings
