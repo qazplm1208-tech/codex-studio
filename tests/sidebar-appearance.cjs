@@ -295,25 +295,28 @@ test('依赖暂未满足时只换说明，区分 V03 实际效果与偏好，不
 test('真实分项点击在 V02 关闭时不会误报 V03 生效，正常关闭及独立 F04 沿用原提示',async()=>{
   const sidebar=fs.readFileSync(path.join(dir,'sidebar.js'),'utf8')
   const helper=sidebar.match(/const glassRevision=[^\n]+/)[0]
-  const act=sidebar.slice(sidebar.indexOf('async function act('),sidebar.indexOf('\n  function help('))
+  const save=sidebar.slice(sidebar.indexOf('async function writeSetting('),sidebar.indexOf('\n  async function editSetting('))
   const controls=sliders(), messages=[]
   const base={...tuned(42,13,false),softEdgeEnabled:false,readingWidthEnabled:true}
   const f=fixture(base,controls)
   f.ui.start();await idle()
-  const click=new vm.Script('(()=>{'+helper+'\nreturn ('+act+')})()').runInNewContext({
-    active:()=>true,host:{},main:{setAttribute(){}},locked:false,reading:null,
-    clearProgress(){},status(){},progress(){},appearance:f.ui,enhanced:true,
+  const saves={pending:new Map(),errors:new Map(),running:0}
+  const write=new vm.Script('(()=>{'+helper+'\nreturn ('+save+')})()').runInNewContext({
+    saves,route:'settings',showSaving(){},drainSettings(){},rememberSetting(){},appearance:f.ui,
     toast:label=>messages.push(label),
     call:async(name,args)=>{
       assert.equal(name,'studio_revision')
-      return {...base,softEdgeSelected:args.enabled,notice:args.id+(args.enabled?' 已启用。':' 已关闭。')}
+      return {...base,items:[args],softEdgeSelected:args.enabled,notice:args.id+(args.enabled?' 已启用。':' 已关闭。')}
     }
   })
   for(const [id,enabled] of [['V03',true],['V03',false],['F04',true]]){
     const node={dataset:{bind:JSON.stringify({call:'studio_revision',args:{id,enabled},pass:true})}}
     controls['revision-'+id]=node
     controls['revision-tip-'+id]={textContent:'分项原说明'}
-    await click(node)
+    const change={id:'revision-'+id,call:'studio_revision',revision:id,wanted:enabled,sequence:1}
+    saves.pending.set(change.id,change)
+    saves.running++
+    await write(change)
     if(id==='V03' && enabled)assert.equal(controls['revision-tip-V03'].textContent,messages[0])
   }
   assert.deepEqual(messages,['已保留选择，开启“浅色背景衔接与调节”后生效。','V03 已关闭。','F04 已启用。'])

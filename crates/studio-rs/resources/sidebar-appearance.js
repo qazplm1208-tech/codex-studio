@@ -1,5 +1,5 @@
 // 仅在启动器创建的独立脚本环境中运行。无图或停用时不创建样式表、图片或对象地址。
-({send, storeGlass, css, get, mark, dark}) => {
+({send, storeGlass, css, get, mark, dark, syncRevision}) => {
   const attr = 'data-codex-studio-glass'
   const prefix = 'data:image/jpeg;base64,'
   let current, active = false, pending = false, session = 0, watcher, cancelDecode
@@ -140,6 +140,7 @@
     saveTimer=setTimeout(saveGlass,180)
   }
   function showRevision(id,enabled){
+    if(syncRevision)return syncRevision(id,enabled)
     const input=get('revision-'+id)
     if (input?.dataset.bind) {
       const action=JSON.parse(input.dataset.bind)
@@ -162,7 +163,7 @@
     if(!active || pending || stale)return
     for(const id of ['V02','V03','F04']){
       const tip=get('revision-tip-'+id), control=get('revision-'+id)
-      if(!tip || !control)continue
+      if(!tip || !control || control.getAttribute?.('aria-busy')==='true')continue
       const label=control.checked && pausedReason(id)
       if(label){
         if(!normalTips.has(tip))normalTips.set(tip,tip.textContent)

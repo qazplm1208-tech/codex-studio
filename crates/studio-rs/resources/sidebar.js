@@ -38,6 +38,8 @@
   let enhanced = false, progressTimer, slowTimer, retryAction, reading, pointerFocus, listPlace
   let suspended = false, appearanceReady = false
   const tabPlaces = new Map()
+  // 只保留本窗口的单项值，不把表单、页面或控件引用交给后台保存。
+  const saves = {pending:new Map(), patches:new Map(), errors:new Map(), version:0, running:0, slow:false, timer:null}
   let returnEnabled=false, returnPlace, returnEpoch=0
   function returnPreference(enabled){
     returnEpoch++
@@ -45,13 +47,14 @@
     returnPlace=undefined
     syncRevision('F05',returnEnabled)
   }
-  function syncRevision(id,enabled){
+  function syncRevision(id,enabled,checked=saves.pending.get('revision-'+id)?.wanted ?? enabled){
     const input=$('revision-'+id)
     if(input?.dataset.bind){
       const action=JSON.parse(input.dataset.bind)
-      action.args.enabled=!enabled
+      action.args.enabled=!checked
       input.dataset.bind=JSON.stringify(action)
-      input.checked=input.defaultChecked=enabled
+      input.defaultChecked=enabled
+      input.checked=checked
     }
   }
   function entryPreference(enabled){
@@ -73,27 +76,29 @@
   const $ = id => root && root.getElementById(id)
   const active = () => Boolean(host && host.isConnected && root && main && main.isConnected)
   const glassRevision=(name,args)=>name==='studio_revision' && ['V02','V03','F04'].includes(args.id)
-  const call = (name, args) => new Promise((resolve, reject) => {
+  const call = (name, args, saving = false) => new Promise((resolve, reject) => {
     const appearanceAction = name==='studio_appearance' || name==='studio_glass' || glassRevision(name,args)
-    const persistent = appearanceAction && attached && appearanceReady && !suspended
-    if (appearanceAction && !persistent) return reject(Error('请在原版主窗口中设置背景。'))
+    const windowAction=appearanceAction || (name==='studio_revision' && ['F05','F06'].includes(args.id))
+    if (windowAction && (!attached || !appearanceReady || suspended)) return reject(Error('请在原版主窗口中设置。'))
+    if (saving && (!attached || suspended)) return reject(Error('Studio 窗口已关闭。'))
+    const persistent = windowAction || saving
     if ((!active() && !persistent) || held.size >= 8) return reject(Error('操作较多，请稍后重试。'))
     const id = ++pendingId
     const timer = setTimeout(() => {
-      held.delete(id); reject(Error('本机操作超时，请重试。'))
+      held.delete(id)
+      reject(saving ? uncertainSave() : Error('本机操作超时，请重试。'))
     }, name === 'studio_view' || (name === 'studio_appearance' && args.action === 'state') ? 60000 : 1200000)
-    const entryChange=name==='studio_revision' && args.id==='F06'
-    held.set(id, {resolve, reject, timer, persistent:persistent || entryChange})
+    held.set(id, {resolve, reject, timer, persistent, windowAction, saving})
     try { emit(JSON.stringify({id, name, args})) }
     catch (_) { clearTimeout(timer); held.delete(id); reject(Error('本机连接已关闭，请重新打开 Studio。')) }
   })
   const reply = message => {
     if (message.id === 0 && typeof message.entryGuidance==='boolean') {
-      if(appearanceReady && !suspended)entryPreference(message.entryGuidance)
+      if(appearanceReady && !suspended)receivePreference('F06',message.entryGuidance)
       return
     }
     if (message.id === 0 && typeof message.returnEnabled==='boolean') {
-      if(appearanceReady && !suspended)returnPreference(message.returnEnabled)
+      if(appearanceReady && !suspended)receivePreference('F05',message.returnEnabled)
       return
     }
     if (message.id === 0 && message.glass) {
@@ -113,8 +118,8 @@
   Object.defineProperty(globalThis, pack.reply, {value: reply, configurable: false})
   const flush = (target = 'view') => {
     for (const [id, q] of held) {
-      if ((target === 'view' && q.persistent) || (target === 'appearance' && !q.persistent)) continue
-      clearTimeout(q.timer); q.reject(Error('Studio 页面已关闭。'));held.delete(id)
+      if ((target === 'view' && q.persistent) || (target === 'appearance' && !q.windowAction)) continue
+      clearTimeout(q.timer); q.reject(q.saving ? uncertainSave() : Error('Studio 页面已关闭。'));held.delete(id)
     }
   }
   function isDark() {
@@ -125,14 +130,22 @@
     __STUDIO_APPEARANCE__
   )({
     css:pack.backgroundCss, get:$, dark:isDark,
+    syncRevision:(id,enabled)=>rememberSetting('revision-'+id,enabled),
     send:action=>call('studio_appearance',{action}),
     storeGlass:args=>call('studio_glass',args),
     mark:applied=>host?.toggleAttribute('data-studio-glass',applied)
   })
   const feedback = (
     __STUDIO_FEEDBACK__
-  )({get:$,request:args=>call('studio_feedback',args),ask,toast:(...args)=>toast(...args)})
+  )({get:$,request:args=>{
+    if (['send','lookup','result'].includes(args.action) &&
+        (saves.pending.has('revision-N01') || saves.pending.has('revision-F03'))) {
+      return Promise.reject(Error('反馈设置正在保存，请稍后重试。'))
+    }
+    return call('studio_feedback',args)
+  },ask,toast:(...args)=>toast(...args)})
   let feedbackEnabled=pack.feedbackEnabled, feedbackOrigin=false, priorPage
+  const feedbackIcon='<svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5.5 3h9a3 3 0 0 1 3 3v6a3 3 0 0 1-3 3H9l-4 2.5V15a3 3 0 0 1-2.5-3V6a3 3 0 0 1 3-3Z"/><path d="M6.5 7.3h7m-7 3.5h4.5"/></svg>'
   function registerAppearance() {
     if (!attached || suspended || !pack.backgroundCss) return
     // 官方 Windows 主壳标识为 electron。登记还要求已经挂载原版导航，启动器排除 Dot 与 Skydive。
@@ -165,7 +178,7 @@
   // 只响应用户在原版“最终回答”操作栏中打开的菜单。通过 aria-controls 精确关联；
   // 不读取或复制回答、标题、用户输入，也不观察聊天内容的变化。
   function replyMenu(event) {
-    if (!event.isTrusted || !feedbackEnabled || !appearanceReady || suspended || active()) return
+    if (!event.isTrusted || !feedbackEnabled || saves.pending.has('revision-F03') || !appearanceReady || suspended || active()) return
     if (event.type==='pointerdown' ? event.button!==0 : event.repeat || !['Enter',' ','ArrowDown'].includes(event.key)) return
     const trigger=event.target.closest?.('#root main [data-local-conversation-final-assistant] .turn-action-controls[data-markdown-copy] button[aria-haspopup="menu"]')
     if (!trigger) return
@@ -187,7 +200,7 @@
       button.setAttribute('data-codex-studio-feedback-item','')
       button.setAttribute('aria-label','反馈给 Studio')
       button.title='只打开反馈页，不附带回答内容。'
-      button.innerHTML='<span class="flex min-w-0 items-center gap-2 text-base"><svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5.5 3h9a3 3 0 0 1 3 3v6a3 3 0 0 1-3 3H9l-4 2.5V15a3 3 0 0 1-2.5-3V6a3 3 0 0 1 3-3Z"/><path d="M6.5 7.3h7m-7 3.5h4.5"/></svg>反馈给 Studio</span>'
+      button.innerHTML='<span class="flex min-w-0 items-center gap-2 text-base">'+feedbackIcon+'反馈给 Studio</span>'
       button.addEventListener('click',e=>{
         if(!e.isTrusted || !button.isConnected || !feedbackEnabled || !appearanceReady ||
           suspended || active() || trigger.getAttribute('aria-controls')!==id) return
@@ -211,15 +224,18 @@
     }
     requestAnimationFrame(attach)
   }
-  const toast = text => {
+  const toast = (text,ms=4300) => {
     if (!text || !active()) return
     clearTimeout(toastTimer)
     $('toast').textContent = text; $('toast').hidden = false
-    toastTimer = setTimeout(() => { if ($('toast')) $('toast').hidden = true }, 4300)
+    toastTimer = setTimeout(() => { if ($('toast')) $('toast').hidden = true }, ms)
   }
   function clearProgress() {
     clearTimeout(progressTimer); clearTimeout(slowTimer)
-    if ($('progress')) $('progress').hidden = true
+    const p=$('progress')
+    if (!p) return
+    p.hidden=!saves.pending.size
+    if (!p.hidden) p.textContent=p.title=saves.slow ? '保存设置尚未收到确认，请稍候。' : '正在保存设置…'
   }
   function progress(label, action = false) {
     clearProgress()
@@ -237,6 +253,8 @@
     retryAction = retry
     const bar = $('status-line')
     if (!bar) return
+    bar.toggleAttribute('data-settings-error',!message && saves.errors.size>0)
+    if (!message) message=Array.from(saves.errors.values()).join(' ')
     $('status-text').textContent = message
     $('retry').hidden = !retry
     bar.hidden = !message
@@ -368,14 +386,14 @@
     } else leave(true)
   }
   // 同一时刻只向读队列提交一个请求。连点相同页复用结果，切页时只保留最后的目标。
-  async function readView(seq, args) {
+  async function readView(seq, args, stamp) {
     const key = JSON.stringify(args)
     if (reading?.key === key) return reading.promise
     if (reading) {
       try { await reading.promise } catch (_) {}
       if (seq !== generation || !active()) return
     }
-    const request = {key, promise:call('studio_view', args)}
+    const request = {key, stamp, promise:call('studio_view', args)}
     reading = request
     try { return await request.promise }
     finally { if (reading === request) reading = null }
@@ -389,14 +407,17 @@
       const reopening=!route && Boolean(revisit), epoch=returnEpoch
       const query={view,state:{...next,reuse}}
       if(reopening)query.reopen=true
-      const data = await readView(seq,query)
+      // 重复点击可能共用一份早于保存回执发出的读请求。
+      const stamp=reading?.stamp ?? saves.version
+      const data = await readView(seq,query,stamp)
       if (!active() || seq !== generation) return
-      if (epoch===returnEpoch)returnEnabled=data.returnEnabled===true
+      const later=id=>saves.patches.get('revision-'+id)?.version>stamp
+      if (epoch===returnEpoch && !later('F05'))returnEnabled=data.returnEnabled===true
       if(reopening && data.returnEnabled!==true){view='home';revisit=undefined}
       else if(reopening && epoch!==returnEpoch)return render('home',{})
-      enhanced = data.enhanced === true
+      if (!later('F02')) enhanced = data.enhanced === true
       const feedbackChanged=feedbackEnabled!==data.feedbackEnabled
-      feedbackEnabled=data.feedbackEnabled===true
+      if (!later('F03')) feedbackEnabled=data.feedbackEnabled===true
       if (!enhanced) { tabPlaces.clear(); listPlace = null }
       const changed = route !== view
       if (changed || !silent || data.html !== lastMarkup) {
@@ -412,6 +433,7 @@
         if (changed || feedbackChanged || !$('nav').childElementCount) {
           layout($('nav'),data.nav);layout($('actions'),data.actions)
           if(!feedbackEnabled || !appearanceReady)$('feedback-entry')?.remove()
+          else if(later('F03')) syncFeedbackEntry(saves.patches.get('revision-F03').entry)
           revealTab()
         }
         if (route==='feedback'){
@@ -427,11 +449,18 @@
         const backLabel = view==='feedback' && priorPage ? '返回上一个 Studio 页面' : enhanced && view === 'resume' && next.thread ? '返回接续任务列表' : '返回原页面'
         $('return').setAttribute('aria-label',backLabel)
         $('return').title = backLabel + ' (Esc)'
-        if (view === 'settings' && data.revisions) {
-          const revisions = document.createElement('div')
-          layout(revisions, data.revisions)
-          const title = main.querySelector('.title')
-          if (title) title.after(revisions); else main.prepend(revisions)
+        if (view === 'settings') {
+          if (data.revisions) {
+            const revisions = document.createElement('div')
+            layout(revisions, data.revisions)
+            const title = main.querySelector('.title')
+            if (title) title.after(revisions); else main.prepend(revisions)
+          }
+          for (const [id,change] of saves.patches) {
+            if (change.version>stamp) reflectSetting(id,change.saved)
+            else saves.patches.delete(id)
+          }
+          for (const [id,change] of saves.pending) reflectSetting(id,change.saved,change.wanted)
           appearance.render()
         }
         let target = key ? $(key) : null
@@ -497,6 +526,171 @@
     $('copy-swarm').disabled = !good
     order.textContent = good ? '[蜂群 并发=' + n + (nested ? ' 嵌套=允许' : '') + ']' : '请输入有效的并发数量'
   }
+  function syncFeedbackEntry(html) {
+    if (!active()) return
+    if (!feedbackEnabled || !appearanceReady) return $('feedback-entry')?.remove()
+    if ($('feedback-entry')) return
+    // 独立回退后端时，旧回执没有按钮模板；沿用回答菜单的反馈图标与固定导航动作。
+    if (!html) {
+      const button=document.createElement('button')
+      button.id=button.className='feedback-entry'
+      button.type='button'
+      button.title='反馈与建议'
+      button.setAttribute('aria-label',button.title)
+      button.dataset.bind=JSON.stringify({to:'feedback'})
+      button.innerHTML=feedbackIcon+'<span>反馈与建议</span>'
+      return $('actions').prepend(button)
+    }
+    const part=document.createElement('div')
+    layout(part,html)
+    const button=part.querySelector('button#feedback-entry')
+    if (button) $('actions').prepend(button)
+  }
+  function reflectSetting(id,saved,wanted=saved,previous) {
+    const input=$(id)
+    if (!input?.dataset.bind || !main.contains(input)) return
+    if (saves.pending.has(id)) input.setAttribute('aria-busy','true')
+    else input.removeAttribute('aria-busy')
+    if (id.startsWith('revision-')) syncRevision(id.slice(9),saved,wanted)
+    else if (input.type==='checkbox') {
+      input.defaultChecked=saved
+      input.checked=wanted
+    } else if (input.type==='number') {
+      // 上一次的回执不能打断正在输入、尚未触发 change 的下一串数字。
+      const draft=previous!==undefined && value(input)!==previous
+      input.defaultValue=String(saved)
+      if (!draft && value(input)!==wanted) input.value=String(wanted)
+    } else {
+      for (const option of input.options) option.defaultSelected=option.value===saved
+      input.value=wanted
+    }
+  }
+  function rememberSetting(id,saved,entry,previous) {
+    const next=saves.pending.get(id)
+    if (next) next.saved=saved
+    saves.patches.set(id,{version:++saves.version,saved,entry})
+    if (active() && route==='settings') reflectSetting(id,saved,next?.wanted,previous)
+  }
+  function receivePreference(id,enabled) {
+    if (id==='F05') returnPreference(enabled)
+    else entryPreference(enabled)
+    rememberSetting('revision-'+id,enabled)
+  }
+  function showSaving() {
+    if (!saves.pending.size) {
+      clearTimeout(saves.timer)
+      saves.timer=null
+      saves.slow=false
+    } else if (!saves.timer) {
+      saves.timer=setTimeout(()=>{
+        saves.slow=true
+        if (active() && !locked && !reading) clearProgress()
+      },5000)
+    }
+    if (!active()) return
+    if (!locked && !reading) clearProgress()
+    const bar=$('status-line')
+    if (bar.hidden || bar.hasAttribute('data-settings-error')) status()
+  }
+  function uncertainSave() {
+    return Object.assign(Error('保存结果未确认，请重新打开设置核对。'),{uncertain:true})
+  }
+  // 设置最多占四个在途名额。每个键仅发送一个请求，后续操作覆盖该键尚未发出的目标。
+  function drainSettings() {
+    if (suspended) return
+    for (const change of saves.pending.values()) {
+      if (saves.running>=4) break
+      if (change.busy) continue
+      change.busy=true
+      saves.running++
+      void writeSetting(change)
+    }
+  }
+  async function writeSetting(change) {
+    const {id,revision,wanted,sequence}=change
+    const args=revision ? {id:revision,enabled:wanted} : {set:{[id]:wanted}}
+    let result, error
+    try {
+      if (revision==='V02' && !wanted) await appearance.saveGlass()
+      if (saves.pending.get(id)!==change) return
+      result=await call(change.call,args,true)
+      const saved=revision ? result?.items?.find(row=>row.id===revision)?.enabled : result?.values?.[id]
+      if (saved!==wanted) throw uncertainSave()
+    } catch (err) {
+      error=err
+    } finally {
+      change.busy=false
+      saves.running--
+    }
+    if (saves.pending.get(id)!==change) return
+    const done=sequence===change.sequence || (!error && change.wanted===wanted)
+    if (done) saves.pending.delete(id)
+    let notice
+    if (error) {
+      if (done) {
+        saves.errors.set(id,change.label+'：'+(error.uncertain ? '' : '未保存。')+error.message)
+        if (active() && route==='settings') reflectSetting(id,change.saved,change.saved,wanted)
+      }
+    } else {
+      rememberSetting(id,wanted,result.feedbackEntry,wanted)
+      if (revision==='F02') {
+        enhanced=wanted
+        if (!enhanced) {tabPlaces.clear();listPlace=null}
+      } else if (revision==='F03') {
+        feedbackEnabled=wanted
+        syncFeedbackEntry(result.feedbackEntry)
+      } else if (revision==='F05') returnPreference(wanted)
+      else if (revision==='F06') entryPreference(wanted)
+      if (glassRevision(change.call,args)) notice=appearance.glassChanged(result,args)
+    }
+    showSaving()
+    if (done && !error && !saves.pending.size && !saves.errors.size && route==='settings') {
+      const message=notice || result.notice || change.notice
+      toast(message,message==='设置已保存。' ? 1400 : 4300)
+    }
+    drainSettings()
+  }
+  async function editSetting(node,action) {
+    const id=node.id, revision=action.call==='studio_revision' ? action.args?.id : null
+    if (!id || $(id)!==node || !main.contains(node) || !node.reportValidity()) return
+    if (action.call==='studio_revision') {
+      if (!revision || id!=='revision-'+revision || node.type!=='checkbox') return
+    } else if (action.setting!==id || !['checkbox','number','select-one'].includes(node.type)) return
+    const wanted=value(node)
+    let prompt=revision==='F01' ? !wanted && (action.confirm || action.confirmOff) : wanted && action.confirm
+    if (revision==='F01' && !wanted && !prompt) {
+      // 旧模板在入口关闭时仅提供恢复命令；重新开启后仍要完整确认才能再次关闭。
+      const recovery=node.closest('.settings')?.nextElementSibling?.textContent
+      if (recovery) prompt=['关闭左侧的 Studio 入口？','完全退出应用和托盘再打开后，此设置页也会隐藏。\n'+recovery,'关闭入口']
+    }
+    if (!prompt && ((revision==='F01' && !wanted) || (wanted && ['autoProbe','idleTrim'].includes(id)))) {
+      node.checked=saves.pending.get(id)?.wanted ?? node.defaultChecked
+      toast('缺少确认说明，请重新打开设置。')
+      return
+    }
+    if (prompt) {
+      const allow=await ask(prompt)
+      if (!active() || route!=='settings' || $(id)!==node || reading) return
+      if (!allow) {
+        node.checked=saves.pending.get(id)?.wanted ?? node.defaultChecked
+        return
+      }
+    }
+    let change=saves.pending.get(id)
+    if (!change) {
+      const saved=node.type==='checkbox' ? node.defaultChecked : node.type==='number' ? Number(node.defaultValue) :
+        Array.from(node.options).find(option=>option.defaultSelected)?.value
+      change={id,revision,saved,sequence:0,call:action.call,notice:action.notice,label:node.getAttribute('aria-label') || id}
+      saves.pending.set(id,change)
+    }
+    change.wanted=wanted
+    change.sequence++
+    saves.errors.delete(id)
+    $('toast').hidden=true
+    reflectSetting(id,change.saved,wanted)
+    showSaving()
+    drainSettings()
+  }
   // 仅匹配本机为此次点击解析的完整编号。原版用 local: 前缀，不能通过标题或相邻行猜测。
   async function openLocalThread(result, view) {
     const id = result.localThreadId
@@ -539,7 +733,7 @@
   async function act(node) {
     if (!active() || !node || node.disabled) return
     if (locked) {
-      if (node.type === 'checkbox') node.checked = node.defaultChecked
+      if (node.type === 'checkbox') node.checked = saves.pending.get(node.id)?.wanted ?? node.defaultChecked
       if (enhanced) toast('上一次操作仍在进行，请稍候。')
       return
     }
@@ -552,10 +746,15 @@
     if (!node.dataset.bind) return
     const a = JSON.parse(node.dataset.bind)
     if (reading && a.call) {
-      if (node.type === 'checkbox') node.checked = node.defaultChecked
+      if (node.type === 'checkbox') node.checked = saves.pending.get(node.id)?.wanted ?? node.defaultChecked
       toast('页面正在加载，请稍后重试。')
       return
     }
+    if (a.to==='feedback' && saves.pending.has('revision-F03')) return toast('反馈设置正在保存，请稍后重试。')
+    if (route==='settings' && ['studio_settings_update','studio_revision'].includes(a.call)) {
+      return editSetting(node,a)
+    }
+    if (a.call==='studio_revision') return
     const patch = {...(a.set||{})}, args = a.args || {}
     const fields = a.input || a.setting ? [node.id] : (a.fields || [])
     for (const field of fields) {
@@ -588,12 +787,6 @@
           node.textContent = a.call === 'studio_continue' ? '正在创建…' : '正在打开…'
         }
         const result=a.call === 'studio_appearance' ? await appearance.update(args.action) : await call(a.call,args)
-        const deferred=glassRevision(a.call,args) && appearance.glassChanged(result,args)
-        if(a.call==='studio_revision'){
-          const enabled=result.items?.find(row=>row.id===args.id)?.enabled
-          if(args.id==='F05')returnPreference(enabled)
-          if(args.id==='F06' && typeof enabled==='boolean')entryPreference(enabled)
-        }
         if (host!==view || !active()) return
         if (a.call === 'studio_appearance') {
           toast(result.notice)
@@ -611,7 +804,7 @@
           catch (err) { throw Error((result.created ? '新会话已创建。' : '') + err.message) }
           return
         }
-        toast(deferred||result.notice||a.notice)
+        toast(result.notice||a.notice)
       }
       if (!a.pass) await render(a.to||route,{...(a.to?{}:state),...patch},false,!!a.reuse)
     } catch (err) {
@@ -622,7 +815,7 @@
       } else if (enhanced && ['studio_open','studio_continue'].includes(a.call)) {
         status(err.message, a.call === 'studio_open' || created ? () => act(node) : null)
       } else toast(err.message)
-      if (a.setting || a.call === 'studio_revision') await render(route,state,true)
+      if (a.setting) await render(route,state,true)
     } finally {
       if (pendingLabel !== undefined) node.textContent = pendingLabel
       if (host===view && active()) {clearProgress();locked=false;node.disabled=false;main.setAttribute('aria-busy','false')}
@@ -799,7 +992,11 @@
     avoidOverlay(signal)
     if(!active())return
     $('return').addEventListener('click',e=>{if(e.isTrusted)back()},{signal})
-    $('dismiss').addEventListener('click',e=>{if(e.isTrusted)status()},{signal})
+    $('dismiss').addEventListener('click',e=>{
+      if(!e.isTrusted)return
+      if($('status-line').hasAttribute('data-settings-error'))saves.errors.clear()
+      status()
+    },{signal})
     $('retry').addEventListener('click',e=>{if(e.isTrusted&&!locked)void retryAction?.()},{signal})
     root.addEventListener('click',e=>{
       e.stopPropagation()
@@ -944,6 +1141,10 @@
   document.addEventListener('keydown',replyMenu,{capture:true,passive:true})
   window.addEventListener('pagehide',()=>{
     suspended=true; appearanceReady=false;returnPlace=undefined;returnEnabled=false;returnEpoch++
+    if (saves.pending.size) saves.errors.set('interrupted','离开窗口时有设置尚未确认，请重新核对。')
+    saves.pending.clear()
+    saves.patches.clear()
+    showSaving()
     leave(false);feedback.detach(true);appearance.stop();flush('all');navWatch.disconnect();windowType.disconnect()
     if (attached) emit(JSON.stringify({id:0,name:'suspended',args:{}}))
   })

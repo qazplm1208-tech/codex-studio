@@ -243,6 +243,7 @@ test('F05 标记只会触发一次普通页面读取；失败、撤回和换页�
   const scroll={scrollTop:0}
   const c={
     main:common,host:common,root:{querySelector:()=>scroll,activeElement:null},
+    reading:null,saves:{version:0,pending:new Map(),patches:new Map()},
     route:'',state:{},poll:null,paused:false,enhanced:true,feedbackEnabled:false,
     returnEnabled:true,returnEpoch:0,tabPlaces:new Map(),generation:0,active:()=>true,
     $:()=>common, layout(){},progress(){},clearProgress(){},clearTimeout(){},status(){},
@@ -285,7 +286,8 @@ function simulatedWindow(){
     return n
   }
   const shell=node(),header=node(),entry=node()
-  const c={calls,delay,jobs,notices,windows,documents,node,
+  const c={calls,delay,jobs,notices,windows,documents,node,feedbackIcon:'<svg></svg>',
+    saves:{version:0,pending:new Map(),patches:new Map(),errors:new Map(),running:0},
     document:{activeElement:node(),documentElement:node(),hidden:false,
       createElement:node,querySelector:()=>shell,getElementById:id=>id==='root'?header:undefined,
       addEventListener:(k,f)=>documents.set(k,f)},
