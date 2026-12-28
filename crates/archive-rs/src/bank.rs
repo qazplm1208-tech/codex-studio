@@ -72,6 +72,7 @@ pub struct Segment {
     pub text: String,
     pub digest: String,
     pub restricted: bool,
+    unresolved: std::cell::OnceCell<bool>,
     pub(crate) index: std::cell::OnceCell<Option<crate::delta::LineMap>>,
     checked: RefCell<Option<Memo>>,
     stamp: Cell<u64>,
@@ -83,6 +84,7 @@ impl Segment {
         Self {
             digest: hash(&text),
             restricted: restricted(&text),
+            unresolved: std::cell::OnceCell::new(),
             index: std::cell::OnceCell::new(),
             text,
             checked: RefCell::new(None),
@@ -90,6 +92,13 @@ impl Segment {
             touched: Cell::new(Instant::now()),
         }
     }
+    // 按原文指纹复用一次识别结果。这里只读驻留文本，不为核对待办另开归档。
+    pub fn unresolved(&self) -> bool {
+        *self
+            .unresolved
+            .get_or_init(|| crate::checkpoint::unresolved(&self.text))
+    }
+
     fn bytes(&self) -> usize {
         self.text.len()
             + self

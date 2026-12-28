@@ -64,7 +64,10 @@ fn documents(
         let protected = w.failed
             || segment.restricted
             || mismatch
-            || hidden.as_ref().is_some_and(|s| restricted(s));
+            || hidden.as_ref().is_some_and(|s| restricted(s))
+            // 只保护本轮尚未归档的读取。已有入站预览保持原样，阶段筛选另查完整原文。
+            || (q.checkpoint && q.wire == 2 && settings.checkpoints(q.agent)
+                && w.group == q.group && w.read && old.is_none() && segment.unresolved());
         let current = old
             .as_ref()
             .filter(|x| {

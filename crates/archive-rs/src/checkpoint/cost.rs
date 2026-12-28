@@ -13,6 +13,31 @@ use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::sync::LazyLock;
 
+// 识别完整标签，不解释后面的文字。下划线也是正则的“单词字符”，因此不能只匹配
+// TODO 两侧的单词边界；也不能把任意含有 todo、pending 的程序标识当成待办。
+static OPEN_ITEM: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"(?i-u:\b(?:TODO|FIXME|PENDING|UNRESOLVED|BLOCKED)(?:[_-][a-z0-9]+)*\b)",
+        r"|(?i-u:\b(?:TODO|FIXME|PENDING|UNRESOLVED|BLOCKED)[_-])\p{Han}+",
+        r"|(?i-u:\b(?:ERROR|FAILED|FAILURE|APPROVAL|CRITICAL|CONSTRAINT|WAITING)(?:[_-][a-z0-9]+)+\b)",
+        r"|待办|待处理|待核(?:实|验)?|待验证|待跟进|待复查|待复核|待修复|待确认|待解决|待审批",
+        r"|未决|未完成|未解决|未处理|未确认|未核实|未验证|未修复|尚待处理|仍需复核|审批中"
+    )).expect("待办标签规则无效")
+});
+
+pub(crate) fn unresolved(text: &str) -> bool {
+    OPEN_ITEM.find_iter(text).any(|hit| {
+        let tag = hit.as_str();
+        if !tag.is_ascii() || !tag.contains(['_', '-']) {
+            return true;
+        }
+        let after = text[hit.end()..].trim_start_matches([' ', '\t']);
+        after.starts_with([':', '：'])
+            || tag.bytes().any(|b| b.is_ascii_digit())
+            || (!tag.bytes().any(|b| b.is_ascii_lowercase()) && !after.starts_with(['=', '(', '.']))
+    })
+}
+
 static HOLD: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
     r#"(?i)(?-u:\b)(?:pending|running|unresolved|in progress|waiting|TODO|FIXME|critical|approval|(?:final|key) (?:results?|evidence)|requires_confirmation|requires_approval|sha-?256)(?-u:\b)|"(?:success|ok)"\s*:\s*false|"(?:isError|is_error)"\s*:\s*true|审批|待处理|待核|待验证|未决|未完成|未解决|进行中|待定|阻塞|暂停|等待|关键(?:证据|结论|结果)|唯一证据|必须保留|不要折叠"#
@@ -62,6 +87,7 @@ fn eligible(d: &Doc) -> bool {
         && !d.old.as_ref().is_some_and(|o| o.phase.is_some())
         && d.count >= 500
         && d.w.bytes <= 384 * 1024
+        && !d.segment.unresolved()
         && !crate::preview::attention(d.text())
         && !HOLD.is_match(d.text())
 }

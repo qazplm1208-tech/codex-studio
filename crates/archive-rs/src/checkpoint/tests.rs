@@ -646,3 +646,95 @@ fn damaged_card_or_evidence_cannot_authorize_cached_previews() {
         false
     );
 }
+
+#[test]
+fn pending_markers_are_tags_not_identifier_fragments() {
+    for text in [
+        "REC_06_051 TODO_ARCHIVE_29: verify base evidence before correction.",
+        "// FIXME_PIPELINE_18: 保留校验",
+        "PENDING-REVIEW-94",
+        "Pending_qa_42",
+        "TODO: 下一步",
+        "FIXME: 已知问题",
+        "TODO_文档：复核",
+        "BLOCKED_AUTH",
+        "UNRESOLVED_PIPELINE",
+        "ERROR_42: 仍需复核",
+        "未决事项",
+        "待跟进_17",
+        "尚未处理",
+    ] {
+        assert!(unresolved(text), "未识别待办：{text}");
+    }
+    for text in [
+        "TodoListPanel",
+        "todoCount",
+        "FIXMECount",
+        "pendingOrderCount",
+        "todo_count = 1",
+        "pending_jobs",
+        "FEATURE_TODO_BOUNDARY",
+        "notFIXME_ARCHIVE_8",
+        "PENDING_TIMEOUT = 6",
+        "noPending",
+        "finished response",
+        "waitingRoom42",
+    ] {
+        assert!(!unresolved(text), "误识别常规标识：{text}");
+    }
+}
+
+#[test]
+fn middle_marker_blocks_both_new_ingress_and_refolding_old_previews() {
+    let mut lab = Lab::new();
+    lab.configure(json!({"earlyPreview":true,"ingressMinTokens":0}));
+    for (thread, legacy) in [("new_marker", false), ("old_marker", true)] {
+        let mut q = sample(thread, false);
+        let key = "TODO_ARCHIVE_29: verify base evidence before correction.";
+        let body = format!("{}\n{key}\n{}", "A".repeat(9900), "B".repeat(9900));
+        let d = &mut q["rows"][5];
+        let delta = tokens(&body) - tokens(d["text"].as_str().unwrap());
+        d["signature"] = json!(&hash(&body)[..32]);
+        d["bytes"] = json!(body.len());
+        d["text"] = json!(body);
+        for d in &mut q["rows"].as_array_mut().unwrap()[6..] {
+            d["prefix"] = json!(d["prefix"].as_u64().unwrap() + delta as u64);
+        }
+        q["total"] = json!(q["total"].as_u64().unwrap() + delta as u64);
+        let initial = if legacy {
+            q["checkpoint"] = json!(false);
+            let prior = lab.send(&q);
+            assert_eq!(prior["edits"].as_array().unwrap().len(), 1);
+            assert!(
+                prior["edits"][0]["text"]
+                    .as_str()
+                    .unwrap()
+                    .contains("[shadow:ingress:")
+            );
+            assert!(!prior["edits"][0]["text"].as_str().unwrap().contains(key));
+            q = advance(&q, &prior);
+            q["checkpoint"] = json!(true);
+            let again = lab.send(&q);
+            assert_eq!(again["edits"], prior["edits"], "开关切换不应改写已发预览");
+            again
+        } else {
+            let initial = lab.send(&q);
+            assert_eq!(initial["edits"], json!([]));
+            initial
+        };
+        let point = lab.tool(&q, mark());
+        let folded = lab.send(&advance(&q, &initial));
+        let held = folded["edits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["index"] == 5);
+        assert_eq!(held, initial["edits"].as_array().unwrap().first());
+        if legacy {
+            let read = lab.tool(&q, json!({"action":"read","target":"tool_5#L2"}));
+            assert_eq!(read["text"], format!("L2  {key}"));
+        }
+        let note = lab.tool(&q, json!({"action":"notes","target":point["id"]}));
+        assert!(!note.to_string().contains("ingress:"));
+    }
+}

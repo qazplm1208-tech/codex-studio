@@ -1,6 +1,7 @@
 //! 同一用户轮内的阶段交接。只接受引擎确认的当前作用域，不接收模型指定的成员。
 //! 短期凭据、备忘和原件分别密封；预览从不带上交接摘要或把工具文字提升为消息。
 mod cost;
+pub(crate) use cost::unresolved;
 #[cfg(test)]
 mod tests;
 
@@ -189,6 +190,10 @@ pub fn restore(db: &Vault, thread: &str, agent: bool, docs: &mut [Doc]) -> Resul
         let Some(link) = &previous.phase else {
             continue;
         };
+        // 旧阶段覆盖层可能早于待办识别修正。退回原有预览或原文，不替换成新摘要。
+        if d.segment.unresolved() {
+            continue;
+        }
         if !stamps.contains_key(&link.memo) {
             stamps.insert(link.memo.clone(), card(db, thread, &link.memo)?.map(hash));
         }
