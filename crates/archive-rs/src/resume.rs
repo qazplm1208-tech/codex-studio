@@ -139,7 +139,8 @@ pub fn select(
         {
             continue;
         }
-        let Some(mut value) = render(row, "cut", cfg.diagnosticPreview) else {
+        let Some(mut value) = render(row, "cut", cfg.diagnosticPreview, cfg.studioRevisions.B16)
+        else {
             continue;
         };
         if tokens(&value.text) * 2 > tokens(row.text()) {

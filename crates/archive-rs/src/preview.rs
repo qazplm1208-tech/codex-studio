@@ -1,4 +1,5 @@
 //! 摘录仅来自读到的工具原文，保留诊断上下文。编辑、交互、异常状态在调用前已排除。
+mod faithful;
 use crate::model::{Candidate, Doc};
 use crate::util::{head, tail, tokens};
 use regex::Regex;
@@ -89,7 +90,7 @@ fn structured(source: &str) -> String {
     }
 }
 
-pub fn render(doc: &Doc, kind: &'static str, diagnose: bool) -> Option<Candidate> {
+pub fn render(doc: &Doc, kind: &'static str, diagnose: bool, precise: bool) -> Option<Candidate> {
     let source = doc.raw();
     let total = tokens(doc.text());
     let ingress = kind == "ingress";
@@ -100,6 +101,9 @@ pub fn render(doc: &Doc, kind: &'static str, diagnose: bool) -> Option<Candidate
     };
     if limit < 320 {
         return None;
+    }
+    if precise {
+        return faithful::render(doc, kind, diagnose, limit);
     }
     let title = if ingress {
         "工具预览"
