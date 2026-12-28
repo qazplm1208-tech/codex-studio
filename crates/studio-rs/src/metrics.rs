@@ -1,6 +1,7 @@
 //! 缓存未读取的部分按相同逻辑前缀估算。数据不足时不补零、不推断保留期限。
 use crate::history::{Row, local_time};
 use crate::{V, flag, hex_id, json, string};
+mod phase;
 // 与原报告的 toFixed 一致。乘法已舍入为半数时，用单次融合乘加判断真实值在哪一侧。
 pub fn fixed(value: f64, digits: u32) -> f64 {
     let scale = 10f64.powi(digits as i32);
@@ -171,6 +172,7 @@ fn breakdown(values: [u64; 4]) -> V {
 }
 #[derive(Default)]
 pub struct Health {
+    phase: phase::Report,
     removal_records: [u64; 4],
     reported: u64,
     affected: u64,
@@ -198,6 +200,7 @@ pub struct Health {
 }
 impl Health {
     pub fn push(&mut self, x: &Row, c: &V, prev: Option<&Row>, status: &str) {
+        self.phase.push(x, c, status);
         if let Some(counts) = removals(c) {
             self.reported += 1;
             self.affected += u64::from(counts.iter().any(|n| *n > 0));
@@ -330,7 +333,7 @@ impl Health {
         } else {
             V::Null
         };
-        json!({"推理移除":{"已报告请求":self.reported,"未报告请求":self.statuses.iter().sum::<u64>().saturating_sub(self.reported),
+        json!({"压缩收益":self.phase.result(),"推理移除":{"已报告请求":self.reported,"未报告请求":self.statuses.iter().sum::<u64>().saturating_sub(self.reported),
         "涉及请求":(self.reported>0).then_some(self.affected),"明细":removed},"无法拆分明细":parts,"完整前缀":self.full,"原前缀差额":self.lost,"净增长":self.growth,"增长内未命中":self.fresh,"无法拆分":self.missing,
     "新基线":self.unpaired,"切换":self.changed,"已结束":self.statuses[0],"未完成":self.statuses[1],"中断":self.statuses[2],"未确认":self.statuses[3],"未观测":self.statuses[4],
     "稳定样本":self.stable.iter().map(|b|b.n).sum::<u64>(),"沿用":bin_list(&self.stable),"重开":bin_list(&self.restart),"已校准":self.calibrated,

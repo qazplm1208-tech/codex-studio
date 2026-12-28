@@ -86,6 +86,55 @@ const CATALOG: &[Entry] = &[
         restart: false,
     },
     Entry {
+        id: "B14",
+        default_on: true,
+        title: "压缩收益观察",
+        description: "在缓存诊断里分别查看主会话和子代理的缩短量、跳过原因与估算回本。只记录计数和原因分类，不记录正文或路径。",
+        restart: false,
+    },
+    Entry {
+        id: "B15",
+        default_on: true,
+        title: "精确回读与去重",
+        description: "长行首屏显示匹配位置。同一轮内重复回读或翻阅同一份原文，只计一次压缩反馈，仍按请求返回原文。",
+        restart: false,
+    },
+    Entry {
+        id: "B16",
+        default_on: true,
+        title: "证据保真预览",
+        description: "工具预览从原文中段摘录异常行、数值、单位和坐标，标明所在位置。已发出的预览不变。",
+        restart: false,
+    },
+    Entry {
+        id: "B17",
+        default_on: true,
+        title: "工具读写识别",
+        description: "只精简能确认是只读的工具结果。读写混合或无法判断时保留原文，不改变执行权限。",
+        restart: false,
+    },
+    Entry {
+        id: "B18",
+        default_on: true,
+        title: "无效整理退避与前缀保护",
+        description: "连续整理没有收益时减少重试。改动会影响较长的缓存前缀时，优先保留已有内容。",
+        restart: false,
+    },
+    Entry {
+        id: "B19",
+        default_on: true,
+        title: "原生压缩前证据回查",
+        description: "原生压缩前，在本机加密保留当前线程已完成的工具原件，供压缩后按需回查。",
+        restart: false,
+    },
+    Entry {
+        id: "B20",
+        default_on: true,
+        title: "反馈调节整理策略",
+        description: "用同一路由的连续用量观察调整后续整理。缺少可比样本时不放宽保护。",
+        restart: false,
+    },
+    Entry {
         id: "B03",
         default_on: true,
         title: "工作区原页复用",
@@ -210,6 +259,13 @@ fn effect(item: &Entry) -> &'static str {
         "B11" => "需开启任务记忆和轮内精简。下次任务生效，不删除已有笔记。",
         "B12" => "阶段记录需开启子代理工具、任务记忆和轮内精简。下次任务生效。",
         "B13" => "关闭后不再接受新的长等待；开启后下次任务可用。",
+        "B14" => "需开启用量统计、缓存诊断和对应的阶段功能。关闭后保留已有记录，暂停 B20。",
+        "B15" => "需开启归档。下次回读生效。",
+        "B16" => "需开启归档和预览。下次生成预览时生效。",
+        "B17" => "下次判断工具结果时生效。",
+        "B18" => "下次评估整理时生效，不依赖反馈调节。",
+        "B19" => "需开启归档。下次原生压缩时生效。",
+        "B20" => "需开启 B14、用量统计、缓存诊断和路由监测。关闭 B14 时暂停，不更改本开关。",
         _ => "下次打开相关页面时生效。",
     }
 }
@@ -347,7 +403,16 @@ mod tests {
         assert_eq!(update("F03", false)["feedbackEntry"], "");
         let shown = update("F03", true);
         assert_eq!(shown["feedbackEntry"], crate::page::feedback_entry(false));
-        assert_eq!(shown["items"].as_array().unwrap().len(), 21);
+        assert_eq!(shown["items"].as_array().unwrap().len(), 28);
+        let html = controls();
+        for id in ["B14", "B15", "B16", "B17", "B18", "B19", "B20"] {
+            assert_eq!(html.matches(&format!(r#"id="revision-{id}""#)).count(), 1);
+            assert!(html.contains(&format!("{id} · {}", entry(id).unwrap().title)));
+        }
+        update("B14", false);
+        assert!(enabled(&app, "B20"));
+        assert!(!enabled(&app, "B14"));
+        update("B14", true);
         assert!(!enabled(&app, "F01"));
         assert!(enabled(&app, "F03"));
     }

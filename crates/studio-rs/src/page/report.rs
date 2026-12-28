@@ -559,8 +559,9 @@ fn cache(ctx: &App, s: &V, r: &V) -> String {
     out += &group(
         "压缩前后",
         &card(&format!(
-            "<div class=\"double\">{compare}</div>{prefix_note}<p class=\"help\">配对输入缩短比例：{}。压缩请求和压缩后的第一条请求分别计量。</p>",
-            pct(&r["压缩后首条"]["输入缩短比例百分比"])
+            "<div class=\"double\">{compare}</div>{prefix_note}<p class=\"help\">配对输入缩短比例：{}。压缩请求和压缩后的第一条请求分别计量。</p>{}",
+            pct(&r["压缩后首条"]["输入缩短比例百分比"]),
+            phase::render(&h["压缩收益"], crate::revisions::enabled(ctx, "B14"))
         )),
         "",
     );

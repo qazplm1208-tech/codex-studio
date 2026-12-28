@@ -35,7 +35,22 @@ assert.equal(effects.F06,'下次打开 Studio 页时生效。')
 assert.equal(defaults.B07,true)
 assert.equal(defaults.B09,true)
 assert.equal(defaults.B10,true)
-assert.equal(Object.keys(defaults).length,21)
+assert.equal(Object.keys(defaults).length,28)
+const phases={B14:'压缩收益观察',B15:'精确回读与去重',B16:'证据保真预览',B17:'工具读写识别',
+ B18:'无效整理退避与前缀保护',B19:'原生压缩前证据回查',B20:'反馈调节整理策略'}
+for(const {id,title,defaultEnabled,restart} of list().items.filter(x=>Object.hasOwn(phases,x.id))){
+ assert.equal(title,phases[id])
+ assert.equal(defaultEnabled,true)
+ assert.equal(restart,false)
+}
+for(const id of Object.keys(phases))assert.equal(defaults[id],true)
+assert.match(effects.B14,/暂停 B20/)
+assert.match(effects.B20,/关闭 B14 时暂停/)
+assert.deepEqual(state(run(['off','B14'])),{...defaults,B14:false})
+assert.deepEqual(state(run(['off','B20'])),{...defaults,B14:false,B20:false})
+assert.deepEqual(state(run(['on','B14'])),{...defaults,B20:false})
+assert.deepEqual(state(run(['on','B20'])),defaults)
+assert.deepEqual(pref(),initial)
 for(const id of ['B11','B12','B13']){
  assert.equal(defaults[id],true)
  assert.match(effects[id],/下次任务/)
