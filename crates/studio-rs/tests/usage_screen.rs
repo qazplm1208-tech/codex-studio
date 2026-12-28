@@ -1,10 +1,12 @@
 //! 用相同的、本地生成的匿名用量，逐字段核对页面按需汇总、完整查询与分项回退。
-use codex_studio_runtime::{App, V, history, json, key, operations, revisions};
+use codex_studio_runtime::{App, V, VERSION, history, json, key, operations, revisions};
 use std::{
     fs,
     io::{BufWriter, Write},
     time::Instant,
 };
+
+const CURRENT_STRIDE: usize = 16;
 
 fn fixture(size: usize) -> (tempfile::TempDir, App, String) {
     let dir = tempfile::tempdir().unwrap();
@@ -51,11 +53,16 @@ fn fixture(size: usize) -> (tempfile::TempDir, App, String) {
         if i % 19 == 9 {
             cache = V::Null;
         }
+        let build = if i % CURRENT_STRIDE == 0 {
+            VERSION.to_owned()
+        } else {
+            format!("0.177.4-c{}", 1 + i % 15)
+        };
         let row = json!({
             "v":1,"at":t+i as i64,"thread":thread,"turn":turn,"root":turn,
             "response":key("response",&format!("run-{i}")),"role":if i%137%5==1{"agent"}else{"main"},
             "client":"official","kind":if i%203==0{"compact"}else{"sample"},
-            "build":format!("0.177.4-c{}",1+i%15),"model":format!("sample-{}",i%19),
+            "build":build,"model":format!("sample-{}",i%19),
             "effort":if i%3==2{"high"}else{"medium"},"template":"v3","tier":if i%7==5{"fast"}else{"default"},
             "input":input,"cached":if missing ||i%8==5 {0}else{38912},"cacheReported":!missing,
             "output":672,"reasoning":61,"write":0,"total":input+672,"incomplete":i%76==0,
@@ -70,7 +77,7 @@ fn fixture(size: usize) -> (tempfile::TempDir, App, String) {
     drop(log);
     (dir, app, day.to_string())
 }
-fn compare(app: &App, a: &V) {
+fn compare(app: &App, a: &V) -> V {
     let full = operations::query(app, a).unwrap();
     let quick = operations::usage_page(app, a, false).unwrap();
     for (k, v) in quick.as_object().unwrap() {
@@ -105,18 +112,25 @@ fn compare(app: &App, a: &V) {
         full,
         "缓存诊断必须使用完整口径"
     );
+    quick
 }
 #[test]
 fn page_groups_filters_and_switch() {
-    let (_dir, app, d) = fixture(383);
+    let rows = 383;
+    let (_dir, app, d) = fixture(rows);
     for view in ["models", "builds", "quota", "model", "speed", "type"] {
         let mut a =
             json!({"view":"usage","period":"custom","from":d,"to":d,"family":true,"detail":view});
         compare(&app, &a);
         a["page"] = json!(1);
         compare(&app, &a);
-        a["build"] = json!("c19");
-        compare(&app, &a);
+        a["build"] = json!(VERSION.strip_prefix("0.177.4-").unwrap());
+        let filtered = compare(&app, &a);
+        assert_eq!(
+            filtered["总计"]["请求"],
+            json!(rows.div_ceil(CURRENT_STRIDE)),
+            "版本筛选必须只命中当前版本的去重样本"
+        );
     }
     let args = json!({"view":"usage","period":"custom","from":d,"to":d,"detail":"models","family":true,"thread":&key("thread","thread-0")[..12]});
     compare(&app, &args);
