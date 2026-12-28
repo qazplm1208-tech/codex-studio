@@ -2,6 +2,14 @@
 
 当前规则见 [AGENTS.md](../AGENTS.md)。按发行版本记录已检查的官方组件，而非只看当前机器安装的版本。
 
+## 2026-12-29 · 0.177.4-c18 正式版
+
+12 月 28 日 23:57 初查、12 月 29 日 00:01（台北时间）复核 [Windows x64 原包](https://persistent.oaistatic.com/codex-app-prod/ChatGPT-x64.msix)。文件为 855,231,348 字节，ETag `"0x8DF614B1C6697CB"`，与已验签的 26.1218.6710.0 一致。引擎仍固定为 0.177.4。
+
+[Codex 更新日志](https://developers.openai.com/codex/changelog/)中的 0.180.0 是 CLI 版本。[ChatGPT 更新说明](https://help.openai.com/en/articles/6825453-chatgpt-release-notes)中的声音生成和 Dot 会议仍由官方服务按账号开放，不属于本次本机新增功能。保留官方窗口、Dot 和 Skydive 的原有入口。
+
+本次 Studio 改动包括设置页局部更新、摘要栏浅色玻璃，以及 c16、c17 本机候选的入口、缓存诊断、内置网页边界和推理强度调整。原版窗口使用隔离资料和合成会话验收；账号相关的内置网页操作和服务端实际缓存命中率未做线上验收。
+
 ## 2026-12-28 · 0.177.4-c17 本机候选（未发布）
 
 21:34 初查、22:18（台北）复核 [Windows x64 原包](https://persistent.oaistatic.com/codex-app-prod/ChatGPT-x64.msix)：ETag `"0x8DF614B1C6697CB"`、855,231,348 字节，仍对应 26.1218.6710.0。[Codex 更新日志](https://developers.openai.com/codex/changelog/)与 [ChatGPT 更新说明](https://help.openai.com/en/articles/6825453-chatgpt-release-notes)未显示本次需更换的 Windows 原包。继续固定 0.177.4，保留官方窗口、Dot、Skydive 和备用入口。B10 仅调整当前任务接收推理强度的时机；本机回环可检查请求连续性，不能证明线上实际缓存命中或账单变化。

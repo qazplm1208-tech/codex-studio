@@ -2,7 +2,7 @@
 
 下面在仓库根目录执行。建议用短路径，只向新目录输出。正式构建不需要已经安装的 Studio，不依赖 Python、npm、Electron、C# 编译器或 NSIS。
 
-本机候选 0.177.4-c17 的安装器包含 73 个载荷文件，固定引擎 46 项。官方原包在安装时另行核验，不随仓库和安装器分发。发布文件的摘要见[安装说明](install.md#安装前)，从源码自行构建的文件应按本次生成的 `SHA256SUMS.txt` 校验。
+0.177.4-c18 的安装器包含 73 个载荷文件，固定引擎 46 项。官方原包在安装时另行核验，不随仓库和安装器分发。发布文件的摘要见[安装说明](install.md#安装前)，从源码自行构建的文件应按本次生成的 `SHA256SUMS.txt` 校验。
 
 ## 工具和输入
 
@@ -45,8 +45,8 @@ $builder = Join-Path $env:CARGO_TARGET_DIR 'release\StudioBuild.exe'
 $native = Join-Path $repo 'build\runtime-target'
 $bin = Join-Path $repo 'build\binaries'
 $engine = Join-Path $repo 'build\engine'
-$stage = Join-Path $repo 'build\release-c17\stage'
-$release = Join-Path $repo 'build\release-c17\published'
+$stage = Join-Path $repo 'build\release-c18\stage'
+$release = Join-Path $repo 'build\release-c18\published'
 $seven = 'C:\Program Files\7-Zip\7z.exe'
 & $builder package --root $repo --runtime-target $native --binaries $bin --jobs 2 --engine $engine --stage $stage --output $release --sevenzip $seven
 ```
@@ -54,12 +54,12 @@ $seven = 'C:\Program Files\7-Zip\7z.exe'
 - `build` 只编译，接受 `--root`、`--runtime-target`、`--binaries`、`--jobs`；`package` 默认先完成同样的编译。`--dry-run` 仅打印计划。
 - 四个依赖较多的上游入口共用 `build\target`，其他 Rust 程序用独立目录。原生模块用 Cargo 锁文件、路径重映射和 Windows SDK 资源。只改桌面模块并确认既有上游树一致时，可加 `--skip-engines`；已有整套已验收的平铺程序，可在打包时改用 `--reuse-binaries`。两个选项不能同时使用。
 - `StudioPackage.exe` 按白名单收集文件。第一轮不绑定安装清单，生成正式载荷中的官方原包助手。第二轮把清单摘要编入安装助手，再把助手及清单摘要编入原生安装引导器。
-- 编排器为引导器追加标准 ZIP 数据（Zstandard 压缩），再通过 7-Zip 测试、独立展开、核对文件集合和完整摘要。打包时还会检查本机编译的程序是否残留构建用户的普通路径或 Windows 短路径，分别查找窄字符与 UTF-16。只在核验通过后生成 `Codex-Studio-Setup-0.177.4-c17-x64.exe` 及 `SHA256SUMS.txt`。旧版 7-Zip 若不支持该 ZIP 方法，请更新验收工具；最终用户无需安装 7-Zip。
+- 编排器为引导器追加标准 ZIP 数据（Zstandard 压缩），再通过 7-Zip 测试、独立展开、核对文件集合和完整摘要。打包时还会检查本机编译的程序是否残留构建用户的普通路径或 Windows 短路径，分别查找窄字符与 UTF-16。只在核验通过后生成 `Codex-Studio-Setup-0.177.4-c18-x64.exe` 及 `SHA256SUMS.txt`。旧版 7-Zip 若不支持该 ZIP 方法，请更新验收工具；最终用户无需安装 7-Zip。
 
 手动重复校验，不改变当前安装：
 
 ```powershell
-$installer = Join-Path $release 'Codex-Studio-Setup-0.177.4-c17-x64.exe'
+$installer = Join-Path $release 'Codex-Studio-Setup-0.177.4-c18-x64.exe'
 & "$bin\StudioPackage.exe" verify --root $repo --stage $stage --installer $installer --sevenzip $seven
 $check = Start-Process -FilePath $installer -ArgumentList '/VERIFY' -WindowStyle Hidden -Wait -PassThru
 $check.ExitCode
@@ -82,7 +82,7 @@ foreach ($module in $modules) {
 外部测试驱动使用 PowerShell 7.4+ 和 Node.js 24，均不装进产品。试装使用新建的便携目录、临时配置和独立数据库。不要将 `LC_RUN_ROOT` 或 `STUDIO_QA_PORTABLE_ROOT` 指向日常使用的安装目录。使用 `-OfficialSource <独立目录>` 可复用预先下载的官方 `ChatGPT-x64.msix`。脚本不读取日常安装的缓存，安装器仍会联网核对并验签。
 
 ```powershell
-$scratch = (New-Item -ItemType Directory -Path '.\build\accept-c17').FullName
+$scratch = (New-Item -ItemType Directory -Path '.\build\accept-c18').FullName
 .\tests\rust-install.ps1 -Mode smoke -Installer $installer -Scratch $scratch
 # 仅使用上一条命令打印的 TrialRoot 完整路径。
 $env:LC_RUN_ROOT = 'D:\示例\rolltest-012345abcdef\Codex Studio'
@@ -100,7 +100,7 @@ cargo test --release --locked --manifest-path .\crates\bootstrap-rs\Cargo.toml -
 - 历史与投影测试覆盖普通请求、前台压缩、后台压缩、升级历史、长单行差异、按需回读、并发建库、写锁和事务恢复。保留 `--long-idle` 时会实际等待归档进程闲置退出。
 - 兼容性和性能对照另需一份已验收的 c7 副本，保留 c7 原来的 Electron 和测试依赖。设置 `LC_PREVIOUS_ROOT`、`STUDIO_STORAGE_C7` 指向其根目录，使用 `node --no-warnings tests/rust-archive-bench.cjs` 和 `cargo test --locked --manifest-path crates/studio-rs/Cargo.toml --test performance -- --ignored --nocapture paired_offline`。基准使用合成记录，区分首次查询、短时间重复查询、工作集和 CPU，不能反映模型生成速率。
 - 使用 `node --no-warnings tests/turn-bench.cjs` 对照两版应用服务。设置 `STUDIO_BENCH_ROUNDS` 可控制交替轮数。每组在独立空目录发送 21 轮预热后的文本请求、15 轮双工具请求，另计首次文本和首次工具轮；每次读取均使用同样的 23,280 字节合成文本，核对 SSE 首段、工具次数和重复预览。所有请求只到回环地址。
-- 旧版覆盖与真实回退：`.\tests\rust-install.ps1 -Mode rollback -Installer $installer -Previous <已核验的 c6 至 c16 安装程序> -Scratch $scratch`。之前的安装程序可能重新联网获取完整 MSIX。
+- 旧版覆盖与真实回退：`.\tests\rust-install.ps1 -Mode rollback -Installer $installer -Previous <已核验的 c6 至 c17 安装程序> -Scratch $scratch`。之前的安装程序可能重新联网获取完整 MSIX。
 - 检查完毕后，`.\tests\rust-install.ps1 -Mode cleanup -TrialRoot $env:LC_RUN_ROOT -Scratch $scratch` 只卸载已登记的这份测试副本，保留外来文件和测试日志。
 
 ### c13 独立更新与退出等待
@@ -115,9 +115,11 @@ cargo test --release --locked --manifest-path .\crates\bootstrap-rs\Cargo.toml -
 
 ### c15 以来的原版页面、独立外观与用量等待
 
+c18 的设置测试覆盖连续改同一项、跨项操作、保存失败、确认取消和离开后重进。复测桌面时，分开记录点击到首次可见变化、点击到偏好文件出现目标值的时间。用慢回包对照时，需要核对最后一次选择和实际保存值，而不是只看开关颜色。摘要栏需对照有图、无图、深色、关闭摘要与滚动吸顶。
+
 ```powershell
 $env:LC_RUNTIME_EXE = Join-Path $env:LC_RUN_ROOT 'desktop\resources\app\StudioRuntime.exe'
-node --test tests/sidebar-navigation.cjs tests/sidebar-appearance.cjs tests/sidebar-feedback.cjs
+node --test tests/sidebar-navigation.cjs tests/sidebar-appearance.cjs tests/sidebar-feedback.cjs tests/sidebar-settings.cjs
 node --no-warnings tests/resume-preview.cjs
 node --no-warnings tests/usage-page-equivalence.cjs
 cargo test --release --locked --manifest-path crates/studio-rs/Cargo.toml --lib -- --ignored --nocapture actual_process_sampling_survives_nearby_wakes
