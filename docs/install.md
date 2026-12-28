@@ -1,8 +1,8 @@
 # Windows x64 安装版
 
-**0.177.4-c16 本机候选 · 未发布。** 安装器和 `SHA256SUMS.txt` 在同一个本机交付目录。[c15 正式发行页](https://github.com/qazplm1208-tech/codex-studio/releases/tag/v0.177.4-c15) 用于查找上一版，不能用其摘要校验本候选。
+**0.177.4-c17 本机候选 · 未发布。** 安装器和 `SHA256SUMS.txt` 在同一个本机交付目录。[c15 正式发行页](https://github.com/qazplm1208-tech/codex-studio/releases/tag/v0.177.4-c15) 用于查找上一版，不能用其摘要校验本候选。
 
-可直接覆盖原 c15 目录，不用先卸载。安装完成后重新打开 Codex Studio，新对话才能使用本次引擎。内置网页能力仍由官方工具注册和当前会话权限决定。
+可直接覆盖原 c15 或 c16 目录，不用先卸载。安装完成后重新打开 Codex Studio 后才会加载本次引擎。[本轮调整推理强度](usage.md#本轮调整推理强度)不影响已经发出的请求。内置网页能力仍由官方工具注册和当前会话权限决定。
 
 ## 安装前
 
@@ -11,17 +11,17 @@
 - 这是非官方安装器，没有项目方的代码签名。将本次交付的安装器和 `SHA256SUMS.txt` 下载到同一个空文件夹，保持两个文件的原名。在该文件夹打开 PowerShell，核对文件名和 SHA-256，并与本机《开始使用》列出的摘要比对。
 
 ```powershell
-$name = 'Codex-Studio-Setup-0.177.4-c16-x64.exe'
+$name = 'Codex-Studio-Setup-0.177.4-c17-x64.exe'
 $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath ".\$name" -ErrorAction Stop).Hash.ToLowerInvariant()
 $expected = (Get-Content -LiteralPath '.\SHA256SUMS.txt' -Encoding ascii -Raw -ErrorAction Stop).Trim()
 if ($expected -cne "$hash  $name") { throw '安装器文件名或摘要不符，请勿运行。' }
-"c16 候选安装器 SHA-256 一致：$hash"
+"c17 候选安装器 SHA-256 一致：$hash"
 ```
 
 可另外使用以下命令独立检查自解压内容。只在新建的临时目录展开并逐项核对当前程序中绑定的摘要，不联网、不运行安装助手、不创建正式安装目录。成功的退出码是 0。这一步不替代从发布渠道独立核对下载文件。
 
 ```powershell
-$setup = (Resolve-Path -LiteralPath '.\Codex-Studio-Setup-0.177.4-c16-x64.exe').Path
+$setup = (Resolve-Path -LiteralPath '.\Codex-Studio-Setup-0.177.4-c17-x64.exe').Path
 $test = Start-Process -FilePath $setup -ArgumentList '/VERIFY' -WindowStyle Hidden -PassThru -Wait
 $test.ExitCode
 ```
@@ -60,7 +60,7 @@ c8 至 c12 的标准安装如果没有更新快捷方式，也可以用 PowerShe
 
 从 c6、c7、c8、c9、c10、c11 或 c12 覆盖升级时，原有 `live-compact.json` 保持不变。旧配置若没有 c9 的新字段，运行时按默认值启用工作区阅读、普通子代理优化和连续请求前缀保护；原来关闭的总开关仍有效。更新不会自动开启新的定时订阅测试。
 
-c16 沿用 c10 的[对话风格](usage.md#默认对话风格)。打开 **Studio → 设置**，在“缓存与工具结果”中调整“精简子代理汇报”和“保持压缩后的开头稳定”，在“任务续接”中调整“长间隔后智能续接”。新安装或配置中缺失的开关默认为开。已经写入 `idleTrim: false` 的旧配置仍为关，需要时再开启。升级不覆盖聊天或用户自定义基础指令。
+c17 沿用 c10 的[对话风格](usage.md#默认对话风格)。打开 **Studio → 设置**，在“缓存与工具结果”中调整“精简子代理汇报”和“保持压缩后的开头稳定”，在“任务续接”中调整“长间隔后智能续接”。新安装或配置中缺失的开关默认为开。已经写入 `idleTrim: false` 的旧配置仍为关，需要时再开启。升级不覆盖聊天或用户自定义基础指令。
 
 c12 增加“电脑操作”。开启“不打扰工作”后将拦截已识别的前台电脑操作调用；只有官方内置网页可以按当前会话权限、受限操作清单及指定目标单独核验。后台网页需要本机标准目录安装的 Microsoft Edge，安装器不会替你安装浏览器。后台窗口必须由你选定，安装本身不授予任何窗口权限。[使用示例与限制](usage.md#电脑操作)
 
