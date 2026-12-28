@@ -115,7 +115,7 @@ fn page_groups_filters_and_switch() {
         compare(&app, &a);
         a["page"] = json!(1);
         compare(&app, &a);
-        a["build"] = json!("c17");
+        a["build"] = json!("c18");
         compare(&app, &a);
     }
     let args = json!({"view":"usage","period":"custom","from":d,"to":d,"detail":"models","family":true,"thread":&key("thread","thread-0")[..12]});

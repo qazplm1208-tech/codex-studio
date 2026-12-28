@@ -1,4 +1,4 @@
-# c17 本机候选安装与回退验收。仅向新建的便携测试目录安装，不接受已有用户安装目录。
+# c18 安装与回退验收。仅向新建的便携测试目录安装，不接受已有用户安装目录。
 # smoke 保留可测的独立副本；cleanup 只运行同一份已核验的测试卸载器。
 [CmdletBinding()]
 param(
@@ -54,13 +54,15 @@ if($Mode -ne 'cleanup'){
         }
     }
     if($Mode -eq 'rollback'){
-        if(!$Previous){throw '回退验收需要指定上一正式版。'}
+        if(!$Previous){throw '回退验收需要指定已核验的旧版。'}
         $previousFile=(Resolve-Path -LiteralPath $Previous).Path
-        if((Split-Path -Leaf $previousFile) -cnotmatch '^Codex-Studio-Setup-(0\.177\.4-c(?:[6789]|1[0123456]))-x64\.exe$'){
-            throw '只接受 c6 至 c16 的已核验安装器。'
+        if((Split-Path -Leaf $previousFile) -cnotmatch '^Codex-Studio-Setup-(0\.177\.4-c(?:[6789]|1[01234567]))-x64\.exe$'){
+            throw '只接受 c6 至 c17 的已核验安装器。'
         }
         $previousVersion=$Matches[1]
-        $previousDigest=if($previousVersion -eq '0.177.4-c16'){
+        $previousDigest=if($previousVersion -eq '0.177.4-c17'){
+            'eb806035becd88df0bef7b2ad42408c07ef44e033eb245b1d912588821df34f1'
+        }elseif($previousVersion -eq '0.177.4-c16'){
             '5dd3166c87abff0344ecafc820d441d5c3c662f25ea09f036065855c8ae9aa1d'
         }elseif($previousVersion -eq '0.177.4-c15'){
             '77e020b963e2367201e0e408b42828fcc63e2309180780fecfa54ad7beb50697'
@@ -83,7 +85,7 @@ if($Mode -ne 'cleanup'){
         }else{
             'eb5ac2f473f29d5c385c76d00e4e78b136e4b92ec05844fd4ffc0f06f40dd664'
         }
-        if((Get-RustHash $previousFile) -cne $previousDigest){throw '历史正式版的摘要不一致。'}
+        if((Get-RustHash $previousFile) -cne $previousDigest){throw '旧版安装器的摘要不一致。'}
     }
     $name='rolltest-'+[guid]::NewGuid().ToString('N').Substring(0,12)
     $trial=(New-Item -ItemType Directory -Path (Join-Path $base $name)).FullName
@@ -400,7 +402,7 @@ if($Mode -eq 'smoke'){
     Write-Output '安装、来源核对、连接、卸载及保留外来文件完成。'
 }else{
     Install-IsolatedStudio $previousFile $previousVersion
-    $withoutPlugin=$previousVersion -in '0.177.4-c15','0.177.4-c16'
+    $withoutPlugin=$previousVersion -in '0.177.4-c15','0.177.4-c16','0.177.4-c17'
     if($withoutPlugin){
         if(Test-Path -LiteralPath "$destination\$pluginFile"){throw '上个样本不应登记 Studio 插件。'}
     }else{
