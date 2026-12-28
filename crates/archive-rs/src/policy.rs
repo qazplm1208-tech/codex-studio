@@ -359,6 +359,27 @@ impl Policy {
     }
 }
 
+// B15 只在低压力且近期多次核验不同原件时，保留收益边缘的首次读取。
+// 单次命中、同源翻页、空读及关闭反馈时不动旧门槛；大段和原生截断原件仍走既有路径。
+pub fn keep_recent_read(
+    doc: &Doc,
+    preview: &str,
+    weight: Option<f64>,
+    total: usize,
+    window: usize,
+) -> bool {
+    if !doc.w.read
+        || !doc.fresh
+        || doc.hidden.is_some()
+        || doc.count > 8192
+        || total.saturating_mul(2) >= window
+        || !weight.is_some_and(|v| v.is_finite() && v >= 4.0)
+    {
+        return false;
+    }
+    doc.count.saturating_sub(tokens(preview)) <= 4096
+}
+
 // 从最新可选的同组连续段向前扩展。超过单段上限时优先只保留可回读的短预览。
 pub fn cut_span<'a>(rows: &'a [&'a Doc], cfg: &Settings) -> &'a [&'a Doc] {
     let mut end = rows.len();

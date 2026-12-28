@@ -258,3 +258,74 @@ fn hot_guard_resets_on_missing_route_or_changed_scope() {
         );
     }
 }
+
+#[test]
+fn verified_sources_only_influence_low_pressure_marginal_reads() {
+    for scenario in [
+        "none", "single", "paging", "empty", "three", "four", "disabled", "pressure", "large",
+        "agent",
+    ] {
+        let mut lab = configured(json!({"B15":scenario!="disabled"}));
+        lab.configure(json!({"earlyPreview":true,"ingressMinTokens":0}));
+        let mut q = sample(scenario, scenario == "agent");
+        // 同一批真实密封原件：只有命中的不同来源才增加有效权重。
+        for i in 0..4 {
+            let raw = format!("原件 {i}\n用于回读的第 2 行\n第 3 行\n第 4 行");
+            let name = format!("ingress:{i}");
+            lab.service
+                .db
+                .write(
+                    scenario,
+                    Write {
+                        name: &name,
+                        id: &format!("prior-{i}"),
+                        tool: "read_file",
+                        kind: "ingress",
+                        visible: &hash(&raw),
+                        raw: &raw,
+                        preview: "短预览",
+                        before: tokens(&raw),
+                    },
+                )
+                .unwrap();
+        }
+        let reads = match scenario {
+            "none" => 0,
+            "single" => 1,
+            "three" => 3,
+            _ => 4,
+        };
+        for i in 0..reads {
+            let mut request = json!({"action":"read","target":format!("ingress:{i}"),"limit":1});
+            if scenario == "paging" {
+                request["target"] = json!("ingress:0");
+                request["offset"] = json!(i + 1);
+            }
+            if scenario == "empty" {
+                request["query"] = json!("并不存在的文字");
+            }
+            lab.tool(&q, request);
+        }
+        let size = if scenario == "large" { 62000 } else { 16400 };
+        let text = "测试数据X".repeat(size / 13 + 1);
+        q["rows"] = json!([{"id":"new","index":0,"read":true,"inline":true,"text":text,"name":"read_file",
+            "bytes":text.len(),"round":1,"group":1,"prefix":32000,"signature":&hash(&text)[..32],"source":&hash("now")[..32]}]);
+        q["window"] = json!(272000);
+        q["total"] = json!(if scenario == "pressure" {
+            220000
+        } else {
+            54000
+        });
+        q["round"] = json!(1);
+        let result = lab.send(&q);
+        assert_eq!(
+            result["edits"].as_array().unwrap().len(),
+            if matches!(scenario, "four" | "agent") {
+                0
+            } else {
+                1
+            },
+            "{scenario}"
+        );
+    }
+}

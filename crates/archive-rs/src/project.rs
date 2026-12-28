@@ -361,6 +361,7 @@ impl Projector {
                 && decision_count < 48
                 && let Some(value) =
                     render(d, "ingress", cfg.diagnosticPreview, cfg.studioRevisions.B16)
+                && !crate::policy::keep_recent_read(d, &value.text, recall, total, window)
                 && (early && tokens(&value.text) * 2 < d.count
                     || (!d.w.read || tokens(d.raw()) > 12000)
                         && session.policy.accepts(d, cfg, total, &value.text))
