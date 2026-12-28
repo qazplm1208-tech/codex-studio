@@ -2,6 +2,12 @@
 
 当前规则见 [AGENTS.md](../AGENTS.md)。按发行版本记录已检查的官方组件，而非只看当前机器安装的版本。
 
+## 2026-12-29 · 0.177.4-c19 本机试用
+
+01:35（台北时间）核对 [Windows x64 官方原包](https://persistent.oaistatic.com/codex-app-prod/ChatGPT-x64.msix)：855,231,348 字节，ETag `"0x8DF614B1C6697CB"`，对应已验签的 26.1218.6710.0。与 c18 相同。[Codex 更新日志](https://developers.openai.com/codex/changelog/)与 [ChatGPT 更新说明](https://help.openai.com/en/articles/6825453-chatgpt-release-notes)未显示需要更换 Windows 原包的新版本。
+
+本次调整本地工具、阶段整理和子代理的工作上下文，不更换 0.177.4 引擎版本。原版窗口仍是默认入口，Dot、Skydive 和账号相关的服务能力由官方提供。
+
 ## 2026-12-29 · 0.177.4-c18 正式版
 
 12 月 28 日 23:57 初查、12 月 29 日 00:01（台北时间）复核 [Windows x64 原包](https://persistent.oaistatic.com/codex-app-prod/ChatGPT-x64.msix)。文件为 855,231,348 字节，ETag `"0x8DF614B1C6697CB"`，与已验签的 26.1218.6710.0 一致。引擎仍固定为 0.177.4。

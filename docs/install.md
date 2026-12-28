@@ -1,5 +1,11 @@
 # Windows x64 安装版
 
+**c19 目前是本机独立试用版**。本页的下载链接与安装命令适用于已发布的 c18。试用版直接运行独立目录下的 `desktop\Codex Studio.exe`。退出试用版后，原来的快捷方式仍指向正式安装目录。
+
+同一用户的登录、聊天和部分窗口状态会共用；试用版的 Studio 偏好单独保存。切换时请先从托盘退出正在运行的版本，避免唤起旧窗口。不要将不同版本的引擎、归档程序或启动器混合覆盖。
+
+## 正式版本
+
 **0.177.4-c18 正式版** · [下载 Windows x64 安装器](https://github.com/qazplm1208-tech/codex-studio/releases/download/v0.177.4-c18/Codex-Studio-Setup-0.177.4-c18-x64.exe) · [校验文件](https://github.com/qazplm1208-tech/codex-studio/releases/download/v0.177.4-c18/SHA256SUMS.txt) · [发行说明](https://github.com/qazplm1208-tech/codex-studio/releases/tag/v0.177.4-c18)
 
 从 c15 正式版、c16 或 c17 本机候选升级，选择原安装目录，无需先卸载。安装完成后重新打开 Studio。使用独立试用副本的人请选平时的安装目录，不要把未登记的试用文件夹作为覆盖目标。
