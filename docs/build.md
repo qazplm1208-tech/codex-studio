@@ -122,13 +122,19 @@ node --no-warnings tests/stage-wire.cjs
 node --no-warnings tests/stage-wire.cjs --code
 node --no-warnings tests/stage-wire.cjs --custom
 node --no-warnings tests/stage-wire.cjs --custom --code
+node --no-warnings tests/stage-wire.cjs --ws
+node --no-warnings tests/stage-wire.cjs --ws --code
+node --no-warnings tests/stage-wire.cjs --ws --custom
+node --no-warnings tests/stage-wire.cjs --ws --custom --code
 node --no-warnings tests/wait-wire.cjs
 node --no-warnings tests/wait-wire.cjs --custom
 ```
 
 阶段对照要在同一用户轮里检查实际发出的工具结果，而不只看笔记是否保存。至少对照短尾、值得折叠的长任务、重建代价过高、关闭开关、原文回读和父子隔离。记录首次变化的位置、原文复核情况、后续输入量以及新增的模型往返。用本地字节估算时，不把公共前缀或服务端模拟的数字称为实测缓存命中。
 
-等待对照使用同一个非交互脚本，分别检查原版短轮询、原生长等待和按条件提前返回。以退出码、执行次数、返回的标记与错误上下文判断完整性。命中标记时进程可能仍然在运行。
+WebSocket 对照要分别观察重建和续接。若折叠改写了先前输入，允许一次完整发送；新前缀建立后，下一条应重新引用前一个响应。短尾和重建代价过高的样本不应因为阶段动作丢掉原来的增量链。检查缓存键、工具调用次数和历史顺序，不以连接仍打开代替前缀核对。
+
+等待对照使用同一个非交互脚本，分别检查原版短轮询、原生长等待和按条件提前返回。以退出码、执行次数、返回的标记与错误上下文判断完整性。命中标记时进程可能仍然在运行。`tests/wait-wire.cjs` 加 `--stress` 可再检查输出水位、交互终端拒绝和用户打断。
 
 ### c15 以来的原版页面、独立外观与用量等待
 
