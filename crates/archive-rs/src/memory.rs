@@ -1,5 +1,6 @@
 //! 任务卡只保存在当前会话的本机加密归档。检索时在内存中建立临时全文索引。
 //! 卡片是可核对的数据，不注入系统指令，不跨线程共享，也不会自动授权后续操作。
+use crate::model::Request;
 use crate::util::{Error, Result, head, now, units, valid_sig};
 use crate::vault::Vault;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -55,6 +56,42 @@ fn proof(args: &Value) -> Result<Option<&str>> {
 
 impl Vault {
     pub fn task_cards(&self, thread: &str, args: &Value) -> Result<Value> {
+        self.save_card(thread, args, None)
+    }
+
+    pub fn checkpoint(&self, thread: &str, q: &Request) -> Result<Value> {
+        let args = &q.arguments;
+        let summary = args["summary"].as_str().unwrap_or_default().trim();
+        let max = if q.agent { 240 } else { 500 };
+        if !q.checkpoint || q.turn.as_deref().is_none_or(str::is_empty) {
+            return Err(Error("本轮未启用阶段交接。"));
+        }
+        if summary.is_empty()
+            || units(summary) > max
+            || summary.contains('\0')
+            || !matches!(args.get("remaining"), None | Some(Value::Null))
+                && !matches!(
+                    args["remaining"].as_str(),
+                    Some("short" | "medium" | "long")
+                )
+            || args.as_object().is_none_or(|a| {
+                a.keys()
+                    .any(|k| !matches!(k.as_str(), "action" | "summary" | "remaining" | "target"))
+            })
+        {
+            return Err(Error(
+                "阶段交接只需 summary（主线程 1–500 字，子线程 1–240 字），可用 remaining 指定 short、medium 或 long，用 target 更正旧卡。",
+            ));
+        }
+        self.save_card(
+            thread,
+            &json!({"action":"remember","category":"result","summary":summary,
+            "target":args["target"]}),
+            Some(q),
+        )
+    }
+
+    fn save_card(&self, thread: &str, args: &Value, checkpoint: Option<&Request>) -> Result<Value> {
         let settings = self.settings()?;
         if !settings.taskMemory || self.paused(thread)? {
             return Err(Error("当前已关闭或暂停任务记忆。"));
@@ -63,7 +100,11 @@ impl Vault {
             return self.lookup_cards(thread, args);
         }
         let tx = self.transaction()?;
-        if self.paused(thread)? || !self.settings()?.taskMemory {
+        let settings = self.settings()?;
+        if self.paused(thread)?
+            || !settings.taskMemory
+            || checkpoint.is_some_and(|q| !settings.checkpoints(q.agent))
+        {
             return Err(Error("任务记忆已关闭。"));
         }
         let old = if !args["target"].is_null() {
@@ -76,8 +117,13 @@ impl Vault {
                 )
                 .optional()?
                 .ok_or(UNKNOWN)?;
-            self.key
+            let prior = self
+                .key
                 .unpack::<Value>(&payload, &format!("{thread}/card/{id}"))?;
+            if checkpoint.is_some_and(|q| prior["checkpoint"] != true || prior["agent"] != q.agent)
+            {
+                return Err(Error("阶段更正只能替换当前线程自己的交接备忘。"));
+            }
             Some(id)
         } else {
             None
@@ -100,6 +146,10 @@ impl Vault {
             return Err(INVALID);
         }
         let mut note = json!({"category":kind,"summary":summary});
+        if let Some(q) = checkpoint {
+            note["checkpoint"] = json!(true);
+            note["agent"] = json!(q.agent);
+        }
         if let Some(path) = proof(args)? {
             note["path"] = json!(path);
             note["fileProof"] = args["fileProof"].clone();
@@ -129,14 +179,22 @@ impl Vault {
             )
             .optional()?;
         if let Some((id, bytes)) = present {
-            let current: Value = self.key.unpack(&bytes, &format!("{thread}/card/{id}"))?;
+            let mut current: Value = self.key.unpack(&bytes, &format!("{thread}/card/{id}"))?;
+            if checkpoint.is_some() && current["checkpoint"] == true {
+                // 只去掉归档端后补的证据链接。重复打点不能再次消费之前的步骤。
+                current.as_object_mut().ok_or(INVALID)?.remove("ids");
+            }
             if current != note {
                 return Err(Error("任务卡校验失败"));
             }
             if old.is_some_and(|k| k != id) {
                 return Err(Error("已存在内容相同的其他任务卡，旧卡未改。"));
             }
-            return Ok(json!({"id":id,"duplicate":true}));
+            let mut result = json!({"id":id,"duplicate":true});
+            if let Some(q) = checkpoint {
+                result["pending"] = json!(crate::checkpoint::pending(self, thread, q, &id)?);
+            }
+            return Ok(result);
         }
         let id = format!("memo:{}", Uuid::new_v4().simple());
         let encrypted = self.key.pack(&note, &format!("{thread}/card/{id}"))?;
@@ -169,8 +227,13 @@ impl Vault {
         if verify != note {
             return Err(Error("写入后核验失败，已回退。"));
         }
+        let mut result = json!({"id":id,"category":kind,"replaces":old});
+        if let Some(q) = checkpoint {
+            result["pending"] =
+                json!(old.is_none() && crate::checkpoint::arm(self, thread, q, &id)?);
+        }
         tx.commit()?;
-        Ok(json!({"id":id,"category":kind,"replaces":old}))
+        Ok(result)
     }
 
     fn lookup_cards(&self, thread: &str, args: &Value) -> Result<Value> {

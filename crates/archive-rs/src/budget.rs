@@ -131,6 +131,7 @@ impl Plan {
         docs: &[Doc],
         count: usize,
         edits: &HashMap<usize, String>,
+        correction: usize,
         stats: &mut Value,
     ) -> Result<Option<Value>> {
         let saved = stats["saved"].as_u64().unwrap_or(0) as usize;
@@ -141,7 +142,7 @@ impl Plan {
         }
         let estimate = self
             .estimate
-            .saturating_sub(self.local.saturating_sub(local))
+            .saturating_sub(self.local.saturating_sub(local).saturating_sub(correction))
             .max(1);
         let added = self.previous.map_or(0, |v| estimate.saturating_sub(v));
         let anchored = self.previous.is_some();

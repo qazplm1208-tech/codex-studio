@@ -2,6 +2,7 @@
 //! 不改变原会话、工具调用顺序、模型选择、审批和服务器请求字段。
 use crate::bank::{Bank, Input, Packet, excluded, restricted};
 use crate::budget::{Plan, TurnBudget, profitable};
+use crate::checkpoint::{self, Phase};
 use crate::config::{Mode, Settings};
 use crate::delta::duplicates;
 use crate::model::{Candidate, Doc, Request};
@@ -136,6 +137,7 @@ fn stage(
         if d.w.group >= q.group
             || d.w.round as usize + cfg.keepRounds > q.round as usize
             || d.protected
+            || d.old.as_ref().is_some_and(|o| o.phase.is_some())
             || matches!(
                 d.old_kind(),
                 "fold" | "repeat" | "overlap" | "delta" | "basis"
@@ -271,6 +273,10 @@ impl Projector {
         if docs.is_empty() {
             return Ok(json!({}));
         }
+        if q.checkpoint && cfg.checkpoints(q.agent) && q.wire == 2 {
+            checkpoint::restore(db, thread, q.agent, &mut docs)?;
+        }
+        let mut phase = Phase::begin(db, thread, q, cfg, &state);
         let floor = docs
             .iter()
             .rposition(|r| matches!(r.old_kind(), "cut" | "fold"))
@@ -285,7 +291,10 @@ impl Projector {
         let total = plan.estimate;
         let mid = docs.iter().any(|d| d.w.group == q.group);
         let resume = Resume::evaluate(q, &docs, cfg, &state, &plan, mid)?;
-        let cut = !q.agent && !resume.hold && session.budget.allow(q, cfg, total, mid, state.force);
+        let cut = !q.agent
+            && !phase.marked()
+            && !resume.hold
+            && session.budget.allow(q, cfg, total, mid, state.force);
         // 已确认的热前缀优先保护。首次预览开启时不因窗口压力改写旧段，手动整理和
         // 长间隔恢复仍需独立核对来源和收益，不假定服务端缓存永不过期。
         let pressure = total.saturating_mul(4) >= window.saturating_mul(3);
@@ -371,8 +380,11 @@ impl Projector {
                 changes.retain(|x| x.kind != "cut");
             }
         }
-        if resume.verified && total <= window {
+        if resume.verified && total <= window && !phase.marked() {
             changes.extend(crate::resume::select(&docs, cfg, q, floor, &planned, total));
+        }
+        if !resume.hold {
+            phase.select(db, thread, q, cfg, &docs, &state, &plan, &changes)?;
         }
         // 自动小切会改写既有内容，折叠提示只附在新结果末尾。高压时仍可提示，
         // 直到收到带有效阶段编号的 fold 调用，旧前缀与原件都要原样保留。
@@ -384,7 +396,8 @@ impl Projector {
                         && d.w.group == q.group
                         && !d.protected
                 });
-        let mut notice = if cfg.ingress() && notify && can_offer && !resume.hold {
+        let mut notice = if cfg.ingress() && notify && can_offer && !resume.hold && !phase.marked()
+        {
             stage(&docs, cfg, q, &mut changes)
         } else {
             None
@@ -414,8 +427,12 @@ impl Projector {
                 }
             }
         }
-        let size: usize = changes.iter().map(|c| docs[c.seq].raw().len()).sum();
-        let capacity = !changes.is_empty() && size + db.total_bytes()? > cfg.maxMB * 1024 * 1024;
+        let size = phase.bytes(&docs)
+            + changes
+                .iter()
+                .map(|c| docs[c.seq].raw().len())
+                .sum::<usize>();
+        let capacity = size != 0 && size + db.total_bytes()? > cfg.maxMB * 1024 * 1024;
         if capacity {
             stats["reason"] = json!("归档已达到上限，本轮保留新原文");
             stats["stage"] = json!(false);
@@ -469,6 +486,7 @@ impl Projector {
             if removed > 0 {
                 session.policy.retired(total, removed, mid)
             }
+            phase.publish(db, thread, q, &docs, &mut edits)?;
         }
         stats["used"] = json!(edits.len());
         stats["earliest"] = json!(edits.keys().min());
@@ -520,8 +538,23 @@ impl Projector {
             };
             stats["reason"] = json!(reason);
         }
-        let receipt = plan.receipt(&docs, count, &edits, &mut stats)?;
-        db.store_stats(thread, &stats, notice.as_ref().map(|n| &n.0))?;
+        let correction = if capacity { 0 } else { phase.correction(&docs) };
+        let mut receipt = plan.receipt(&docs, count, &edits, correction, &mut stats)?;
+        let mut grant = notice.as_ref().map(|n| n.0.clone());
+        phase.finish(
+            db,
+            thread,
+            q,
+            cfg,
+            &state,
+            &docs,
+            count,
+            capacity,
+            &mut stats,
+            &mut receipt,
+            &mut grant,
+        )?;
+        db.store_stats(thread, &stats, grant.as_ref())?;
         if cfg.usageStats {
             let _ = db.measure(&stats, cfg.usageRetentionDays, &mut self.date);
         }

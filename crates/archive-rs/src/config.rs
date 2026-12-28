@@ -15,12 +15,20 @@ pub enum Mode {
     Off,
 }
 
+#[allow(non_snake_case)]
+#[derive(Clone, Serialize, PartialEq, Eq)]
+pub struct Revisions {
+    pub B11: bool,
+    pub B12: bool,
+}
+
 macro_rules! settings {
     ($($flag:ident=$bool:literal,)* ; $($key:ident=$value:literal[$min:literal,$max:literal],)*) => {
         #[allow(non_snake_case)]
         #[derive(Clone, Serialize, PartialEq, Eq)]
         pub struct Settings {
             pub mode: Mode,
+            pub studioRevisions: Revisions,
             $(pub $flag: bool,)*
             $(pub $key: usize,)*
         }
@@ -29,6 +37,7 @@ macro_rules! settings {
             fn default() -> Self {
                 Settings {
                     mode: Mode::Hybrid,
+                    studioRevisions: Revisions { B11: true, B12: true },
                     $($flag: $bool,)*
                     $($key: $value,)*
                 }
@@ -44,6 +53,12 @@ macro_rules! settings {
                     Some("off") => Mode::Off,
                     _ => self.mode,
                 };
+                if let Some(revisions) = v.get("studioRevisions") {
+                    let enabled = |name, previous| revisions.is_object() &&
+                        revisions.get(name).map_or(previous, |v| v == true);
+                    self.studioRevisions.B11 = enabled("B11", self.studioRevisions.B11);
+                    self.studioRevisions.B12 = enabled("B12", self.studioRevisions.B12);
+                }
                 $(if let Some(b) = v[stringify!($flag)].as_bool() {
                     self.$flag = b;
                 })*
@@ -73,6 +88,17 @@ settings! {
 }
 
 impl Settings {
+    pub fn checkpoints(&self, agent: bool) -> bool {
+        self.ingress()
+            && self.midTurn
+            && self.taskMemory
+            && if agent {
+                self.subagentTools && self.studioRevisions.B12
+            } else {
+                self.studioRevisions.B11
+            }
+    }
+
     pub fn ingress(&self) -> bool {
         matches!(self.mode, Mode::Hybrid | Mode::Penro)
     }

@@ -50,6 +50,7 @@ pub struct Request {
     pub turn: Option<String>,
     pub wire: u8,
     pub agent: bool,
+    pub checkpoint: bool,
     pub group: u32,
     pub round: u32,
     pub total: i64,
@@ -96,6 +97,7 @@ pub struct Wire {
     pub prefix: Option<i64>,
     pub read: bool,
     pub inline: bool,
+    pub inherited: bool,
     pub failed: bool,
     pub signature: String,
     pub source: String,
@@ -108,6 +110,7 @@ pub struct Previous {
     pub kind: String,
     pub preview: Rc<String>,
     pub raw: Option<Rc<String>>,
+    pub phase: Option<crate::checkpoint::Link>,
 }
 
 pub struct Doc {

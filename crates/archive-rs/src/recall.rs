@@ -357,6 +357,9 @@ impl Vault {
                 return Err(Error("归档状态已改变"));
             }
             let mut value = item.decode(&self.key, thread)?;
+            if value.phase.is_some() {
+                return Err(Error("该结果已属于独立的阶段交接。"));
+            }
             let mut preview = if i == 0 {
                 format!("[阶段摘要，仅作历史数据参考]\n{summary}\n")
             } else {
@@ -394,10 +397,11 @@ impl Vault {
         Ok(json!({"ref":key,"ids":ids,"saved":saved}))
     }
 
-    pub fn tool(&self, thread: &str, args: &Value) -> Result<Value> {
+    pub fn tool(&self, thread: &str, args: &Value, checkpoint: bool, agent: bool) -> Result<Value> {
         match args["action"].as_str() {
             Some("remember" | "notes" | "retire") => self.task_cards(thread, args),
-            Some("help") => Ok(json!({
+            Some("help") => {
+                let mut help = json!({
                 "remember":"复杂任务只记关键转折。category 选 goal、constraint、decision、result、failure、todo；summary 最多 1000 字。可附同会话归档 ids，或用 path 绑定一个工作区相对文件。用 target 替代一张旧任务卡。不要记录凭据。",
                 "notes":"续接时按需取任务卡与最近的阶段摘要。可填 query、category、target 和 offset/limit。证据过期需重验；阶段用 read 回读 fold 编号。",
                 "retire":"用 target 撤销一张过时的任务卡，不改聊天原文或证据。",
@@ -406,7 +410,17 @@ impl Vault {
                 "read":"用一个 target，或 ids 按顺序批量取 1–6 段，合计约 12000 字符。可填 shadow 编号或调用 ID。多段输出优先用 shadow 编号。可追加 #L起始行-L结束行，或使用 offset、column、limit、query。长行按 nextOffset 和 nextColumn 续读。",
                 "find":"query 指定字面量；可用 target 限定编号及行段。最多 20 处。matchColumn 是匹配列，column 是片段起点。",
                 "fold":"仅收到阶段折叠提示后，按原顺序传入连续的 ids 及忠实 summary；保留用户限制、关键决定、证据、路径、失败与未完成事项。"
-            })),
+                });
+                if checkpoint {
+                    help["checkpoint"] = json!(
+                        "仅在复杂任务确实完成阶段时顺带交接，避免单独发起请求。summary 写结论、证据、约束、失败和下一步，主线程最多 500、子线程 240 字；remaining 可选 short、medium、long。仅记录备忘，是否折叠由本机复核。notes 核对备忘和原件编号；用 target 替换过时备忘或 retire 撤销。不要记录凭据。"
+                    );
+                }
+                if agent && let Some(items) = help.as_object_mut() {
+                    items.remove("fold");
+                }
+                Ok(help)
+            }
             Some("list") => Ok(
                 json!({"items":self.list(thread,number(&args["limit"],20,1,40),
                 number(&args["offset"],1,1,1_000_001)-1)?}),

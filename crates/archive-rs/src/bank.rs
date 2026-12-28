@@ -65,6 +65,7 @@ struct Memo {
     kind: String,
     cipher: Vec<u8>,
     preview: Rc<String>,
+    phase: Option<crate::checkpoint::Link>,
 }
 
 pub struct Segment {
@@ -118,6 +119,7 @@ impl Segment {
                 kind: row.kind,
                 preview: m.preview.clone(),
                 raw: None,
+                phase: m.phase.clone(),
             }));
         }
         let body = row.decode(&vault.key, thread)?;
@@ -136,6 +138,7 @@ impl Segment {
                 kind: row.kind.clone(),
                 cipher: row.payload,
                 preview: preview.clone(),
+                phase: body.phase.clone(),
             })
         } else {
             None
@@ -146,6 +149,7 @@ impl Segment {
             kind: row.kind,
             preview,
             raw,
+            phase: body.phase,
         }))
     }
 }
@@ -191,6 +195,9 @@ impl Bank {
             let Some(raw) = row.text.take() else { continue };
             let k = format!("{thread}/{}", row.id);
             self.captured.remove(&k);
+            if row.inherited {
+                continue;
+            }
             if raw.len() <= 12 * 1024 * 1024 {
                 self.captured.insert(k, (Rc::new(raw), time));
             }
@@ -301,6 +308,11 @@ impl Bank {
             total += r.bytes;
             if total > MAX_TOTAL {
                 return Err(Error("工具输入超过容量"));
+            }
+            // 继承历史不是子线程的工具结果。不得索取其正文、写入原件或用作差分基线。
+            if owned.is_some() && r.inherited {
+                self.captured.remove(&format!("{thread}/{}", r.id));
+                continue;
             }
             // inline 只来自本轮内核在比对原件后的标记。缺字节、旧协议或过大时宁可保留原文。
             if r.inline {
@@ -423,6 +435,7 @@ mod tests {
                 &Body {
                     raw: doc.text.clone(),
                     preview: "更新的预览".into(),
+                    phase: None,
                 },
                 &format!("{thread}/{name}"),
             )

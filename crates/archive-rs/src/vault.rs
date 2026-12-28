@@ -53,6 +53,9 @@ pub struct State {
 pub struct Body {
     pub raw: String,
     pub preview: String,
+    // 阶段覆盖层不替换既有预览。撤销备忘、关功能或回退旧版本都可直接恢复。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phase: Option<crate::checkpoint::Link>,
 }
 
 pub struct Record {
@@ -411,14 +414,26 @@ impl Vault {
     }
 
     pub fn write(&self, thread: &str, item: Write<'_>) -> Result<()> {
+        self.write_linked(thread, item, None)
+    }
+
+    pub fn write_linked(
+        &self,
+        thread: &str,
+        item: Write<'_>,
+        phase: Option<&crate::checkpoint::Link>,
+    ) -> Result<()> {
         #[derive(Serialize)]
         struct Pair<'a> {
             raw: &'a str,
             preview: &'a str,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            phase: Option<&'a crate::checkpoint::Link>,
         }
         let data = Pair {
             raw: item.raw,
             preview: item.preview,
+            phase,
         };
         let aad = format!("{thread}/{}", item.name);
         let encrypted = self.key.pack(&data, &aad)?;
@@ -433,7 +448,10 @@ impl Vault {
             .by_id(thread, item.id, item.visible)?
             .ok_or(Error("写后复核缺少归档"))?;
         let verified = record.decode(&self.key, thread)?;
-        if verified.raw != item.raw || verified.preview != item.preview || record.name != item.name
+        if verified.raw != item.raw
+            || verified.preview != item.preview
+            || record.name != item.name
+            || verified.phase.as_ref() != phase
         {
             return Err(Error("归档写后复核失败"));
         }

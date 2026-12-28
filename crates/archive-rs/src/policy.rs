@@ -18,9 +18,9 @@ static SNAPSHOT: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 #[derive(Clone, Copy)]
-struct Weight {
-    input: f64,
-    output: f64,
+pub(crate) struct Weight {
+    pub(crate) input: f64,
+    pub(crate) output: f64,
     threshold: Option<f64>,
     caution: f64,
 }
@@ -62,6 +62,20 @@ impl Weight {
             threshold,
             caution: if light { 2.0 } else { 1.0 },
         }
+    }
+    // 仅供 B11/B12 比较收支。旧入口、旧阶段提示和两项均关闭时均保留既有策略。
+    pub(crate) fn checkpoint(name: &str) -> Self {
+        let mut card = Self::model(name);
+        let lower = name.to_ascii_lowercase();
+        match SNAPSHOT.replace(&lower, "").as_ref() {
+            // Standard 参考表仅取相对权重；不推断账户、服务层级或实际扣费。
+            "gpt-6.3-astra" | "gpt-6.2-astra" | "gpt-6.2-sol" | "gpt-6.1-sol" | "gpt-6.1-terra" => {
+                card.input = 20.0;
+                card.output = 100.0;
+            }
+            _ => {}
+        }
+        card
     }
     fn rework(&self, latest: f64, reload: f64) -> f64 {
         (latest + self.output * 350.0 + (self.input - 1.0) * 400.0 + self.input * reload)
@@ -191,7 +205,7 @@ impl Policy {
         }
     }
 
-    // 本地适配器仅授权已结束的相邻工具段。当前用户轮永远不会分配归档折叠凭据。
+    // 旧式 fold 只授权已结束用户轮的相邻工具段。当前轮由独立的 checkpoint 策略复核。
     pub fn assess(
         &mut self,
         q: &Request,
@@ -369,4 +383,40 @@ pub fn cut_span<'a>(rows: &'a [&'a Doc], cfg: &Settings) -> &'a [&'a Doc] {
         end = first;
     }
     &[]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn checkpoint_rates_do_not_change_legacy_decisions() {
+        for model in [
+            "gpt-6.3-astra",
+            "gpt-6.2-astra",
+            "gpt-6.2-sol",
+            "gpt-6.1-sol",
+            "gpt-6.1-terra",
+            "gpt-6.3-astra-2026-12-21",
+        ] {
+            let old = Weight::model(model);
+            let new = Weight::checkpoint(model);
+            assert_eq!((old.input, old.output), (10.0, 50.0));
+            assert_eq!((new.input, new.output), (20.0, 100.0));
+        }
+        for model in [
+            "gpt-6-astra",
+            "gpt-6-sol",
+            "gpt-6-luna",
+            "gpt-6.3-astra-x",
+            "gpt-6.3-sol",
+            "private/gpt-6.3-astra",
+            "unknown",
+            "gpt-4o",
+        ] {
+            let old = Weight::model(model);
+            let new = Weight::checkpoint(model);
+            assert_eq!((old.input, old.output), (new.input, new.output));
+        }
+    }
 }
