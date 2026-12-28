@@ -370,13 +370,13 @@ if($Mode -eq 'smoke'){
     $options=Start-Process -FilePath $runtime -ArgumentList @('revision','list') -WindowStyle Hidden -Environment $envTrial -WorkingDirectory $trial -Wait -PassThru -RedirectStandardOutput $outPath -RedirectStandardError $errPath
     if($options.ExitCode){throw '安装后的分项列表不可读。'}
     $flags=Get-Content -LiteralPath $outPath -Raw -Encoding utf8|ConvertFrom-Json
-    $expected=@('F01','F02','F03','F04','F05','B01','B02','B03','B04','B05','V01','V02','V03','N01')
+    $expected=@('F01','F02','F03','F04','F05','F06','B01','B02','B03','B04','B05','V01','V02','V03','N01')
     if(Compare-Object -ReferenceObject $expected -DifferenceObject @($flags.items.id)){throw '安装后分项列表与试用范围不符。'}
     foreach($entry in $flags.items){
         $on=$entry.id -notin @('B04','B05','V01')
         if($entry.enabled -isnot [bool] -or $entry.enabled -ne $on -or $entry.defaultEnabled -ne $on){throw "默认值不符：$($entry.id)"}
     }
-    Write-Output '新安装默认原样、无图；14 个分项已核对，B04、B05 与 V01 默认关闭。'
+    Write-Output "新安装默认原样、无图；$($expected.Count) 个分项已核对，B04、B05 与 V01 默认关闭。"
     Write-Output '工作区阅读、子代理简报、压缩前缀保护、长间隔续接和 GitHub 更新提示默认开启。每 15 分钟只核对本机记录，订阅抽测关闭，额度保护线 10%。'
     $seal=[ordered]@{
         trial=$name

@@ -120,6 +120,14 @@ const CATALOG: &[Entry] = &[
         description: "仅当前窗口记住用量、缓存、性能或设置及滚动位置，不保存输入和筛选。重新启动仍从用量打开。",
         restart: false,
     },
+    #[cfg(feature = "storage")]
+    Entry {
+        id: "F06",
+        default_on: true,
+        title: "入口状态与窄窗读数",
+        description: "主区域未就绪时说明如何重试，窄窗完整显示缓存开销。",
+        restart: false,
+    },
 ];
 
 fn entry(id: &str) -> Res<&'static Entry> {
@@ -151,7 +159,7 @@ fn effect(item: &Entry) -> &'static str {
     match item.id {
         _ if item.restart => "完全退出并重新打开 Studio 后生效。",
         "V01" | "V02" | "V03" | "F04" => "仅用于浅色窗口。",
-        "F05" => "下次打开 Studio 页时生效。",
+        "F05" | "F06" => "下次打开 Studio 页时生效。",
         "B03" => "从下一次读取生效，已发送的内容不改写。",
         "B04" => "下一次压缩、新会话或重新打开会话后生效。",
         "B05" => "下一次任务生效。",
