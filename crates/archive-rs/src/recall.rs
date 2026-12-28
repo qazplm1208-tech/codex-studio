@@ -46,12 +46,19 @@ pub(crate) fn source_page(
 ) -> Value {
     let capacity = capacity.min(12000);
     let range = span(target);
-    let (start, limit) = range.unwrap_or((
+    let (mut start, limit) = range.unwrap_or((
         number(&args["offset"], 1, 1, 100_000_000),
         number(&args["limit"], 160, 1, 200),
     ));
     let col = number(&args["column"], 1, 1, 100_000_000);
-    let filter = head(args["query"].as_str().unwrap_or("").trim(), 300).to_lowercase();
+    let query = args["query"].as_str().unwrap_or("").trim();
+    let term = head(query, 300);
+    let filter = term.to_lowercase();
+    let range_stop = range.map(|(from, len)| from.saturating_add(len));
+    if precise && !filter.is_empty() && range.is_some() {
+        // 同一 #L 范围跨页时沿用请求给出的下一行，不能跳回范围首行再次发送命中窗。
+        start = number(&args["offset"], start, start, 100_000_000);
+    }
     let mut hit = None;
     let mut out = String::new();
     let mut remain = capacity;
@@ -61,7 +68,7 @@ pub(crate) fn source_page(
     for (offset, text) in raw.split('\n').enumerate() {
         let row = offset + 1;
         lines = row;
-        if !filter.is_empty() && range.is_some() && row >= start.saturating_add(limit) {
+        if !filter.is_empty() && range_stop.is_some_and(|end| row >= end) {
             continue;
         }
         if row < start || next.0.is_some() {
@@ -93,6 +100,7 @@ pub(crate) fn source_page(
         // 仅在匹配行首屏尚未见到完整命中时另附精确片段。顺序正文仍从请求列起算；
         // 同一行的续页即使带着 query 也不重复发送片段。
         if column == 1
+            && term.len() == query.len()
             && let Some(loc) = found
             && loc.end > part.len()
         {
@@ -106,7 +114,9 @@ pub(crate) fn source_page(
             let reserve = cost + prefix.len() + 1 + 2;
             if remain >= reserve {
                 remain -= cost;
-                part = head(slice, remain - prefix.len() - 1);
+                // 只有完整命中窗能放下时，首屏才缩为一小段行首，避免再传几万字节的无关前缀。
+                // 下一列由实际返回的码元数计算，若边界刚好是代理对则少取一个码元。
+                part = head(slice, 160.min(remain - prefix.len() - 1));
                 hit = Some(excerpt);
             } else if count > 0 {
                 next = (Some(row), Some(1));
@@ -134,7 +144,7 @@ pub(crate) fn source_page(
 }
 
 // 行号前缀或仅空白行本身不表示取回了有效内容。
-fn has_content(page: &Value) -> bool {
+pub(crate) fn has_content(page: &Value) -> bool {
     page["text"].as_str().is_some_and(|v| {
         v.split('\n').any(|s| {
             s.split_once("  ")

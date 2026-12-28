@@ -236,3 +236,65 @@ fn clipped_later_row_or_whitespace_does_not_drop_original() {
     let blank = source_page("\n  \n\t", "r", &json!({}), "r", 2000, true);
     assert!(!has_content(&blank));
 }
+
+#[test]
+fn remote_hit_is_short_but_all_pages_still_form_the_original_line() {
+    let marker = "定位样本🍎9.01e-310";
+    // 第 160 个 UTF-16 单元正是补充字符的高代理项；行首不得切开该字符。
+    let prefix = format!("{}🧪{}", "甲".repeat(159), "前缀文".repeat(26612) + "乙");
+    assert_eq!(units(&prefix), 79998);
+    let line = format!("{prefix}{marker}{}", "核对结束🐳".repeat(2600));
+    let raw = format!("非目标行\n也非目标行\n{line}\n范围外{marker}");
+    let args = json!({"query":marker});
+    let first = source_page(&raw, "r#L2-L3", &args, "r", 12000, true);
+    assert_eq!(first["hit"]["line"], 3);
+    assert_eq!(first["hit"]["matchColumn"], 79999);
+    assert!(first["hit"]["text"].as_str().unwrap().contains(marker));
+    assert_eq!(first["text"], format!("L3  {}", "甲".repeat(159)));
+    assert_eq!(first["nextOffset"], 3);
+    assert_eq!(first["nextColumn"], 160);
+    assert!(
+        first.to_string().len() < 2200,
+        "远端命中首屏不得继续发送大段无关前缀"
+    );
+    let mut joined = String::new();
+    let mut page = first;
+    for i in 0..20 {
+        if i > 0 {
+            assert!(page.get("hit").is_none(), "重复发送命中窗");
+        }
+        let value = page["text"].as_str().unwrap().strip_prefix("L3  ").unwrap();
+        if i == 1 {
+            assert!(value.starts_with("🧪"));
+            assert!(units(value) > 11000)
+        }
+        joined.push_str(value);
+        if page["nextColumn"].is_null() {
+            break;
+        }
+        assert_eq!(page["nextColumn"], units(&joined) + 1);
+        page = source_page(
+            &raw,
+            "r#L2-L3",
+            &json!({"query":marker,"offset":page["nextOffset"],"column":page["nextColumn"]}),
+            "r",
+            12000,
+            true,
+        );
+    }
+    assert_eq!(joined, line);
+    // 无查询、靠前即可见的查询以及关闭 B15 都不改变原来的文本或下一位置。
+    for opt in [
+        json!({}),
+        json!({"query":"甲"}),
+        json!({"query":"不可见关键字"}),
+    ] {
+        assert_eq!(
+            source_page(&raw, "r", &opt, "r", 12000, true),
+            source_page(&raw, "r", &opt, "r", 12000, false)
+        );
+    }
+    let old = source_page(&raw, "r#L2-L3", &args, "r", 12000, false);
+    assert!(old.get("hit").is_none());
+    assert!(units(old["text"].as_str().unwrap()) > 11000);
+}
