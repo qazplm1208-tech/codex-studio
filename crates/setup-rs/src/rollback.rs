@@ -274,11 +274,12 @@ mod isolated_upgrade {
                 | "0.177.4-c13"
                 | "0.177.4-c14"
                 | "0.177.4-c15"
+                | "0.177.4-c16"
         ));
         let original_settings = manifest::read_settings(&path).unwrap().unwrap();
         let (prior, _) = active.previous(&path).unwrap();
         let previous_plugin = under(&prior, manifest::MCP).unwrap();
-        let previous_mcp = if old == "0.177.4-c15" {
+        let previous_mcp = if matches!(old, "0.177.4-c15" | "0.177.4-c16") {
             assert!(files::meta(&previous_plugin).unwrap().is_none());
             None
         } else {

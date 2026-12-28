@@ -19,7 +19,7 @@
         "visibility": [
           "app"
         ],
-        "resourceUri": "ui://codex-studio/0.177.4-c16/workspace"
+        "resourceUri": "ui://codex-studio/0.177.4-c17/workspace"
       },
       "openai/ui": {
         "entrypoints": [
@@ -50,7 +50,7 @@
         "visibility": [
           "app"
         ],
-        "resourceUri": "ui://codex-studio/0.177.4-c16/workspace"
+        "resourceUri": "ui://codex-studio/0.177.4-c17/workspace"
       }
     }
   },
@@ -74,7 +74,7 @@
         "visibility": [
           "app"
         ],
-        "resourceUri": "ui://codex-studio/0.177.4-c16/workspace"
+        "resourceUri": "ui://codex-studio/0.177.4-c17/workspace"
       }
     }
   },
@@ -276,7 +276,7 @@
         "visibility": [
           "app"
         ],
-        "resourceUri": "ui://codex-studio/0.177.4-c16/workspace"
+        "resourceUri": "ui://codex-studio/0.177.4-c17/workspace"
       }
     }
   },
@@ -300,7 +300,7 @@
         "visibility": [
           "app"
         ],
-        "resourceUri": "ui://codex-studio/0.177.4-c16/workspace"
+        "resourceUri": "ui://codex-studio/0.177.4-c17/workspace"
       }
     }
   },
@@ -324,7 +324,7 @@
         "visibility": [
           "app"
         ],
-        "resourceUri": "ui://codex-studio/0.177.4-c16/workspace"
+        "resourceUri": "ui://codex-studio/0.177.4-c17/workspace"
       }
     }
   },
@@ -751,7 +751,7 @@
         "visibility": [
           "app"
         ],
-        "resourceUri": "ui://codex-studio/0.177.4-c16/workspace"
+        "resourceUri": "ui://codex-studio/0.177.4-c17/workspace"
       }
     }
   },
@@ -858,7 +858,7 @@
         "visibility": [
           "app"
         ],
-        "resourceUri": "ui://codex-studio/0.177.4-c16/workspace"
+        "resourceUri": "ui://codex-studio/0.177.4-c17/workspace"
       }
     }
   }

@@ -1,4 +1,4 @@
-# c16 本机候选安装与回退验收。仅向新建的便携测试目录安装，不接受已有用户安装目录。
+# c17 本机候选安装与回退验收。仅向新建的便携测试目录安装，不接受已有用户安装目录。
 # smoke 保留可测的独立副本；cleanup 只运行同一份已核验的测试卸载器。
 [CmdletBinding()]
 param(
@@ -56,11 +56,13 @@ if($Mode -ne 'cleanup'){
     if($Mode -eq 'rollback'){
         if(!$Previous){throw '回退验收需要指定上一正式版。'}
         $previousFile=(Resolve-Path -LiteralPath $Previous).Path
-        if((Split-Path -Leaf $previousFile) -cnotmatch '^Codex-Studio-Setup-(0\.177\.4-c(?:[6789]|1[012345]))-x64\.exe$'){
-            throw '只接受 c6 至 c15 的已核验安装器。'
+        if((Split-Path -Leaf $previousFile) -cnotmatch '^Codex-Studio-Setup-(0\.177\.4-c(?:[6789]|1[0123456]))-x64\.exe$'){
+            throw '只接受 c6 至 c16 的已核验安装器。'
         }
         $previousVersion=$Matches[1]
-        $previousDigest=if($previousVersion -eq '0.177.4-c15'){
+        $previousDigest=if($previousVersion -eq '0.177.4-c16'){
+            '5dd3166c87abff0344ecafc820d441d5c3c662f25ea09f036065855c8ae9aa1d'
+        }elseif($previousVersion -eq '0.177.4-c15'){
             '77e020b963e2367201e0e408b42828fcc63e2309180780fecfa54ad7beb50697'
         }elseif($previousVersion -eq '0.177.4-c14'){
             '743132c6882d026db69f20e7d2572087b3462007618d3768edd08cdd1048d686'
@@ -398,9 +400,9 @@ if($Mode -eq 'smoke'){
     Write-Output '安装、来源核对、连接、卸载及保留外来文件完成。'
 }else{
     Install-IsolatedStudio $previousFile $previousVersion
-    $withoutPlugin=$previousVersion -eq '0.177.4-c15'
+    $withoutPlugin=$previousVersion -in '0.177.4-c15','0.177.4-c16'
     if($withoutPlugin){
-        if(Test-Path -LiteralPath "$destination\$pluginFile"){throw 'c15 样本不应登记 Studio 插件。'}
+        if(Test-Path -LiteralPath "$destination\$pluginFile"){throw '上个样本不应登记 Studio 插件。'}
     }else{
         $priorPlugin=Get-RustHash "$destination\$pluginFile"
     }
@@ -449,7 +451,7 @@ if($Mode -eq 'smoke'){
     }
     if($withoutPlugin) {
         if((Test-Path -LiteralPath "$destination\$pluginFile") -or (Test-Path -LiteralPath "$destination\$appModules\studio\registry")){
-            throw '回退到 c15 后误登记了插件。'
+            throw '回退旧版后误登记了插件。'
         }
     }else{
         if((Get-RustHash "$destination\$pluginFile") -ne $priorPlugin){throw '旧插件清单发生变化。'}
