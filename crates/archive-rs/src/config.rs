@@ -92,7 +92,7 @@ macro_rules! settings {
 settings! {
     midTurn=true, autoUpdate=true, usageStats=false, dynamicBudget=true, idleTrim=true,
     deduplicate=true, protectPrefix=true, lazyInputs=true, diagnosticPreview=true,
-    incrementalDiff=true, cacheDiagnostics=true, checkStudioUpdates=true, autoBackup=true,
+    incrementalDiff=true, cacheDiagnostics=true, routeMonitor=true, checkStudioUpdates=true, autoBackup=true,
     checkpointResume=true, cacheFirst=true, subagentTools=true, workspaceRead=true,
     taskMemory=true, earlyPreview=true,
     ;
@@ -195,6 +195,9 @@ mod tests {
         let old = Settings::default().patch(&json!({
             "studioRevisions":{"B11":false,"B13":false,"X99":true}
         }));
+        assert!(old.routeMonitor);
+        let paused = old.clone().patch(&json!({"routeMonitor":false}));
+        assert!(!paused.routeMonitor && paused.studioRevisions.B20);
         let baseline = serde_json::to_value(&old.studioRevisions).unwrap();
         assert_eq!(baseline["B11"], false);
         assert_eq!(baseline["B12"], true);
