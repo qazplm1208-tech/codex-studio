@@ -2,7 +2,7 @@
 
 下面在仓库根目录执行。建议用短路径，只向新目录输出。正式构建不需要已经安装的 Studio，不依赖 Python、npm、Electron、C# 编译器或 NSIS。
 
-当前源码对应本机试用版 0.177.4-c19，未发布同版安装器。以下命令供本地构建、校验和回归使用。官方原包在安装时另行核验，不随仓库和安装器分发。自行构建的文件应按本次生成的 `SHA256SUMS.txt` 校验。
+当前源码对应本机候选版 0.177.4-c20，未公开发布。以下命令供本地构建、校验和回归使用。官方原包在安装时另行核验，不随仓库和安装器分发。自行构建的文件应按本次生成的 `SHA256SUMS.txt` 校验。
 
 ## 工具和输入
 
@@ -45,8 +45,8 @@ $builder = Join-Path $env:CARGO_TARGET_DIR 'release\StudioBuild.exe'
 $native = Join-Path $repo 'build\runtime-target'
 $bin = Join-Path $repo 'build\binaries'
 $engine = Join-Path $repo 'build\engine'
-$stage = Join-Path $repo 'build\release-c19\stage'
-$release = Join-Path $repo 'build\release-c19\published'
+$stage = Join-Path $repo 'build\release-c20\stage'
+$release = Join-Path $repo 'build\release-c20\published'
 $seven = 'C:\Program Files\7-Zip\7z.exe'
 & $builder package --root $repo --runtime-target $native --binaries $bin --jobs 2 --engine $engine --stage $stage --output $release --sevenzip $seven
 ```
@@ -54,12 +54,12 @@ $seven = 'C:\Program Files\7-Zip\7z.exe'
 - `build` 只编译，接受 `--root`、`--runtime-target`、`--binaries`、`--jobs`；`package` 默认先完成同样的编译。`--dry-run` 仅打印计划。
 - 四个依赖较多的上游入口共用 `build\target`，其他 Rust 程序用独立目录。原生模块用 Cargo 锁文件、路径重映射和 Windows SDK 资源。只改桌面模块并确认既有上游树一致时，可加 `--skip-engines`；已有整套已验收的平铺程序，可在打包时改用 `--reuse-binaries`。两个选项不能同时使用。
 - `StudioPackage.exe` 按白名单收集文件。第一轮不绑定安装清单，生成正式载荷中的官方原包助手。第二轮把清单摘要编入安装助手，再把助手及清单摘要编入原生安装引导器。
-- 编排器为引导器追加标准 ZIP 数据（Zstandard 压缩），再通过 7-Zip 测试、独立展开、核对文件集合和完整摘要。打包时还会检查本机编译的程序是否残留构建用户的普通路径或 Windows 短路径，分别查找窄字符与 UTF-16。只在核验通过后生成 `Codex-Studio-Setup-0.177.4-c19-x64.exe` 及 `SHA256SUMS.txt`。旧版 7-Zip 若不支持该 ZIP 方法，请更新验收工具；最终用户无需安装 7-Zip。
+- 编排器为引导器追加标准 ZIP 数据（Zstandard 压缩），再通过 7-Zip 测试、独立展开、核对文件集合和完整摘要。打包时还会检查本机编译的程序是否残留构建用户的普通路径或 Windows 短路径，分别查找窄字符与 UTF-16。只在核验通过后生成 `Codex-Studio-Setup-0.177.4-c20-x64.exe` 及 `SHA256SUMS.txt`。旧版 7-Zip 若不支持该 ZIP 方法，请更新验收工具；最终用户无需安装 7-Zip。
 
 手动重复校验，不改变当前安装：
 
 ```powershell
-$installer = Join-Path $release 'Codex-Studio-Setup-0.177.4-c19-x64.exe'
+$installer = Join-Path $release 'Codex-Studio-Setup-0.177.4-c20-x64.exe'
 & "$bin\StudioPackage.exe" verify --root $repo --stage $stage --installer $installer --sevenzip $seven
 $check = Start-Process -FilePath $installer -ArgumentList '/VERIFY' -WindowStyle Hidden -Wait -PassThru
 $check.ExitCode
@@ -82,7 +82,7 @@ foreach ($module in $modules) {
 外部测试驱动使用 PowerShell 7.4+ 和 Node.js 24，均不装进产品。试装使用新建的便携目录、临时配置和独立数据库。不要将 `LC_RUN_ROOT` 或 `STUDIO_QA_PORTABLE_ROOT` 指向日常使用的安装目录。使用 `-OfficialSource <独立目录>` 可复用预先下载的官方 `ChatGPT-x64.msix`。脚本不读取日常安装的缓存，安装器仍会联网核对并验签。
 
 ```powershell
-$scratch = (New-Item -ItemType Directory -Path '.\build\accept-c19').FullName
+$scratch = (New-Item -ItemType Directory -Path '.\build\accept-c20').FullName
 .\tests\rust-install.ps1 -Mode smoke -Installer $installer -Scratch $scratch
 # 仅使用上一条命令打印的 TrialRoot 完整路径。
 $env:LC_RUN_ROOT = 'D:\示例\rolltest-012345abcdef\Codex Studio'
