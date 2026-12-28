@@ -102,16 +102,19 @@ pub(super) fn choose(
     mark: &Mark,
     summary: &str,
     planned: &HashSet<usize>,
+    advice: super::economy::Advice,
     report: &mut Value,
 ) -> Vec<Candidate> {
     let total = plan.estimate;
     let level = tier(q, total);
     report["tier"] = json!(level);
+    report["code"] = json!("protected");
     let divisor = if q.agent { 2 } else { 1 };
     if level == 0
         || total < cfg.midTokens.min(q.window.unwrap_or(0).max(0) as usize / 3) / divisor
         || total <= cfg.keepRoundTokens / divisor
     {
+        report["code"] = json!("small");
         report["reason"] = json!("工作上下文尚短");
         return Vec::new();
     }
@@ -122,6 +125,7 @@ pub(super) fn choose(
             || total < cooldown.after.saturating_add(8000 / divisor)
             || cooldown.count >= 6)
     {
+        report["code"] = json!("cooldown");
         report["reason"] = json!("距上次折叠过近，保持现有前缀");
         return Vec::new();
     }
@@ -148,12 +152,18 @@ pub(super) fn choose(
     let min_gain = cfg
         .minCutBenefit
         .max([0, 12_000, 8_000, 6_000, 4_000][level] / divisor);
-    let floor = if cfg.cacheFirst && cfg.protectPrefix {
+    let base_floor = if cfg.cacheFirst && cfg.protectPrefix {
         total * [0, 65, 55, 48, 40][level] / 100
     } else {
         0
     }
     .max(16_000 / divisor);
+    let floor = if advice.hot {
+        base_floor.max(total * 67 / 100)
+    } else {
+        base_floor
+    };
+    let mut cache_guard = false;
     let mut removed = 0;
     let positions = docs
         .iter()
@@ -194,7 +204,11 @@ pub(super) fn choose(
         let Some(prefix) = positions[d.seq] else {
             continue;
         };
-        if prefix < floor || prefix >= total || !eligible(d) {
+        if prefix < base_floor || prefix >= total || !eligible(d) {
+            continue;
+        }
+        if prefix < floor {
+            cache_guard = true;
             continue;
         }
         let name = d
@@ -226,9 +240,13 @@ pub(super) fn choose(
         let rewrite = total - prefix - saved;
         let reread = (saved / 24 + 96).min(1500) as f64 * card.input;
         let expense = (card.input - 1.0).max(0.0) * rewrite as f64 + handoff + reread;
-        let net = (saved * horizon) as f64 - margin * expense;
+        let net = (saved * horizon) as f64 - margin * expense * advice.margin();
+        if saved >= min_gain && net <= 0.0 && (saved * horizon) as f64 > margin * expense {
+            cache_guard = true;
+        }
         report["candidateSaved"] = json!(saved);
         report["candidateRewrite"] = json!(rewrite);
+        report["code"] = json!("cost");
         report["reason"] = json!("预计节省不足以抵消重建后缀和回读");
         if saved >= min_gain
             && net > best.0
@@ -240,11 +258,15 @@ pub(super) fn choose(
     candidates.truncate(best.1);
     candidates.reverse();
     if !candidates.is_empty() {
+        report["code"] = json!("applied");
         report["count"] = json!(best.1);
         report["saved"] = json!(best.2);
         report["rewrite"] = json!(best.3);
         report["prefix"] = json!(best.4);
         report["reason"] = json!("已核验已完成的阶段，保留最近活动和原件");
+    } else if cache_guard {
+        report["code"] = json!("cache");
+        report["reason"] = json!("近期缓存读数或重建代价需要更高收益，保留当前前缀");
     }
     candidates
 }

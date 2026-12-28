@@ -1,5 +1,6 @@
 //! DSH Live Compact 1.2.1（Merkyor，MIT）和 Penro Loop 1.1.0
 //! （Xiangjin Xie，Apache-2.0）在 Studio 中的原生适配。
+//! c20 参考 DSH Live Compact 1.3.5 和 Penro Loop 1.2 的部分策略，并非全量换版。
 //! 授权见随发行包提供的 LICENSE、LICENSE-PENRO 和 NOTICE。
 //! 仅规划允许改写的工具结果，不执行第三方脚本，也不参与账户计费。
 use crate::{
@@ -117,6 +118,7 @@ pub struct Policy {
     alpha: f64,
     beta: f64,
     reads: usize,
+    recall: Option<f64>,
     changes: VecDeque<usize>,
     previous: Option<usize>,
     stamp: String,
@@ -137,6 +139,7 @@ impl Default for Policy {
             alpha: 1.0,
             beta: 9.0,
             reads: 0,
+            recall: None,
             changes: VecDeque::from([480, 915, 1584, 2024]),
             previous: None,
             stamp: String::new(),
@@ -153,6 +156,10 @@ impl Default for Policy {
 
 impl Policy {
     fn offload_prior(&self) -> f64 {
+        if let Some(weight) = self.recall {
+            // 有效回读已经按本轮来源去重衰减；不能再与累计操作数相加。
+            return ((1.0 + weight) / (10.0 + weight)).clamp(0.1, 0.85);
+        }
         let count = self.alpha + self.beta;
         (self.alpha / count).clamp(1.0 / (count.min(20.0) + 2.0), 0.85)
     }
@@ -213,6 +220,7 @@ impl Policy {
         total: usize,
         window: usize,
         reads: usize,
+        recall: Option<f64>,
     ) -> bool {
         if self.model != q.model {
             *self = Self {
@@ -228,6 +236,7 @@ impl Policy {
             self.cliff = None;
         }
         self.group = Some(q.group);
+        self.recall = recall.filter(|x| x.is_finite()).map(|x| x.clamp(0.0, 12.0));
         for _ in 0..reads.saturating_sub(self.reads).min(12) {
             let n = self.alpha + self.beta;
             if n + 1.0 > 20.0 {
@@ -388,6 +397,24 @@ pub fn cut_span<'a>(rows: &'a [&'a Doc], cfg: &Settings) -> &'a [&'a Doc] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recall_score_can_decay_without_invalidating_the_legacy_counter() {
+        let mut p = Policy::default();
+        let q = Request {
+            model: "gpt-6.3-astra".into(),
+            ..Default::default()
+        };
+        p.assess(&q, &[], 100_000, 272_000, 0, None);
+        let original = p.offload_prior();
+        p.assess(&q, &[], 100_000, 272_000, 40, Some(3.0));
+        assert_eq!(p.offload_prior(), 4.0 / 13.0);
+        p.assess(&q, &[], 100_000, 272_000, 41, Some(0.0));
+        assert_eq!(p.offload_prior(), original);
+        p.assess(&q, &[], 100_000, 272_000, 42, None);
+        assert!(p.offload_prior() > original);
+        assert_eq!(p.reads, 42);
+    }
 
     #[test]
     fn checkpoint_rates_do_not_change_legacy_decisions() {

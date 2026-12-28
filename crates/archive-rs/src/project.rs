@@ -20,6 +20,7 @@ struct Session {
     agent_ids: HashSet<String>,
     budget: TurnBudget,
     policy: Policy,
+    economics: checkpoint::Ledger,
 }
 
 #[derive(Default)]
@@ -291,6 +292,7 @@ impl Projector {
             .unwrap_or(200_000)
             .min(1_000_000_000) as usize;
         let plan = Plan::make(q, count, &mut docs, &state, cfg)?;
+        let defer = phase.advise(&mut session.economics, q, cfg, &docs, &state, &plan)?;
         let total = plan.estimate;
         let mid = docs.iter().any(|d| d.w.group == q.group);
         let resume = Resume::evaluate(q, &docs, cfg, &state, &plan, mid)?;
@@ -315,7 +317,12 @@ impl Projector {
                 }
             }
         }
-        let notify = !q.agent && session.policy.assess(q, &docs, total, window, state.reads);
+        let recall = db.recall_signal(thread, q, cfg.studioRevisions.B15);
+        let notify = !q.agent
+            && session
+                .policy
+                .assess(q, &docs, total, window, state.reads, recall)
+            && !defer;
         let mut planned = HashSet::new();
         let mut changes = repeats(&docs, cfg, floor, &mut planned);
         let local = local(q);
@@ -339,7 +346,8 @@ impl Projector {
                 && tokens(d.raw()) > 1300
                 && (early || !d.w.read || tokens(d.raw()) > 12000)
                 && decision_count < 48
-                && let Some(value) = render(d, "ingress", cfg.diagnosticPreview)
+                && let Some(value) =
+                    render(d, "ingress", cfg.diagnosticPreview, cfg.studioRevisions.B16)
                 && (early && tokens(&value.text) * 2 < d.count
                     || (!d.w.read || tokens(d.raw()) > 12000)
                         && session.policy.accepts(d, cfg, total, &value.text))
@@ -364,7 +372,7 @@ impl Projector {
             if decision_count >= 48 {
                 break;
             }
-            if let Some(c) = render(d, "cut", cfg.diagnosticPreview) {
+            if let Some(c) = render(d, "cut", cfg.diagnosticPreview, cfg.studioRevisions.B16) {
                 changes.push(c);
                 planned.insert(d.seq);
                 decision_count += 1;
@@ -407,7 +415,7 @@ impl Projector {
         };
         let mut stats = json!({
             "repeat":0,"overlap":0,"runs":0,"paths":0,"delta":0,"span":0,"bodyRepeat":0,"idle":0,"diagnostics":0,
-            "wire":wire,"refill":refilled,"protectedPrefix":blocked||protected>0,"protected":protected,"version":"1.2.1-rust","at":now(),
+            "wire":wire,"refill":refilled,"protectedPrefix":blocked||protected>0,"protected":protected,"version":crate::config::STRATEGY_VERSION,"at":now(),
             "model":q.model,"route":if local{"local"}else{"cloud"},"window":window,"total":total,
             "projection":plan.local,"round":q.round,"ingress":0,"cut":0,"fold":0,"reused":0,"saved":0,
             "stage":notice.is_some(),"earliest":null,"reason":"本轮没有可缩短的输出"
@@ -556,6 +564,7 @@ impl Projector {
             &mut stats,
             &mut receipt,
             &mut grant,
+            &mut session.economics,
         )?;
         db.store_stats(thread, &stats, grant.as_ref())?;
         if cfg.usageStats {

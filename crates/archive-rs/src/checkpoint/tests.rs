@@ -2,6 +2,7 @@
 use super::*;
 use crate::{Service, config::Configuration, project::Projector};
 use tempfile::TempDir;
+mod economics;
 
 struct Lab {
     service: Service,
@@ -702,6 +703,8 @@ fn middle_marker_blocks_both_new_ingress_and_refolding_old_previews() {
         }
         q["total"] = json!(q["total"].as_u64().unwrap() + delta as u64);
         let initial = if legacy {
+            // 生成 c18 时代已截掉中段的真实旧预览，切回新策略后仍须保留原预览和回读。
+            lab.configure(json!({"studioRevisions":{"B16":false}}));
             q["checkpoint"] = json!(false);
             let prior = lab.send(&q);
             assert_eq!(prior["edits"].as_array().unwrap().len(), 1);
@@ -713,6 +716,7 @@ fn middle_marker_blocks_both_new_ingress_and_refolding_old_previews() {
             );
             assert!(!prior["edits"][0]["text"].as_str().unwrap().contains(key));
             q = advance(&q, &prior);
+            lab.configure(json!({"studioRevisions":{"B16":true}}));
             q["checkpoint"] = json!(true);
             let again = lab.send(&q);
             assert_eq!(again["edits"], prior["edits"], "开关切换不应改写已发预览");

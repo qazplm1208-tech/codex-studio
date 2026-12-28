@@ -1,7 +1,9 @@
 //! 同一用户轮内的阶段交接。只接受引擎确认的当前作用域，不接收模型指定的成员。
 //! 短期凭据、备忘和原件分别密封；预览从不带上交接摘要或把工具文字提升为消息。
 mod cost;
+mod economy;
 pub(crate) use cost::unresolved;
+pub(crate) use economy::Ledger;
 #[cfg(test)]
 mod tests;
 
@@ -224,6 +226,7 @@ pub struct Phase {
     memo: String,
     note: Value,
     selected: Vec<Candidate>,
+    advice: economy::Advice,
 }
 
 impl Phase {
@@ -268,7 +271,7 @@ impl Phase {
         let Some(mark) = &snapshot.mark else {
             return Ok(());
         };
-        self.decision = json!({"count":0,"saved":0,"rewrite":0,"reason":"交接已失效或原件变更"});
+        self.decision = json!({"count":0,"saved":0,"rewrite":0,"code":"expired","reason":"交接已失效或原件变更"});
         let a = &q.budget["anchor"];
         // 未观测到上一轮用量时允许用保守的本地估计；有缺损的观测不能降级成无锚点。
         let observed = ["raw", "input", "rows", "seal", "at"]
@@ -290,7 +293,13 @@ impl Phase {
             return Ok(());
         }
         if mark.remaining == 0 {
+            self.decision["code"] = json!("short");
             self.decision["reason"] = json!("预计只剩短尾，保留工作上下文");
+            return Ok(());
+        }
+        if self.advice.backoff > 0 {
+            self.decision["code"] = json!("backoff");
+            self.decision["reason"] = json!("近期没有可用收益，暂缓重复评估");
             return Ok(());
         }
         let Some(blob) = card(db, thread, &mark.memo)? else {
@@ -313,6 +322,7 @@ impl Phase {
             mark,
             summary,
             &planned,
+            self.advice,
             &mut self.decision,
         );
         if !self.selected.is_empty() {
@@ -440,14 +450,18 @@ impl Phase {
         stats: &mut Value,
         receipt: &mut Option<Value>,
         grant: &mut Option<Value>,
+        ledger: &mut Ledger,
     ) -> Result<()> {
         if !self.enabled {
             return Ok(());
         }
         let mut cooldown = self.previous.take().map(|s| s.cooldown).unwrap_or_default();
+        if self.decision.is_null() && q.budget["stageEvent"] == "queued" {
+            self.decision = json!({"count":0,"saved":0,"rewrite":0,"code":"expired",
+                "reason":"交接快照已失效或当前处于恢复保护"});
+        }
         if !self.selected.is_empty() && capacity {
-            self.decision =
-                json!({"count":0,"saved":0,"rewrite":0,"reason":"归档容量不足，保留原文"});
+            self.decision = json!({"count":0,"saved":0,"rewrite":0,"code":"capacity","reason":"归档容量不足，保留原文"});
         }
         let current = stats["current"].as_u64().unwrap_or(0) as usize;
         let Some(r) = receipt else { return Ok(()) };
@@ -461,7 +475,9 @@ impl Phase {
             r["checkpointRewrite"] = self.decision["rewrite"].clone();
             stats["reason"] = json!("按阶段缩短已完成的工具结果，原文可回读");
         }
-        if !self.decision.is_null() {
+        self.account(ledger, q, cfg, docs, stats, r)?;
+        if let Some(data) = self.decision.as_object_mut() {
+            data.remove("code");
             stats["checkpoint"] = self.decision;
         }
         if q.round as usize <= cfg.keepRounds
