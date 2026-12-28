@@ -41,6 +41,13 @@
 #progress{min-width:0;margin-inline:12px;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
 #status-line{display:flex;align-items:center;flex-wrap:wrap;gap:8px;flex:none;margin:0 14px 6px;padding:8px 12px;border-radius:10px;background:var(--soft);font-size:13px}
 #status-text{min-width:min(100%,165px);flex:1;max-height:5.2em;overflow:auto;user-select:text}
+.studio-top>#status-line[data-settings-error]{flex:0 1 auto;min-width:0;flex-wrap:nowrap;margin:0 8px;padding:4px 8px}
+.studio-top>#status-line[data-settings-error] #status-text{flex:1 1 auto;min-width:0;line-height:1.25;max-height:2.5em;scrollbar-width:thin}
+@container(max-width:480px){
+  .studio-top:has(>#status-line[data-settings-error]) .studio-caption>span{display:none}
+  .studio-top:has(>#status-line[data-settings-error]) #progress{position:static;max-width:14%;margin:0;padding:0}
+  .studio-top>#status-line[data-settings-error]{margin:0 4px;padding-inline:5px;gap:4px}
+}
 #thread-guide,#thread-error{flex-basis:100%;margin:0}
 #thread-guide{display:none}
 .filters:focus-within #thread-guide{display:block}

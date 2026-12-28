@@ -253,9 +253,18 @@
     retryAction = retry
     const bar = $('status-line')
     if (!bar) return
-    bar.toggleAttribute('data-settings-error',!message && saves.errors.size>0)
-    if (!message) message=Array.from(saves.errors.values()).join(' ')
-    $('status-text').textContent = message
+    // 设置可能在下一次点击前返回失败。复用顶栏的空闲空间，不在开关上方插入新行。
+    const issue=!message && saves.errors.size>0
+    if (bar.hasAttribute('data-settings-error')!==issue) {
+      bar.toggleAttribute('data-settings-error',issue)
+      if (issue) $('actions').before(bar)
+      else $('actions').parentElement.after(bar)
+    }
+    if (issue) message=Array.from(saves.errors.values()).join(' ')
+    const text=$('status-text')
+    if (text.textContent!==message) text.textContent=message
+    if (issue) text.title=message
+    else text.removeAttribute('title')
     $('retry').hidden = !retry
     bar.hidden = !message
   }

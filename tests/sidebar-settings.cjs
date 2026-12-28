@@ -54,7 +54,7 @@ function fixture() {
       }
     })`)
     .replace('__STUDIO_FEEDBACK__','({request})=>({request,detach(){}})')
-    .replace(/  return true\r?\n}\)\(\)/,`  Object.assign(api,{act,render,leave,saves,request:feedback.request,
+    .replace(/  return true\r?\n}\)\(\)/,`  Object.assign(api,{act,render,leave,status,saves,request:feedback.request,
       state:()=>({enhanced,feedbackEnabled,returnEnabled,entryGuidance,locked,route}),
       attach(panel,shadow,body,where){
         host=panel;root=shadow;main=body;route=where;attached=appearanceReady=true
@@ -71,6 +71,9 @@ function fixture() {
       'confirm','confirm-title','confirm-detail','allow','deny','feedback-entry'])fields.set(id,element(id))
     main=$('main')
     main.contains=node=>controls.get(node.id)===node
+    const top={after(node){node.parentElement=null}}
+    $('actions').parentElement=top
+    $('actions').before=node=>{node.parentElement=top}
     const scroll=element('shell')
     api.attach(element('host'),{getElementById:$,activeElement:null,querySelector:()=>scroll},main,where)
   }
@@ -129,9 +132,16 @@ test('两项同时操作不锁页、不换控件、不重读，先确认的一�
   assert.equal(first.checked,true);assert.equal(f.$(first.id),first)
   assert.equal(second.defaultValue,'35')
   assert.match(f.$('status-text').textContent,/historyIndex.*未保存.*占用/)
+  assert.equal(f.$('status-line').parentElement,f.$('actions').parentElement,'设置错误应在固定顶栏，不能推走后续开关')
+  assert.equal(f.$('status-text').title,f.$('status-text').textContent)
+  f.api.status('普通操作失败。')
+  assert.equal(f.$('status-line').parentElement,null,'非设置错误仍使用原来的独立行')
+  f.api.status()
+  assert.equal(f.$('status-line').parentElement,f.$('actions').parentElement)
   assert.ok(f.$('progress').hidden)
   await f.change(first.id,false);await f.respond(2)
   assert.ok(f.$('status-line').hidden)
+  assert.equal(f.$('status-line').parentElement,null)
   assert.equal(f.$('toast').textContent,'设置已保存。')
   f.tick(1400);assert.equal(f.$('toast').hidden,true)
   assert.equal(f.calls.length,3)
