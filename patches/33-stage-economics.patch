@@ -662,7 +662,7 @@ diff --git a/codex-rs/core/src/studio_usage.rs b/codex-rs/core/src/studio_usage.
 -    let receipt = meter.budget().complete(&turn.sub_id, kind, usage.input_tokens, unusable);
 +    let track=diagnostic.is_some() && crate::studio_compact::active(turn) && options().is_some_and(|cfg|
 +        cfg["usageStats"]==true && cfg.get("cacheDiagnostics").is_none_or(|v|v==true)
-+        && revision(&cfg,"B14") && crate::studio_compact::phase_config(&cfg,role=="agent"));
++        && self::revision(&cfg,"B14") && crate::studio_compact::phase_config(&cfg,role=="agent"));
 +    let provider=crate::studio_budget::Book::provider(&turn.config.model_provider_id,
 +        turn.config.model_provider.base_url.as_deref(),role=="agent");
 +    let phase=meter.budget().measure_phase(&turn.sub_id,kind,&event,diagnostic.as_ref(),provider,unusable,track);
