@@ -140,6 +140,7 @@ impl Service {
             "usage" => self.db.usage(thread, &q.usage)?,
             "project" => return self.projector.project(&self.db, thread, q, &settings),
             "evidence" => return self.db.capture_evidence(thread, q, &settings),
+            "replayReads" => return self.db.replay_reads(thread, q, &settings),
             "archive" => {
                 if !q.arguments.is_object() {
                     return Err(DISABLED);
