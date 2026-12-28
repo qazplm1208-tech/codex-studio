@@ -89,7 +89,9 @@ async function play(options,route){
   while(!problem&&!data.events.some(([id])=>id===data.thread)&&Date.now()<end)await delay(30)
   if(problem)throw problem
   assert.deepEqual(data.errors,[])
-  assert.ok(data.events.some(([id,status])=>id===data.thread&&status==='completed'),'没有收到完整主请求')
+  const expected=options.expectInterrupted?'interrupted':'completed'
+  assert.ok(data.events.some(([id,status])=>id===data.thread&&status===expected),
+    options.expectInterrupted?'没有收到主请求被用户中断的事件':'没有收到完整主请求')
   if(options.afterTurn)await options.afterTurn(data,bridge)
   if(problem)throw problem
   assert.deepEqual(data.errors,[])

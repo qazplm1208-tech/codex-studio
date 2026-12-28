@@ -123,6 +123,22 @@ function fixture() {
   return {api,attach,add,change,$,calls,respond,tick,events,reply:ctx.reply}
 }
 
+test('阶段、子代理和等待分别回退；乱序回执与单项失败不覆盖其余两项',async()=>{
+  const f=fixture(),ids=['B11','B12','B13']
+  const rows=ids.map(id=>f.add('revision-'+id,true))
+  for(const node of rows)await f.change(node.id,false)
+  assert.deepEqual(f.calls.map(c=>[c.name,c.args]),ids.map(id=>['studio_revision',{id,enabled:false}]))
+  await f.respond(2)
+  await f.respond(1,{ok:false,error:'临时设置文件忙。'})
+  await f.respond(0,{data:{items:ids.map(id=>({id,enabled:id!=='B11'}))}})
+  assert.deepEqual(rows.map(r=>r.checked),[false,true,false])
+  assert.match(f.$('status-text').textContent,/B12.*未保存/)
+  await f.change(rows[1].id,false);await f.respond(3)
+  assert.deepEqual(rows.map(r=>r.checked),[false,false,false])
+  assert.ok(f.$('status-line').hidden)
+  assert.equal(f.api.state().locked,false)
+})
+
 test('两项同时操作不锁页、不换控件、不重读，先确认的一项不覆盖另一项；错误保留到用户处理',async()=>{
   const f=fixture()
   const first=f.add('historyIndex',true),second=f.add('quotaFloor',20)

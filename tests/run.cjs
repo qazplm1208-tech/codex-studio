@@ -49,6 +49,7 @@ function main(){
    ['--history=fresh','--inline'],['--history=custom','--inline'],['--history=upgrade','--long','--inline'],
  ])check(process.execPath,['--no-warnings','tests/compact-prefix.cjs',...flags],env)
  for(const variant of [[],['--custom']]){
+   test('wait-wire',...variant,...(args.includes('--stress')?['--stress']:[]))
    test('cache-step',...variant)
    test('cache-step','--ws',...variant)
    test('cache-step','--menu','--ws',...variant)
@@ -56,6 +57,7 @@ function main(){
      test('cache-step','--ws',flag,...variant)
    }
    for(const code of [[],['--code']]){
+     test('stage-wire',...variant,...code)
      test('recall-user',...variant,...code,...(args.includes('--stress')?['--stress']:[]))
    }
    for(const mode of ['manual','custom'])for(const setting of [[],['--off']]){
