@@ -47,16 +47,12 @@ async function scenario(mode){
      return send(code,'exec_command',{cmd,login:false})
    }
    const poll=args=>{polls.push(args);return send(code,'write_stdin',{session_id:session,chars:'',...args})}
-   if(legacy&&n===3){
-     assert.match(output(p),/未开启长命令等待|wait.*not allowed|unexpected.*wait/i,'关闭 B13 后不应静默执行长等待')
-     return poll({yield_time_ms:25000})
-   }
    const result=read(p,code)
    parts.push(result.output)
    if(n===2){
      assert.ok(result.session_id,'命令应先向模型交还一个可复用的会话')
      session=result.session_id
-     return poll(smart||legacy?{wait:true}:{})
+     return poll(legacy?{yield_time_ms:25000}:smart?{wait:true}:{})
    }
    if(result.session_id!=null){
      assert.equal(result.session_id,session,'提前唤醒时必须保留原会话')
@@ -82,7 +78,7 @@ async function scenario(mode){
    assert.equal(text.split(label).length,2,'终端输出遗漏、重复或命令被重新执行：'+label)
  }
  if(mode==='early')assert.equal(polls.length,3)
- if(legacy)assert.equal(polls.length,2)
+ if(legacy)assert.equal(polls.length,1,'原生长超时应在命令结束时一次性交付所有输出')
  if(mode==='smart')assert.equal(polls.length,1)
  assert.equal(state.received,polls.length+2)
  return {mode,requests:state.received,polls:polls.length,exit}
@@ -95,12 +91,19 @@ async function limits(){
   b.on('event',e=>{if(e.method==='turn/started')turn=e.params.turn.id})
  }},async(p,n,d)=>{
   const poll=args=>send(false,'write_stdin',{session_id:id,wait:true,...args})
+  const toggle=enabled=>{
+   const file=path.join(d.runtime,'live-compact.json')
+   const cfg=JSON.parse(fs.readFileSync(file,'utf8'))
+   cfg.studioRevisions={...cfg.studioRevisions,B13:enabled}
+   fs.writeFileSync(file,JSON.stringify(cfg))
+  }
   if(n===1)return send(false,'exec_command',{cmd:started,login:false})
-  if(n===2){id=read(p,false).session_id;assert.ok(id);return poll({chars:'不允许发送'})}
-  if(n===3){assert.match(output(p),/空输入/);return poll({until:'无效\n两行'})}
-  if(n===4){assert.match(output(p),/单行/);return poll({yield_time_ms:5000})}
+  if(n===2){id=read(p,false).session_id;assert.ok(id);toggle(false);return poll({})}
+  if(n===3){assert.match(output(p),/未开启长命令等待/,'关闭后不接受旧工具表的新等待');toggle(true);return poll({chars:'不允许发送'})}
+  if(n===4){assert.match(output(p),/空输入/);return poll({until:'无效\n两行'})}
+  if(n===5){assert.match(output(p),/单行/);return poll({yield_time_ms:5000})}
   const result=read(p,false)
-  if(n===5){
+  if(n===6){
    assert.equal(result.session_id,id,'超时不得终止或重新执行命令')
    assert.ok(turn)
    wake=Date.now()
@@ -109,7 +112,7 @@ async function limits(){
    })).catch(e=>({problem:e.message}))
    return poll({})
   }
-  if(n===6){
+  if(n===7){
    const answer=await steer
    assert.ok(!answer?.problem,'插入的合成消息未被接收')
    assert.equal(result.session_id,id,'收到消息后应交还仍在运行的会话')
@@ -117,7 +120,7 @@ async function limits(){
    assert.ok(JSON.stringify(p.input).includes('C19_STEER_LOCAL'),'等待器不应消费模型的新消息')
    return poll({})
   }
-  assert.equal(n,7)
+  assert.equal(n,8)
   assert.equal(result.exit_code,0)
   assert.match(result.output,/C19_LIMIT_END/)
  })
