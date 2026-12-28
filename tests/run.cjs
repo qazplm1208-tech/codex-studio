@@ -24,10 +24,14 @@ function main(){
  for(const name of Object.keys(env))if(/^(CODEX_|OPENAI_|CHATGPT_|GH_TOKEN|GITHUB_TOKEN|ELECTRON_|NODE_OPTIONS)/i.test(name))delete env[name]
  Object.assign(env,{LC_RUN_ROOT:config,LC_RUNTIME_EXE:runtime})
  const test=(name,...flags)=>check(process.execPath,['--no-warnings','tests/'+name+'.cjs',...flags],env)
- for(const name of ['style-contract','studio-test','sidebar-computer','usage-test','usage-coverage','usage-page-equivalence','usage-cache-screen','usage-phase','resume-preview','history-index-test','cache-health','economy-usage','route-state','route-problems','quota-guard','memory-governor'])test(name)
- if(!full){console.log('独立运行时全部通过。');return}
- if(!fs.existsSync(path.join(config,'engine/bin/codex-studio-native.exe')))throw Error('请先装配完整的隔离样本。')
+ for(const name of ['style-contract','studio-test','sidebar-computer','usage-test','usage-coverage','usage-page-equivalence','usage-cache-screen','usage-phase','resume-preview','history-index-test','cache-health','economy-usage','route-state','quota-guard','memory-governor'])test(name)
+ // 离线出题器编译在原生服务里，不在独立的 StudioRuntime.exe 中。集成模式必须实跑。
+ const engine=fs.existsSync(path.join(config,'engine/bin/codex-studio-native.exe'))
+ if(engine)test('route-problems')
+ if(!full){console.log('独立运行时全部通过。'+(engine?'':'未提供原生服务，离线出题器留给集成验收。'));return}
+ if(!engine)throw Error('请先装配完整的隔离样本。')
  test('compact-switches')
+ for(const flag of ['--official','--custom'])test('compact-semantics',flag)
  if(args.includes('--with-c19')||env.STUDIO_C19_ROOT){
    assert.ok(env.STUDIO_C19_ROOT,'请为跨版本归档测试提供 STUDIO_C19_ROOT')
    test('archive-c19')
@@ -54,6 +58,8 @@ function main(){
    ['--history=fresh','--inline'],['--history=custom','--inline'],['--history=upgrade','--long','--inline'],
  ])check(process.execPath,['--no-warnings','tests/compact-prefix.cjs',...flags],env)
  for(const variant of [[],['--custom']]){
+   // 复用 stage-economics 的同一批响应，逐项核对实际计量和原版界面的缓存卡片。
+   test('phase-to-report',...variant)
    test('wait-wire',...variant,...(args.includes('--stress')?['--stress']:[]))
    test('cache-step',...variant)
    test('cache-step','--ws',...variant)

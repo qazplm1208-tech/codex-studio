@@ -113,6 +113,25 @@ cargo test --release --locked --manifest-path .\crates\bootstrap-rs\Cargo.toml -
 
 测试只操作新建并登记的便携副本。它在另一个不可见的 Windows 桌面运行旧版客户端和新版向导。第一次确认后，在等待退出时取消，核对旧版和客户端未受影响；第二次在等待时结束测试客户端的专用进程组，核对向导自动装完。随后检查快捷方式、原配置、固定引擎与备份，执行真实回退并卸载样本。测试桌面不切换到前台，不使用日常窗口。启动器与本机操作间的抢占、取消和中断恢复由 `studio-rs` 的 `update_bridge` 单测覆盖。
 
+### c20 阶段收益、回读与工具分类
+
+使用上文的隔离安装根目录。以下测试只用合成数据；两端分别指原版界面的本机服务与备用服务，不是两家模型供应商。
+
+```powershell
+node --test tests/compact-upstream.cjs
+node --no-warnings tests/usage-phase.cjs
+node --no-warnings tests/compact-switches.cjs
+node --no-warnings tests/compact-semantics.cjs
+node --no-warnings tests/phase-to-report.cjs
+node --no-warnings tests/phase-to-report.cjs --custom
+```
+
+- `compact-upstream` 只测固定元数据。实际核对运行 `node scripts/check-compact.cjs`，从初始移植提交回看加 `--since-port`。不要把网络失败当成无差异。
+- `compact-switches` 让独立的设置进程与常驻归档进程共用一份临时配置，交错开关 B14–B20，再重启归档，核对原件、证据别名与旧偏好。
+- `compact-semantics` 比较真实读取、同名动态工具、混合与失败操作，验证原生压缩完成和取消两条路径。旧版动态 `read_file` 夹具只验证兼容路径；不能用同名工具替代 B17 的实际执行验证。
+- `phase-to-report` 运行 `stage-economics` 的本地回环。把原生服务同一批响应的实际计量行交给 StudioRuntime，逐项核对估算、配对与缓存页。模型用量由回环确定，能验证计量逻辑，不能推算订阅账单。
+- 可选：设置 `STUDIO_C19_ROOT` 指向已核验的 c19 独立试用目录后运行 `node --no-warnings tests/archive-c19.cjs`。两版只复制归档程序，在临时数据库交替读写，逐字核对三份原件，并比较超长行首命中的页数和实际回执字节。完整验收会在提供此路径时一并执行。
+
 ### c19 阶段交接和命令等待
 
 使用上文的临时 `LC_RUN_ROOT`。测试以本机合成服务代替模型，运行的是本次构建的真实引擎和归档程序。不要指向日常聊天目录。
