@@ -2,19 +2,21 @@
 
 Windows x64 非官方桌面副本。默认使用官方窗口，固定使用 Codex **0.177.4**，加上本地工具归档、用量和缓存诊断、路由检测与任务接续。
 
-**本地试用版：0.177.4-c15，未发布。** 默认打开完整官方窗口。点左侧 **Studio** 查看用量、接续任务或调整设置，不用在插件市场里查找。按 Esc 返回原页面。[分项回退和恢复入口](docs/usage.md#分项回退)
+**正式版：0.177.4-c15。** [下载 Windows x64 安装包](https://github.com/qazplm1208-tech/codex-studio/releases/download/v0.177.4-c15/Codex-Studio-Setup-0.177.4-c15-x64.exe) · [发行说明](https://github.com/qazplm1208-tech/codex-studio/releases/tag/v0.177.4-c15) · [SHA-256 校验文件](https://github.com/qazplm1208-tech/codex-studio/releases/download/v0.177.4-c15/SHA256SUMS.txt) · [安装及升级](docs/install.md)
 
-**公开正式版：0.177.4-c13。** [下载 Windows x64 安装包](https://github.com/qazplm1208-tech/codex-studio/releases/download/v0.177.4-c13/Codex-Studio-Setup-0.177.4-c13-x64.exe) · [发行说明和 SHA-256](https://github.com/qazplm1208-tech/codex-studio/releases/tag/v0.177.4-c13) · [安装及升级](docs/install.md)
+在完整官方窗口里点左侧 **Studio**，就能查看用量、接续任务或调整设置。按 Esc 返回原页面，不用在插件市场里找入口。c13 和已撤回的 c14 均可直接覆盖升级。[分项回退和恢复入口](docs/usage.md#分项回退)
 
 安装包没有项目方的代码签名。请从本项目发布页下载，核对摘要，再运行安装程序。安装器会从 [OpenAI 官方直链](https://persistent.oaistatic.com/codex-app-prod/ChatGPT-x64.msix) 获取并核验原版界面，不扫描或依赖 Microsoft Store 安装。初次安装请预留 10 GiB 磁盘空间。
 
 ## c15：在官方窗口里操作
 
 - **接续任务**：点“完整打开”后通过官方导航选择会话，只有原版窗口确认已切换才关闭 Studio。精简接续先看脱敏笔记，再确认是否创建新会话，不自动发送。
+- **用量与重复阅读**：用量页只计算当前分组。同一轮再次阅读工作区文件时仍会重读，只有当前请求已有完整相同原页时才缩短重复结果。
 - **性能**：查看本次安装的专用工作集、CPU 和一小时趋势。默认使用原样；内存紧张时可选“省内存”，代价是可能多等一会儿。
 - **蜂群**：复制当前任务的并发与继续派生说明。只有发送这条消息才生效。不同任务不共享工作板。
 - **浅色玻璃背景（可选）**：默认仍用官方外观。在 **Studio → 设置 → 外观** 选择本机图片后，可调整透明度和模糊半径（默认 42%、13 px）。不改系统壁纸，深色模式保留原版。
-- **反馈与建议**：在 Studio 里或[反馈站](https://codex-studio-feedback.infinitenacre257.chatgpt.site/)写一句话，检查预览后再发送。无需登录 GitHub，凭查询码查看进度。原文只给维护者，不自动公开。
+- **反馈与建议**：在 Studio 里或[反馈站](https://codex-studio-feedback.infinitenacre257.chatgpt.site/studio)写一句话，检查预览后再发送。无需登录 GitHub，凭查询码查看进度。原文只给维护者，不自动公开。
+- **长任务实验**：B04 短风格提醒和 B05 按需回查用户原话默认关闭。提醒会增加输入，回查的摘录会作为工具结果发给当前模型并留在聊天中。[开关与使用边界](docs/usage.md#分项回退)
 - **分项回退**：在 Studio 设置里单独关闭或恢复某一项。关闭侧栏后，在安装目录的 `desktop` 文件夹中打开 PowerShell，运行 `& '.\Codex Studio.exe' --revision on F01`，再完全退出并重开 Studio。
 
 以下按版本保留历史说明。c13 及更早版本的“插件 → 管理 → Codex Studio”在 c15 改为左侧 **Studio**。

@@ -2,6 +2,14 @@
 
 当前规则见 [AGENTS.md](../AGENTS.md)。按发行版本记录已检查的官方组件，而非只看当前机器安装的版本。
 
+## 2026-12-28 · 0.177.4-c15 正式版
+
+[c15 正式版](https://github.com/qazplm1208-tech/codex-studio/releases/tag/v0.177.4-c15)默认打开完整官方窗口，在左侧提供 Studio 入口。c14 仍为已撤回版本。c13 和已安装的 c14 均已实测覆盖升级、等待退出、取消及程序回退。
+
+16:52（台北）复核 [Windows x64 官方原包](https://persistent.oaistatic.com/codex-app-prod/ChatGPT-x64.msix)：ETag `"0x8DF614B1C6697CB"`，855,231,348 字节，最后修改 2026-12-23 23:18:53 UTC。与下方已验签的 26.1218.6710.0 一致。终包试装再次核对官方发行签名、摘要、窗口组件和与 0.177.4 应用服务的连接。
+
+[Codex 更新日志](https://developers.openai.com/codex/changelog/)的 0.180.0 是 CLI 更新，未替换本项目的固定引擎。[ChatGPT 更新说明](https://help.openai.com/en/articles/6825453-chatgpt-release-notes)中的声音生成、Dot 会议等仍依赖官方服务与账号权限，不作为本项目新开放的能力。
+
 ## 2026-12-27 · 0.177.4-c15 本地试用
 
 20:37（台北）复核 [Windows x64 直链](https://persistent.oaistatic.com/codex-app-prod/ChatGPT-x64.msix)：ETag `"0x8DF614B1C6697CB"`，855,231,348 字节，最后修改 2026-12-23 23:18:53 UTC。另下载一份到隔离目录，Windows 发行签名有效，SHA-256 为 `d98ac5f5b85e76103f81706838c31a6efb944c6ae358f1cfad10b2970bbdf912`，与 c13 所用的 26.1218.6710.0 原包一致。

@@ -24,7 +24,7 @@
 
 ## 在原版界面内打开
 
-在 c15 本地试用版中点原版窗口左侧的 **Studio**，按 Esc 或点返回箭头回到刚才的页面。设置里有 7 组、41 项偏好。c13 的入口仍在 **插件 → 管理 → Codex Studio**。c15 不再登记该插件，不删除用户安装的其他插件。
+在 c15 正式版中点原版窗口左侧的 **Studio**，按 Esc 或点返回箭头回到刚才的页面。设置里有 7 组、41 项偏好，另外提供 14 个独立分项。旧版 c13 的入口在 **插件 → 管理 → Codex Studio**。c15 不再登记该插件，不删除用户安装的其他插件。
 
 数据来自本机服务，界面操作不会作为模型工具发送。用量报告使用匿名编号；任务列表、预览和导出结果可能包含私有信息。若本次启动的主框架无法连接，仍可使用原版窗口。
 
@@ -166,7 +166,7 @@ $usage = Join-Path $env:LOCALAPPDATA 'Programs\Codex Studio\desktop\resources\ap
 & $usage usage --merged --days 7 --turns --top 20
 & $usage usage --merged --days 30 --issues
 & $usage usage --merged --from 2026-12-01 --to 2026-12-24
-& $usage usage --merged --build c13 --requests --json
+& $usage usage --merged --build c15 --requests --json
 & $usage usage --merged --thread 012345abcdef --family --turns
 & $usage usage --history --days 7
 & $usage usage --study

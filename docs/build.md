@@ -2,6 +2,8 @@
 
 下面在仓库根目录执行。建议用短路径，只向新目录输出。正式构建不需要已经安装的 Studio，不依赖 Python、npm、Electron、C# 编译器或 NSIS。
 
+[0.177.4-c15 正式版](https://github.com/qazplm1208-tech/codex-studio/releases/tag/v0.177.4-c15)的安装器包含 73 个载荷文件，固定引擎 46 项。官方原包在安装时另行核验，不随仓库和安装器分发。发布文件的摘要见[安装说明](install.md#安装前)，从源码自行构建的文件应按本次生成的 `SHA256SUMS.txt` 校验。
+
 ## 工具和输入
 
 - Git、Rust 的 x86_64-pc-windows-msvc 工具链、Visual Studio 2022 C++ 构建工具、Windows SDK（含 rc.exe）及 CMake。本版用 Rust 1.99.1 验收。
@@ -114,11 +116,12 @@ cargo test --release --locked --manifest-path .\crates\bootstrap-rs\Cargo.toml -
 
 ```powershell
 $env:LC_RUNTIME_EXE = Join-Path $env:LC_RUN_ROOT 'desktop\resources\app\StudioRuntime.exe'
-node --test tests/sidebar-navigation.cjs tests/sidebar-appearance.cjs
+node --test tests/sidebar-navigation.cjs tests/sidebar-appearance.cjs tests/sidebar-feedback.cjs
 node --no-warnings tests/resume-preview.cjs
 node --no-warnings tests/usage-page-equivalence.cjs
 cargo test --release --locked --manifest-path crates/studio-rs/Cargo.toml --lib -- --ignored --nocapture actual_process_sampling_survives_nearby_wakes
 cargo test --release --locked --manifest-path crates/studio-rs/Cargo.toml --test usage_screen -- --ignored --nocapture benchmark_screen
+cargo test --release --locked --manifest-path crates/studio-rs/Cargo.toml --lib -- --ignored --exact --nocapture appearance::tests::cancellation_transfer_observation
 ```
 
 预览测试可设置 `STUDIO_C13_ROOT` 指向 c13 隔离载荷，对照笔记正文、字节数和摘要。性能测试启动两个临时运行时，退出其中一个后检查实际峰值及相邻刷新。用量页对照以同一运行时交替开关 B02，读同样的 16,000 条合成有效计数，另混入重复行和异常行。计时范围是本机查询，不含网络和模型生成；逻辑结果字节不是模型输入 Token。外观测试验证首次不加载图片、开启后选择与清除、关闭与深色模式恢复以及对象地址释放。

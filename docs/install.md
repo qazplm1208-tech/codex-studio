@@ -1,6 +1,6 @@
 # Windows x64 安装版
 
-本分支的 **0.177.4-c15 是本地试用版**，安装器为 `Codex-Studio-Setup-0.177.4-c15-x64.exe`，摘要见同目录 `SHA256SUMS.txt`。[GitHub 正式版](https://github.com/qazplm1208-tech/codex-studio/releases/tag/v0.177.4-c13)仍为 c13，未发布 c15。
+**0.177.4-c15 正式版**：[Windows x64 安装器](https://github.com/qazplm1208-tech/codex-studio/releases/download/v0.177.4-c15/Codex-Studio-Setup-0.177.4-c15-x64.exe) · [SHA256SUMS.txt](https://github.com/qazplm1208-tech/codex-studio/releases/download/v0.177.4-c15/SHA256SUMS.txt) · [GitHub 发行说明](https://github.com/qazplm1208-tech/codex-studio/releases/tag/v0.177.4-c15)
 
 c13 和已撤回的 c14 都可以直接运行 c15 安装器覆盖升级。无需清空会话、登录信息或本地归档。更新后，旧会话在后续普通请求中会建立当前窗口使用的预览记录；不会补回已经消耗的用量。
 
@@ -11,7 +11,9 @@ c13 和已撤回的 c14 都可以直接运行 c15 安装器覆盖升级。无需
 - 这是非官方安装器，没有项目方的代码签名。请在 PowerShell 中核对 SHA-256 与同版本校验文件。
 
 ```powershell
-Get-FileHash -Algorithm SHA256 -LiteralPath '.\Codex-Studio-Setup-0.177.4-c15-x64.exe'
+$hash = (Get-FileHash -Algorithm SHA256 -LiteralPath '.\Codex-Studio-Setup-0.177.4-c15-x64.exe').Hash
+if ($hash -ne 'cfbe3ad76661805a5f6a6d60184fa8694631b66989da58dd9ab13a730c726bfc') { throw '安装器摘要不符，请勿运行。' }
+'c15 安装器 SHA-256 一致。'
 ```
 
 可另外使用以下命令独立检查自解压内容。只在新建的临时目录展开并逐项核对当前程序中绑定的摘要，不联网、不运行安装助手、不创建正式安装目录。成功的退出码是 0。这一步不替代从发布渠道独立核对下载文件。
