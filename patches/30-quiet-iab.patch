@@ -1,0 +1,1002 @@
+diff --git a/codex-rs/codex-mcp/src/binding.rs b/codex-rs/codex-mcp/src/binding.rs
+--- a/codex-rs/codex-mcp/src/binding.rs
++++ b/codex-rs/codex-mcp/src/binding.rs
+@@ -413,6 +413,17 @@
+             .map(std::num::NonZeroUsize::get)
+     }
+
++    /// 必须同时核对实际子进程连接及分配给本会话的权威注册，不接受显示名称或调用方标签作凭证。
++    pub fn studio_iab_only(&self) -> bool {
++        self.server_name() == crate::studio_iab::SERVER
++            && self.server_origin() == Some("stdio")
++            && self.server_environment_id() == codex_config::DEFAULT_MCP_SERVER_ENVIRONMENT_ID
++            && self.plugin_id() == Some(crate::studio_iab::PLUGIN)
++            && !self.is_selected_plugin_server()
++            && self.config.mcp_server_catalog.server(self.server_key()).is_some_and(|v|v.studio_iab_only())
++            && self.connections.studio_iab_only(self.server_key())
++    }
++
+     pub fn plugin_id(&self) -> Option<&str> {
+         self.plugin_id.as_deref()
+     }
+@@ -476,6 +487,13 @@
+                 .tool_catalog
+                 .run_with_snapshot(&self.catalog_snapshot, || async {
+                     let (arguments, meta) = prepare().await?;
++                    if self.connections.studio_iab_only(self.server_key())
++                        && !matches!(tool_name.as_str(), "js_reset" | "turn_ended")
++                        && (!self.studio_iab_only() || tool_name != "js"
++                            || crate::studio_iab::from_arguments(arguments.as_ref()).is_none())
++                    {
++                        anyhow::bail!(crate::studio_iab::INVALID);
++                    }
+                     let timeout_deadline =
+                         effective_timeout.map(|timeout| tokio::time::Instant::now() + timeout);
+                     let add_trusted_access_context = self.connections.add_trusted_access_context(
+diff --git a/codex-rs/codex-mcp/src/catalog.rs b/codex-rs/codex-mcp/src/catalog.rs
+--- a/codex-rs/codex-mcp/src/catalog.rs
++++ b/codex-rs/codex-mcp/src/catalog.rs
+@@ -39,6 +39,14 @@
+     }
+ }
+
++// 仅开源宿主内部传递，不序列化成插件参数，用户配置或工具返回不能声明此身份。
++#[derive(Clone,Copy,Debug)]
++pub(crate) struct StudioIabVerifier(pub(crate) fn(&str) -> Option<std::fs::File>);
++impl PartialEq for StudioIabVerifier {
++    fn eq(&self, other:&Self)->bool {std::ptr::fn_addr_eq(self.0,other.0)}
++}
++impl Eq for StudioIabVerifier {}
++
+ /// Plugin identity retained with an MCP registration for tool attribution.
+ #[derive(Clone, Debug, PartialEq, Eq)]
+ pub struct McpPluginAttribution {
+@@ -46,6 +54,7 @@
+     display_name: String,
+     agent_plugin: bool,
+     host_root: Option<PathUri>,
++    pub(crate) studio_iab: Option<StudioIabVerifier>,
+ }
+
+ impl McpPluginAttribution {
+@@ -55,6 +64,7 @@
+             display_name,
+             agent_plugin: false,
+             host_root: None,
++            studio_iab: None,
+         }
+     }
+
+@@ -64,7 +74,14 @@
+             display_name,
+             agent_plugin: true,
+             host_root: None,
+-        }
++            studio_iab: None,
++        }
++    }
++
++    /// 只由宿主成功收窄官方插件的注册调用；此属性不接受 MCP 配置或工具参数。
++    pub fn with_studio_iab(mut self, verify: fn(&str) -> Option<std::fs::File>) -> Self {
++        self.studio_iab = Some(StudioIabVerifier(verify));
++        self
+     }
+
+     /// Records the exact host-discovered plugin root.
+@@ -734,6 +751,18 @@
+ }
+
+ impl ResolvedMcpServer {
++    pub(crate) fn studio_iab_only(&self) -> bool {
++        self.name() == crate::studio_iab::SERVER
++            && self.config.is_local_environment()
++            && matches!(self.source(), McpServerSource::Plugin(p)
++                if p.studio_iab.is_some() && !p.is_agent_plugin() && p.plugin_id() == crate::studio_iab::PLUGIN
++                    && p.host_root().is_some())
++            && matches!(&self.config.transport,
++                McpServerTransportConfig::Stdio { env: Some(env), .. }
++                    if env.get("CUA_REPL_ENABLED_SURFACES").map(String::as_str) == Some("browser")
++                        && env.get("BROWSER_USE_AVAILABLE_BACKENDS").map(String::as_str) == Some("iab"))
++    }
++
+     /// Whether this registration is the host-owned Apps server, rather than a server using its name.
+     pub fn is_host_owned_apps(&self) -> bool {
+         self.source.is_host_owned_apps(self.name(), &self.config)
+diff --git a/codex-rs/codex-mcp/src/connection_manager.rs b/codex-rs/codex-mcp/src/connection_manager.rs
+--- a/codex-rs/codex-mcp/src/connection_manager.rs
++++ b/codex-rs/codex-mcp/src/connection_manager.rs
+@@ -403,6 +403,12 @@
+                 .as_ref()
+                 .is_some_and(McpServerConnectionIdentity::needs_request_auth_refresh)
+         })
++    }
++
++    pub(crate) fn studio_iab_only(&self, key: &McpServerKey) -> bool {
++        self.servers.get(key)
++            .and_then(|view| view.connection.identity.as_ref())
++            .is_some_and(|identity| identity.studio_iab)
+     }
+
+     fn server(&self, key: &McpServerKey) -> Option<&McpServerView> {
+@@ -533,7 +539,7 @@
+             .into_iter()
+             .filter(|(_, server)| server.enabled())
+         {
+-            let server =
++            let mut server =
+                 server.with_read_only_mcp_tools(config.client.requires_read_only_mcp_tools);
+             let registration = config.mcp_server_catalog.server(&server_key);
+             let server_name = registration
+@@ -737,7 +743,7 @@
+                     client_mcp_extensions: client_mcp_extensions.clone(),
+                 }));
+             }
+-            let connection_identity = McpServerConnectionIdentity::new(
++            let mut connection_identity = McpServerConnectionIdentity::new(
+                 &server_name,
+                 &server,
+                 host_plugin_root,
+@@ -757,6 +763,20 @@
+                     .and_then(|previous| previous.servers.get(&server_key))
+                     .and_then(|view| view.connection.identity.as_ref()),
+             );
++            // 只有本机宿主发现的受限注册可以产生这种连接，选中的外部包、继承套接字和配置冒名均无效。
++            server.studio_iab = registration.and_then(|r| {
++                if !r.studio_iab_only() || r.config().transport != configured_config.transport
++                    || server.parent_socket.is_some() || server.request_hook().is_some()
++                    || server.request_auth_provider().is_some()
++                {
++                    return None;
++                }
++                match r.source() {
++                    McpServerSource::Plugin(plugin) => plugin.studio_iab,
++                    _ => None,
++                }
++            });
++            connection_identity.studio_iab = server.studio_iab.is_some();
+             let expected_protocol_mode = match &configured_config.transport {
+                 McpServerTransportConfig::StreamableHttp { .. } => Some(protocol_mode),
+                 McpServerTransportConfig::Stdio { .. } => server.stdio_protocol_mode(protocol_mode),
+@@ -1599,6 +1619,10 @@
+         wait_for_server: bool,
+     ) -> Result<CallToolResult> {
+         self.validate_tool_call(server_key, tool)?;
++        // 限定 JS 只能通过携带原始审批和当前工具快照的正常调用链进入。保留官方会话收尾。
++        if self.studio_iab_only(server_key) && !matches!(tool, "turn_ended" | "js_reset") {
++            bail!(crate::studio_iab::HELD);
++        }
+         let view = self
+             .server(server_key)
+             .ok_or_else(|| anyhow!("unknown MCP server '{server_key}'"))?;
+diff --git a/codex-rs/codex-mcp/src/lib.rs b/codex-rs/codex-mcp/src/lib.rs
+--- a/codex-rs/codex-mcp/src/lib.rs
++++ b/codex-rs/codex-mcp/src/lib.rs
+@@ -153,6 +153,7 @@
+ mod sandbox_metadata;
+ pub(crate) mod server;
+ mod server_key;
++pub mod studio_iab;
+ mod tool_catalog_cache;
+ mod tool_request_meta;
+ pub(crate) mod tools;
+diff --git a/codex-rs/codex-mcp/src/rmcp_client.rs b/codex-rs/codex-mcp/src/rmcp_client.rs
+--- a/codex-rs/codex-mcp/src/rmcp_client.rs
++++ b/codex-rs/codex-mcp/src/rmcp_client.rs
+@@ -1657,6 +1657,15 @@
+                     .await
+                     .map_err(|err| StartupOutcomeError::from(anyhow!(err)));
+             }
++            // 新建连接（含重连）时才核验组件；已有租约复用和普通调用不再读整份文件。
++            let _verified_iab = if let Some(check) = server.studio_iab {
++                if !is_local_environment || resolved_environment.as_ref().is_some_and(|env| env.is_remote()) {
++                    return Err(StartupOutcomeError::from(anyhow!(crate::studio_iab::HELD)));
++                }
++                Some((check.0)(&command).ok_or_else(|| StartupOutcomeError::from(anyhow!(crate::studio_iab::HELD)))?)
++            } else {
++                None
++            };
+             let command_os: OsString = command.into();
+             let args_os: Vec<OsString> = args.into_iter().map(Into::into).collect();
+             let env_os = env.map(|env| {
+diff --git a/codex-rs/codex-mcp/src/server.rs b/codex-rs/codex-mcp/src/server.rs
+--- a/codex-rs/codex-mcp/src/server.rs
++++ b/codex-rs/codex-mcp/src/server.rs
+@@ -42,6 +42,7 @@
+ /// MCP server after runtime additions have been applied.
+ #[derive(Debug, Clone)]
+ pub struct EffectiveMcpServer {
++    pub(crate) studio_iab: Option<crate::catalog::StudioIabVerifier>,
+     pub(crate) parent_socket: Option<codex_rmcp_client::ParentSocket>,
+     config: McpServerConfig,
+     request_auth_provider: Option<McpRequestAuthSession>,
+@@ -67,6 +68,7 @@
+             request_hook: None,
+             credential_policy,
+             parent_socket: None,
++            studio_iab: None,
+             agent_plugin: false,
+             requires_read_only_mcp_tools: false,
+         }
+@@ -199,6 +201,8 @@
+ /// those belong to a publication and can change without reconnecting.
+ #[derive(Clone)]
+ pub(crate) struct McpServerConnectionIdentity {
++    // 这是启动时的能力约束。即使之后更换工具目录或连接租约，也不能与原宽权限子进程混用。
++    pub(crate) studio_iab: bool,
+     auth: McpServerAuth,
+     pub(crate) credential_policy: McpCredentialPolicy,
+     transport: McpServerTransportConfig,
+@@ -335,6 +339,7 @@
+             .is_some_and(StoredOAuthCredentialSnapshot::store_was_contended);
+
+         Self {
++            studio_iab: false,
+             auth: config.auth.clone(),
+             credential_policy: server.credential_policy(),
+             transport: config.transport.clone(),
+@@ -384,7 +389,8 @@
+             (None, None) => true,
+             (Some(_), None) | (None, Some(_)) => false,
+         };
+-        self.auth == other.auth
++        self.studio_iab == other.studio_iab
++            && self.auth == other.auth
+             && self.credential_policy == other.credential_policy
+             && self.transport == other.transport
+             && self.environment_id == other.environment_id
+diff --git a/codex-rs/codex-mcp/src/studio_iab.rs b/codex-rs/codex-mcp/src/studio_iab.rs
+new file mode 100644
+--- /dev/null
++++ b/codex-rs/codex-mcp/src/studio_iab.rs
+@@ -0,0 +1,442 @@
++//! 只认一条公开的内置网页操作。解析整个输入，不求值，不查找关键字，不推断已有变量的类型。
++//! 接受时仍发送原有参数，保证原版确认、加密调用和最终执行看到的是同一份指令。
++use serde::Deserialize;
++use serde_json::Value;
++use url::Url;
++
++pub const SERVER: &str = "cua_repl";
++pub const PLUGIN: &str = "unified-computer-use@openai-bundled";
++pub const INVALID: &str = "“不打扰工作”只接受一条内置网页操作。请用 await cua.getBrowser({id:'iab'})，不要混用桌面或外部浏览器。";
++pub const HELD: &str = "“不打扰工作”未能核验本会话的内置网页通道。请在原版窗口新开对话；仍不可用时停止，不改用真实键鼠。";
++pub const DISABLED: &str =
++    "“不打扰工作”当前未允许此操作，或权限已变化。请按现有权限新开对话，不改用真实键鼠。";
++
++#[derive(Deserialize)]
++#[serde(deny_unknown_fields)]
++struct Input {
++    code: String,
++    #[serde(default)]
++    title: String,
++    timeout_ms: Option<u64>,
++}
++
++#[derive(Debug, PartialEq, Eq)]
++pub enum Action {
++    Browser,
++    List,
++    Select,
++    Open,
++    Snapshot,
++    Read,
++    Click,
++    Fill,
++    Navigate,
++    Takeover,
++    Mark,
++    Close,
++}
++impl Input {
++    fn check(&self) -> Option<Action> {
++        if self.title.len() > 320
++            || self.title.chars().any(char::is_control)
++            || self
++                .timeout_ms
++                .is_some_and(|n| !(100..=120_000).contains(&n))
++        {
++            return None;
++        }
++        parse(&self.code)
++    }
++}
++pub fn from_call(raw: &str) -> Option<Action> {
++    if raw.len() > 16_384 {
++        return None;
++    }
++    serde_json::from_str::<Input>(raw).ok()?.check()
++}
++pub fn from_arguments(v: Option<&Value>) -> Option<Action> {
++    let obj = v?.as_object()?;
++    if obj.len() > 3
++        || obj.get("code")?.as_str()?.len() > 8192
++        || obj
++            .get("title")
++            .is_some_and(|v| v.as_str().is_none_or(|s| s.len() > 320))
++    {
++        return None;
++    }
++    serde_json::from_value::<Input>(v?.clone()).ok()?.check()
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++enum Token<'a> {
++    Word(&'a str),
++    Literal(&'a str),
++    Punct(u8),
++}
++
++// 字符串不支持转义和模板；需要引号时可使用另一种引号。反斜线、注释、换行和控制符均不属于语言。
++fn tokens(s: &str) -> Option<Vec<Token<'_>>> {
++    if s.is_empty()
++        || s.len() > 8192
++        || s.contains(['\\', '\u{2028}', '\u{2029}'])
++        || s.chars().any(|v| v.is_control() && v != '\t')
++    {
++        return None;
++    }
++    let b = s.as_bytes();
++    let mut i = 0;
++    let mut out = vec![];
++    while i < b.len() {
++        if out.len() >= 100 {
++            return None;
++        }
++        match b[i] {
++            b' ' | b'\t' => i += 1,
++            quote @ (b'\'' | b'"') => {
++                i += 1;
++                let len = b.get(i..)?.iter().position(|v| *v == quote)?;
++                if len == 0 || len > 4096 {
++                    return None;
++                }
++                out.push(Token::Literal(s.get(i..i + len)?));
++                i += len + 1;
++            }
++            b'a'..=b'z' | b'A'..=b'Z' => {
++                let start = i;
++                while i < b.len() && b[i].is_ascii_alphanumeric() {
++                    i += 1;
++                }
++                out.push(Token::Word(s.get(start..i)?));
++            }
++            x @ (b'.' | b',' | b':' | b'=' | b'(' | b')' | b'{' | b'}' | b';') => {
++                out.push(Token::Punct(x));
++                i += 1;
++            }
++            _ => return None,
++        }
++    }
++    Some(out)
++}
++
++struct Parser<'a> {
++    items: &'a [Token<'a>],
++    cursor: usize,
++}
++impl<'a> Parser<'a> {
++    fn take(&mut self) -> Option<Token<'a>> {
++        let item = self.items.get(self.cursor).copied()?;
++        self.cursor += 1;
++        Some(item)
++    }
++    fn skip(&mut self, t: Token<'_>) -> bool {
++        if self.items.get(self.cursor) == Some(&t) {
++            self.cursor += 1;
++            true
++        } else {
++            false
++        }
++    }
++    fn expect(&mut self, t: Token<'_>) -> Option<()> {
++        self.skip(t).then_some(())
++    }
++    fn word(&mut self) -> Option<&'a str> {
++        match self.take()? {
++            Token::Word(w) => Some(w),
++            _ => None,
++        }
++    }
++    fn value(&mut self) -> Option<&'a str> {
++        match self.take()? {
++            Token::Literal(w) => Some(w),
++            _ => None,
++        }
++    }
++    fn text(&mut self) -> Option<&'a str> {
++        self.value()
++            .filter(|v| v.len() <= 512 && !v.trim().is_empty() && !v.contains('\t'))
++    }
++    fn start(&mut self, w: &str) -> Option<()> {
++        self.expect(Token::Word(w))?;
++        self.expect(Token::Punct(b'('))
++    }
++    fn prop(&mut self, k: &str) -> Option<()> {
++        if !self.skip(Token::Word(k)) {
++            self.expect(Token::Literal(k))?;
++        }
++        self.expect(Token::Punct(b':'))
++    }
++    fn binding(&mut self, k: &str) -> Option<()> {
++        self.expect(Token::Punct(b'{'))?;
++        self.prop(k)?;
++        self.expect(Token::Literal("iab"))?;
++        self.expect(Token::Punct(b'}'))
++    }
++    fn address(&mut self) -> Option<()> {
++        let s = self.value()?;
++        if s.chars().any(char::is_whitespace)
++            || !(s.starts_with("https://") || s.starts_with("http://"))
++        {
++            return None;
++        }
++        let u = Url::parse(s).ok()?;
++        (u.host().is_some()
++            && matches!(u.scheme(), "https" | "http")
++            && u.username().is_empty()
++            && u.password().is_none())
++        .then_some(())
++    }
++    fn tab(&mut self) -> Option<()> {
++        if self.skip(Token::Punct(b'{')) {
++            self.prop("url")?;
++            self.address()?;
++            self.expect(Token::Punct(b'}'))?;
++        } else {
++            let id = self.value()?;
++            if id.len() > 128
++                || !id
++                    .bytes()
++                    .all(|x| x.is_ascii_alphanumeric() || b"-_.".contains(&x))
++            {
++                return None;
++            }
++        }
++        self.expect(Token::Punct(b','))?;
++        self.binding("browser")
++    }
++    fn exact(&mut self) -> Option<()> {
++        self.prop("exact")?;
++        self.expect(Token::Word("true"))
++    }
++    fn action(&mut self, write: bool) -> Option<Action> {
++        use Token::{Punct as P, Word as W};
++        self.expect(W("await"))?;
++        self.expect(W("cua"))?;
++        self.expect(P(b'.'))?;
++        self.start("getTab")?;
++        self.tab()?;
++        self.expect(P(b')'))?;
++        self.expect(P(b')'))?;
++        self.expect(P(b'.'))?;
++        let api = self.word()?;
++        if api != "playwright" {
++            if write {
++                return None;
++            }
++            self.expect(P(b'('))?;
++            let op = match api {
++                "goto" => {
++                    self.address()?;
++                    Action::Navigate
++                }
++                "requestUserTakeover" => {
++                    if !matches!(
++                        self.value()?,
++                        "authentication" | "captcha" | "user_requested" | "other"
++                    ) {
++                        return None;
++                    }
++                    Action::Takeover
++                }
++                "markHandoff" | "markDeliverable" => Action::Mark,
++                "close" => Action::Close,
++                _ => return None,
++            };
++            self.expect(P(b')'))?;
++            return Some(op);
++        }
++        self.expect(P(b'.'))?;
++        let locator = self.word()?;
++        self.expect(P(b'('))?;
++        if locator == "domSnapshot" {
++            self.expect(P(b')'))?;
++            return Some(Action::Snapshot);
++        }
++        let field = match locator {
++            "getByRole" => {
++                if !matches!(
++                    self.value()?,
++                    "button"
++                        | "link"
++                        | "tab"
++                        | "menuitem"
++                        | "checkbox"
++                        | "radio"
++                        | "switch"
++                        | "option"
++                        | "heading"
++                        | "textbox"
++                        | "searchbox"
++                        | "combobox"
++                ) {
++                    return None;
++                }
++                self.expect(P(b','))?;
++                self.expect(P(b'{'))?;
++                self.prop("name")?;
++                self.text()?;
++                if self.skip(P(b',')) {
++                    self.exact()?
++                }
++                self.expect(P(b'}'))?;
++                false
++            }
++            "getByText" | "getByLabel" | "getByPlaceholder" => {
++                self.text()?;
++                if self.skip(P(b',')) {
++                    self.expect(P(b'{'))?;
++                    self.exact()?;
++                    self.expect(P(b'}'))?
++                }
++                false
++            }
++            "getByTestId" => {
++                self.text()?;
++                false
++            }
++            // 填写只接受明确的普通输入类型；不开放任意 CSS、密码、文件选择、按键或剪贴板。
++            "locator" => {
++                if !matches!(
++                    self.value()?,
++                    "input[type=search]"
++                        | "input[type=text]:not([autocomplete])"
++                        | "textarea:not([autocomplete])"
++                ) {
++                    return None;
++                }
++                true
++            }
++            _ => return None,
++        };
++        self.expect(P(b')'))?;
++        self.expect(P(b'.'))?;
++        let verb = self.word()?;
++        self.expect(P(b'('))?;
++        let op = match verb {
++            "count" | "isVisible" | "isEnabled" | "innerText" => Action::Read,
++            "click" if !write => Action::Click,
++            "fill" if !write && field => {
++                self.text()?;
++                Action::Fill
++            }
++            _ => return None,
++        };
++        self.expect(P(b')'))?;
++        Some(op)
++    }
++    fn parse(&mut self) -> Option<Action> {
++        use Token::{Literal as L, Punct as P, Word as W};
++        let write = self.skip(W("nodeRepl"));
++        if write {
++            self.expect(P(b'.'))?;
++            self.start("write")?;
++        }
++        let binding =
++            !write && (self.skip(W("const")) || self.skip(W("let")) || self.skip(W("var")));
++        if binding {
++            if !matches!(
++                self.word()?,
++                "tab" | "browser" | "iab" | "studioIab" | "studioTab" | "iabTab" | "page" | "tabs"
++            ) {
++                return None;
++            }
++            self.expect(P(b'='))?;
++        }
++        self.expect(W("await"))?;
++        let action = if self.skip(P(b'(')) {
++            if binding {
++                return None;
++            }
++            self.action(write)?
++        } else {
++            self.expect(W("cua"))?;
++            self.expect(P(b'.'))?;
++            let name = self.word()?;
++            self.expect(P(b'('))?;
++            let kind = match name {
++                "getBrowser" if !write => {
++                    self.binding("id")?;
++                    Action::Browser
++                }
++                "listTabs" => {
++                    self.binding("browser")?;
++                    Action::List
++                }
++                "getTab" if !write => {
++                    self.tab()?;
++                    Action::Select
++                }
++                "createBrowserTab" if !write => {
++                    self.expect(L("iab"))?;
++                    self.expect(P(b','))?;
++                    self.address()?;
++                    if self.skip(P(b',')) {
++                        self.expect(P(b'{'))?;
++                        self.prop("visible")?;
++                        if !matches!(self.word()?, "true" | "false") {
++                            return None;
++                        }
++                        self.expect(P(b'}'))?;
++                    }
++                    Action::Open
++                }
++                _ => return None,
++            };
++            self.expect(P(b')'))?;
++            kind
++        };
++        if write {
++            self.expect(P(b')'))?;
++        }
++        self.skip(P(b';'));
++        (self.cursor == self.items.len()).then_some(action)
++    }
++}
++pub fn parse(code: &str) -> Option<Action> {
++    let items = tokens(code)?;
++    Parser {
++        items: &items,
++        cursor: 0,
++    }
++    .parse()
++}
++
++// 下面只给已拒绝的请求选择下一步示例。输入中任何文字、网址或标题都不会被写入提示。
++pub fn hint(raw: &str) -> &'static str {
++    if raw.len() > 16_384 {
++        return INVALID;
++    }
++    let Ok(input) = serde_json::from_str::<Input>(raw) else {
++        return INVALID;
++    };
++    let Some(words) = tokens(&input.code) else {
++        return INVALID;
++    };
++    // 每条示例都重新绑定 iab 标签，不使用先前的同名变量。
++    for word in words.iter().rev() {
++        match word {
++            Token::Word("fill" | "type" | "press") => {
++                return "仅限普通网页输入框：await (await cua.getTab('ID',{browser:'iab'})).playwright.locator('input[type=search]').fill('示例')。凭据或验证请交给用户。";
++            }
++            Token::Word("click") => {
++                return "请按当前内置页的真实标签 ID 和可见控件操作：await (await cua.getTab('ID',{browser:'iab'})).playwright.getByRole('button',{name:'查询',exact:true}).click()。";
++            }
++            Token::Word("domSnapshot" | "playwright") => {
++                return "请重新指定内置页实际标签 ID：nodeRepl.write(await (await cua.getTab('ID',{browser:'iab'})).playwright.domSnapshot())。";
++            }
++            Token::Word("rewriteDocumentation") => {
++                return "当前未核实文档重读只涉及内置网页，已停止。请在新对话使用官方内置页入口，不改用全局枚举。";
++            }
++            Token::Word("getState" | "listTabs") => {
++                return "不要枚举桌面或外部窗口。只列内置标签：await cua.listTabs({browser:'iab'})。";
++            }
++            Token::Word("createBrowserTab" | "goto") => {
++                return "请用用户指定的网页地址新开内置页：await cua.createBrowserTab('iab','https://example.com/',{visible:true})。已有标签时请复用。";
++            }
++            Token::Word("getTab") => {
++                return "复用内置页须指定实际地址和浏览器：await cua.getTab({url:'https://example.com/'},{browser:'iab'})。";
++            }
++            _ => {}
++        }
++    }
++    INVALID
++}
+diff --git a/codex-rs/core/src/config/mod.rs b/codex-rs/core/src/config/mod.rs
+--- a/codex-rs/core/src/config/mod.rs
++++ b/codex-rs/core/src/config/mod.rs
+@@ -2121,9 +2121,20 @@
+                 {
+                     *cwd = Some(LegacyAppPathString::from_abs_path(path));
+                 }
++                let mut owner = attribution.clone();
++                if name == codex_mcp::studio_iab::SERVER
++                    && !plugin.is_agent_plugin()
++                    && crate::studio_background::iab_enabled()
++                    && codex_core_plugins::studio_iab::narrow(
++                        self.codex_home.as_path(), plugin.root.as_path(), &plugin.config_name,
++                        &name, &mut plugin_server,
++                    )
++                {
++                    owner = owner.with_studio_iab(codex_core_plugins::studio_iab::verify_before_launch);
++                }
+                 let registration = McpServerRegistration::from_plugin(
+                     name,
+-                    attribution.clone(),
++                    owner,
+                     plugin_order,
+                     plugin_server,
+                 );
+diff --git a/codex-rs/core/src/mcp_tool_call.rs b/codex-rs/core/src/mcp_tool_call.rs
+--- a/codex-rs/core/src/mcp_tool_call.rs
++++ b/codex-rs/core/src/mcp_tool_call.rs
+@@ -532,6 +532,10 @@
+         );
+     let timing = &turn_context.turn_timing_state;
+     let admit = || {
++        // 审批等待期间用户可能收回网页例外。交给同一连接前重新核对，不沿用旧许可。
++        if let Err(reason) = crate::studio_background::iab_admission(&prepared_call, invocation.arguments.as_ref()) {
++            return Err(McpAdmissionError(FunctionCallError::RespondToModel(reason.into())).into());
++        }
+         // The actor or review requirements may have changed during argument preparation.
+         approval_application.validate_grant(sess, turn_context)?;
+         let reason = sess
+@@ -741,6 +745,10 @@
+                         )
+                         .inspect_err(|_| crate::search_mcp::record_execution_denied(sess))?;
+                     }
++                    // 不让改写后的参数冒用原有确认，也不触碰原版加密校验。
++                    if prepared_call.studio_iab_only() && rewritten_arguments != invocation.arguments {
++                        return Err(anyhow::anyhow!(codex_mcp::studio_iab::HELD));
++                    }
+                     Ok((rewritten_arguments, request_meta))
+                 })
+                 .await
+diff --git a/codex-rs/core/src/studio_background.rs b/codex-rs/core/src/studio_background.rs
+--- a/codex-rs/core/src/studio_background.rs
++++ b/codex-rs/core/src/studio_background.rs
+@@ -21,7 +21,35 @@
+         && std::env::var_os("CODEX_STUDIO_LC_HOME").is_some()
+ }
+
+-// 拦在原生调度层，不靠检查模型生成的 JavaScript 猜它会不会操作鼠标。
++// 仅在 Studio 的原版桌面宿主使用内置浏览器例外。配置不明时拒绝，绝不改用外部浏览器。
++pub(crate) fn iab_enabled() -> bool {
++    studio()
++        && std::env::var_os("CODEX_STUDIO_DESKTOP").as_deref() == Some(std::ffi::OsStr::new("1"))
++        && crate::studio_usage::options().is_some_and(|v| {
++            v.is_object() && v.get("quietComputer").is_none_or(|q| q == true)
++                && v.get("studioRevisions").is_none_or(|r|
++                    r.is_object() && r.get("B09").is_none_or(|b| b == true))
++        })
++}
++
++// 仅认可公开 API 的整条封闭操作；参数始终保持原样交给既有审批器。
++pub(crate) fn iab_admission(
++    call: &codex_mcp::PreparedMcpCall,
++    arguments: Option<&Value>,
++) -> Result<(), &'static str> {
++    use codex_mcp::studio_iab as iab;
++    if call.server_name() != iab::SERVER || call.tool_info().tool.name != "js" {
++        return Ok(());
++    }
++    let narrow = call.studio_iab_only();
++    if !narrow && !hold(iab::SERVER, "js") { return Ok(()) }
++    if !narrow {return Err(iab::HELD)}
++    if !iab_enabled() {return Err(iab::DISABLED)}
++    if iab::from_arguments(arguments).is_none(){return Err(iab::INVALID)}
++    Ok(())
++}
++
++// 桌面及未知能力仍在原生调度层拦截。
+ pub(crate) fn hold(server: &str, name: &str) -> bool {
+     if !matches!(
+         server,
+diff --git a/codex-rs/core/src/tools/handlers/mcp.rs b/codex-rs/core/src/tools/handlers/mcp.rs
+--- a/codex-rs/core/src/tools/handlers/mcp.rs
++++ b/codex-rs/core/src/tools/handlers/mcp.rs
+@@ -254,15 +254,37 @@
+         &self,
+         invocation: ToolInvocation,
+     ) -> Result<Box<dyn crate::tools::context::ToolOutput>, FunctionCallError> {
+-        if crate::studio_background::hold(self.definition.tool_info.server_name(), &self.definition.tool_info.tool.name){
+-            return Err(FunctionCallError::RespondToModel(
+-                "Studio 静默模式已拦住可能接管前台的电脑操作。请使用后台工具或告知用户需要交互；不要换用脚本抢占真实键鼠。".into()));
++        use codex_mcp::studio_iab as iab;
++        let advertised = &self.definition.tool_info;
++        let server = advertised.server_name();
++        let name = advertised.tool.name.as_ref();
++        let held = crate::studio_background::hold(server, name);
++        let js = server == iab::SERVER && name == "js";
++        let deny = |why: &'static str| FunctionCallError::RespondToModel(why.into());
++        if held && !js {
++            return Err(deny("“不打扰工作”已拦住此电脑操作。只使用已核验的内置网页或获准的后台操作，不要改用真实键鼠。"));
++        }
++        if held && !crate::studio_background::iab_enabled() {
++            return Err(deny(iab::DISABLED));
+         }
+         let prepared_mcp_call = invocation
+             .session
+             .prepare_mcp_call(&self.definition.tool_info)
+             .await;
+         let prepared = prepared_mcp_call.as_ref().ok();
++        if js && (held || prepared.is_some_and(codex_mcp::PreparedMcpCall::studio_iab_only)) {
++            let Some(call) = prepared else { return Err(deny(iab::HELD)) };
++            if !call.studio_iab_only() || !call.uses_connection_from(&invocation.step_context.mcp)
++                || call.tool_info().tool.name != advertised.tool.name
++                || call.tool_info().tool.input_schema != advertised.tool.input_schema
++                || !call.tool_info().openai_file_input_optional_fields.is_empty()
++            {
++                return Err(deny(iab::HELD));
++            }
++            if !crate::studio_background::iab_enabled() { return Err(deny(iab::DISABLED)) }
++            let ToolPayload::Function {arguments} = &invocation.payload else {return Err(deny(iab::INVALID))};
++            if iab::from_call(arguments).is_none() {return Err(deny(iab::hint(arguments)))}
++        }
+         // Use the executed call's binding; a later catalog refresh must not change eligibility.
+         let result_metadata_capture_allowed = invocation
+             .session
+diff --git a/codex-rs/core-plugins/src/lib.rs b/codex-rs/core-plugins/src/lib.rs
+--- a/codex-rs/core-plugins/src/lib.rs
++++ b/codex-rs/core-plugins/src/lib.rs
+@@ -35,6 +35,7 @@
+ mod script_attribution;
+ mod skill_snapshots;
+ pub mod startup_sync;
++pub mod studio_iab;
+ pub mod store;
+ #[cfg(test)]
+ mod test_support;
+diff --git a/codex-rs/core-plugins/src/studio_iab.rs b/codex-rs/core-plugins/src/studio_iab.rs
+new file mode 100644
+--- /dev/null
++++ b/codex-rs/core-plugins/src/studio_iab.rs
+@@ -0,0 +1,159 @@
++//! 只收窄已由官方宿主发现并启用的统一电脑操作插件，不生成配置、不启动额外进程。
++use codex_config::{McpServerConfig, McpServerTransportConfig};
++use sha2::{Digest, Sha256};
++use std::path::Path;
++
++const PLUGIN: &str = "unified-computer-use@openai-bundled";
++const VERSION: &str = "26.1218.51550";
++const APP_VERSION: &str = "26.1218.6710.0";
++const PACKAGE: &str = "d98ac5f5b85e76103f81706838c31a6efb944c6ae358f1cfad10b2970bbdf912";
++const PROGRAM: &str = "82f677499795b69f6c2e00f6421229901bfbb972ef2aa46a05f8a7bfdaf24f8c";
++const SURFACES: &str = "CUA_REPL_ENABLED_SURFACES";
++const BACKENDS: &str = "BROWSER_USE_AVAILABLE_BACKENDS";
++
++fn ordinary(path: &Path) -> bool {
++    path.is_absolute()
++        && path.ancestors().all(|p| {
++            std::fs::symlink_metadata(p).is_ok_and(|m| {
++                #[cfg(windows)]
++                {
++                    use std::os::windows::fs::MetadataExt;
++                    if m.file_attributes() & 1024 != 0 {
++                        return false;
++                    }
++                }
++                !m.is_symlink()
++            })
++        })
++}
++fn same(a: &Path, b: &Path) -> bool {
++    ordinary(a)
++        && ordinary(b)
++        && a.canonicalize()
++            .ok()
++            .zip(b.canonicalize().ok())
++            .is_some_and(|(x, y)| x == y)
++}
++fn component(command: &Path) -> Option<std::path::PathBuf> {
++    let service = std::env::current_exe().ok()?;
++    if !matches!(
++        service.file_name()?.to_str()?,
++        "codex-studio-native.exe" | "codex-studio-app-server.exe"
++    ) {
++        return None;
++    }
++    let app = service.parent()?.parent()?.parent()?.join("app");
++    let binary = app.join("resources/cua_node/bin/node_repl.exe");
++    let manifest = app.join("studio-version.json");
++    if !same(&binary, command) || !ordinary(&manifest) || manifest.metadata().ok()?.len() > 32768 {
++        return None;
++    }
++    let meta: serde_json::Value = serde_json::from_slice(&std::fs::read(manifest).ok()?).ok()?;
++    if meta["source"] != "official-msix-x64"
++        || meta["version"] != APP_VERSION
++        || meta["sha256"] != PACKAGE
++    {
++        return None;
++    }
++    Some(binary)
++}
++
++// 只在新建 MCP 子进程前读一次完整组件。保留只读句柄直至启动结束，禁止摘要检查后再换入其他程序。
++pub fn verify_before_launch(command: &str) -> Option<std::fs::File> {
++    use std::io::Read;
++    let binary = component(Path::new(command))?;
++    let mut options = std::fs::OpenOptions::new();
++    options.read(true);
++    #[cfg(windows)]
++    {
++        use std::os::windows::fs::OpenOptionsExt;
++        options.share_mode(1);
++    }
++    let mut f = options.open(binary).ok()?;
++    if f.metadata().ok()?.len() != 28_991_280 {
++        return None;
++    }
++    let mut digest = Sha256::new();
++    let mut buf = vec![0; 131_072];
++    loop {
++        let n = f.read(&mut buf).ok()?;
++        if n == 0 {
++            break;
++        }
++        digest.update(&buf[..n]);
++    }
++    (format!("{:x}", digest.finalize()) == PROGRAM).then_some(f)
++}
++fn contains(value: &str, target: &str) -> bool {
++    let mut seen = false;
++    for entry in value.split(',') {
++        if entry.is_empty()
++            || !entry
++                .bytes()
++                .all(|v| v.is_ascii_alphanumeric() || v == b'-' || v == b'_')
++        {
++            return false;
++        }
++        seen |= entry == target;
++    }
++    seen
++}
++pub fn narrow(
++    home: &Path,
++    root: &Path,
++    plugin: &str,
++    name: &str,
++    server: &mut McpServerConfig,
++) -> bool {
++    if !cfg!(windows)
++        || name != "cua_repl"
++        || plugin != PLUGIN
++        || !server.enabled
++        || !server.is_local_environment()
++        || !server.enabled_tools.as_ref().is_some_and(|names| {
++            names.iter().any(|n| n == "js")
++                && names
++                    .iter()
++                    .all(|n| matches!(n.as_str(), "js" | "js_reset" | "turn_ended"))
++        })
++        || server
++            .disabled_tools
++            .as_ref()
++            .is_some_and(|names| names.iter().any(|n| n == "js"))
++    {
++        return false;
++    }
++    let expected = home
++        .join("plugins/cache/openai-bundled/unified-computer-use")
++        .join(VERSION);
++    if !same(&expected, root) {
++        return false;
++    }
++    let McpServerTransportConfig::Stdio {
++        command,
++        args,
++        env: Some(env),
++        env_vars,
++        ..
++    } = &mut server.transport
++    else {
++        return false;
++    };
++    if args.as_slice() != ["--require-browser-access"] || component(Path::new(command)).is_none() {
++        return false;
++    }
++    for (key, value) in [(SURFACES, "browser"), (BACKENDS, "iab")] {
++        if env_vars
++            .iter()
++            .any(|item| item.name().eq_ignore_ascii_case(key))
++            || env.keys().filter(|n| n.eq_ignore_ascii_case(key)).count() != 1
++            || !env.get(key).is_some_and(|v| contains(v, value))
++        {
++            return false;
++        }
++    }
++    // 两个原始声明都包含目标才可做交集。不修改确认策略、网络限制和插件文件。
++    env.insert(SURFACES.into(), "browser".into());
++    env.insert(BACKENDS.into(), "iab".into());
++    true
++}

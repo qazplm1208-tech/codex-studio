@@ -24,14 +24,14 @@ function main(){
  for(const name of Object.keys(env))if(/^(CODEX_|OPENAI_|CHATGPT_|GH_TOKEN|GITHUB_TOKEN|ELECTRON_|NODE_OPTIONS)/i.test(name))delete env[name]
  Object.assign(env,{LC_RUN_ROOT:config,LC_RUNTIME_EXE:runtime})
  const test=(name,...flags)=>check(process.execPath,['--no-warnings','tests/'+name+'.cjs',...flags],env)
- for(const name of ['style-contract','studio-test','usage-test','usage-coverage','usage-page-equivalence','usage-cache-screen','resume-preview','history-index-test','cache-health','economy-usage','route-state','route-problems','quota-guard','memory-governor'])test(name)
+ for(const name of ['style-contract','studio-test','sidebar-computer','usage-test','usage-coverage','usage-page-equivalence','usage-cache-screen','resume-preview','history-index-test','cache-health','economy-usage','route-state','route-problems','quota-guard','memory-governor'])test(name)
  if(!full){console.log('独立运行时全部通过。');return}
  if(!fs.existsSync(path.join(config,'engine/bin/codex-studio-native.exe')))throw Error('请先装配完整的隔离样本。')
  for(const [name,...flags] of [
    ['rust-revisions'],['menu-test'],['access-test'],['access-default'],['access-default','--custom'],['route-signal'],['route-signal','--ws'],['rust-archive'],['rust-archive-recovery',...(args.includes('--stress')?['--stress']:[])],
    ['preview-integrity'],['tool-compact'],['economy'],['budget-test'],['resume-policy'],['resume-wire'],['resume-wire','--custom'],['edges'],['verify-context'],['delta-test'],
    ['early-wire'],['early-wire','--custom'],['task-memory'],['task-memory','--custom'],['task-memory','--code'],['task-memory','--custom','--code'],
-   ['background-lifecycle',...(args.includes('--long-idle')?['--idle']:[])],['quiet-guard'],['quiet-guard','--custom'],['background-wire'],['background-wire','--custom'],['background-wire','--code'],['background-wire','--custom','--code'],
+   ['background-lifecycle',...(args.includes('--long-idle')?['--idle']:[])],['quiet-iab'],['quiet-guard'],['quiet-guard','--custom'],['background-wire'],['background-wire','--custom'],['background-wire','--code'],['background-wire','--custom','--code'],
    ['workspace-read'],['workspace-read','--custom'],['workspace-read','--code'],['workspace-read','--custom','--code'],
    ['repeat-read'],['repeat-read','--custom'],['repeat-read','--code'],['repeat-read','--custom','--code'],
  ['tool-residency'],['swarm-wire'],['swarm-wire','--custom'],['worker-tools'],['worker-tools','--custom'],['worker-reports'],['worker-reports','--custom'],['cache-evidence'],['cache-evidence','--custom'],

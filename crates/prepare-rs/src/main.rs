@@ -59,6 +59,7 @@ const LAYOUT: &[Target] = &[
             "27-repeated-workspace.patch",
             "28-prior-user.patch",
             "29-window-style-choice.patch",
+            "30-quiet-iab.patch",
         ],
     },
     Target {
@@ -91,6 +92,7 @@ const LAYOUT: &[Target] = &[
             "27-repeated-workspace.patch",
             "28-prior-user.patch",
             "29-window-style-choice.patch",
+            "30-quiet-iab.patch",
         ],
     },
     Target {
