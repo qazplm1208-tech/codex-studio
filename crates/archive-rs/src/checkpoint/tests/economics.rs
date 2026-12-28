@@ -202,34 +202,40 @@ fn observed_heat_tightens_but_missing_feedback_and_switches_keep_baseline() {
 }
 
 #[test]
-fn only_verified_rewrite_loss_can_select_strict_mode() {
-    let mut lab = configured(json!({}));
-    let mut q = sample("expensive", false);
-    let mut r = lab.send(&q);
-    for step in 1..=3 {
-        if step == 3 {
-            lab.tool(&q, mark());
+fn only_continuous_late_recovery_can_select_strict_mode() {
+    for case in ["late", "pending", "broken", "early", "switch", "off"] {
+        let mut lab = configured(json!({"B20":case!="off"}));
+        let seed = sample(case, false);
+        let (mut q, _) = lab.stage(&seed);
+        let mut r = lab.send(&q);
+        assert_eq!(r["receipt"]["checkpointCount"], 9);
+        assert_eq!(r["receipt"]["phase"]["horizon"], 7);
+        for step in 0..=12 {
+            q = advance(&q, &r);
+            pulse(&mut q, step + 4);
+            if step == 0 {
+                q["budget"]["feedback"]["projected"] = json!(true);
+                q["budget"]["feedback"]["rewrite"] = r["receipt"]["checkpointRewrite"].clone();
+                q["budget"]["feedback"]["cached"] = json!(50000);
+            }
+            if step == 4 && case == "broken" {
+                q["budget"]["feedback"] = Value::Null;
+            }
+            if step >= 5 && case == "switch" {
+                q["host"] = json!("changed.local");
+            }
+            if case != "pending" && step == if case == "early" { 6 } else { 9 } {
+                q["budget"]["feedback"]["recovered"] = json!(true);
+            }
+            r = lab.send(&q);
+            // 仅 9 − 7 = 2 次评估临时调严。单次异常、尚在跟踪、缺样或切换均不推断。
+            assert_eq!(
+                r["receipt"]["phase"]["mode"] == "strict",
+                case == "late" && matches!(step, 9 | 10),
+                "{case} 第 {step} 步"
+            );
         }
-        q = advance(&q, &r);
-        pulse(&mut q, step);
-        r = lab.send(&q);
     }
-    assert_eq!(r["receipt"]["checkpointCount"], 9);
-    let mut next = advance(&q, &r);
-    pulse(&mut next, 4);
-    next["budget"]["feedback"]["projected"] = json!(true);
-    next["budget"]["feedback"]["rewrite"] = r["receipt"]["checkpointRewrite"].clone();
-    next["budget"]["feedback"]["cached"] = json!(50000);
-    let strict = lab.send(&next);
-    assert_eq!(strict["receipt"]["phase"]["mode"], "strict");
-    let mut after = advance(&next, &strict);
-    pulse(&mut after, 5);
-    after["budget"]["feedback"]["recovered"] = json!(true);
-    assert_eq!(lab.send(&after)["receipt"]["phase"]["mode"], "base");
-    let mut new_turn = after.clone();
-    new_turn["turn"] = json!("fresh");
-    new_turn["budget"]["feedback"]["projected"] = json!(true);
-    assert_eq!(lab.send(&new_turn)["receipt"]["phase"]["mode"], "base");
 }
 
 #[test]
@@ -260,7 +266,7 @@ fn hot_guard_resets_on_missing_route_or_changed_scope() {
 }
 
 #[test]
-fn verified_sources_only_influence_low_pressure_marginal_reads() {
+fn verified_sources_affect_only_marginal_stage_not_every_future_read() {
     for scenario in [
         "none", "single", "paging", "empty", "three", "four", "disabled", "pressure", "large",
         "agent",
@@ -320,12 +326,39 @@ fn verified_sources_only_influence_low_pressure_marginal_reads() {
         let result = lab.send(&q);
         assert_eq!(
             result["edits"].as_array().unwrap().len(),
-            if matches!(scenario, "four" | "agent") {
-                0
-            } else {
-                1
-            },
-            "{scenario}"
+            1,
+            "首次预览不应因历史回读失效：{scenario}"
         );
+        if matches!(scenario, "large" | "agent") {
+            continue;
+        }
+        let mut stage = sample(scenario, false);
+        if scenario == "pressure" {
+            stage["window"] = json!(280000);
+        }
+        let (mut next, _) = lab.stage(&stage);
+        next["total"] = json!(194_600);
+        let projected = lab.send(&next);
+        let status = lab.last(&next);
+        let reserve = status["checkpoint"]["recallReserve"].as_u64().unwrap_or(0);
+        if scenario == "four" {
+            assert_eq!(reserve, 256);
+            assert_eq!(projected["receipt"]["phase"]["reason"], "cost", "{status}");
+            assert_eq!(projected["edits"], json!([]));
+        } else {
+            assert_eq!(reserve, 0);
+            assert_eq!(
+                projected["receipt"]["checkpointCount"], 9,
+                "{scenario}: {status}"
+            );
+        }
     }
+    assert_eq!(
+        crate::policy::recall_reserve(Some(12.0), 100_000, 872_000),
+        512
+    );
+    assert_eq!(
+        crate::policy::recall_reserve(Some(3.6), 100_000, 872_000),
+        0
+    );
 }

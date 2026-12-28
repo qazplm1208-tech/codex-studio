@@ -361,7 +361,6 @@ impl Projector {
                 && decision_count < 48
                 && let Some(value) =
                     render(d, "ingress", cfg.diagnosticPreview, cfg.studioRevisions.B16)
-                && !crate::policy::keep_recent_read(d, &value.text, recall, total, window)
                 && (early && tokens(&value.text) * 2 < d.count
                     || (!d.w.read || tokens(d.raw()) > 12000)
                         && session.policy.accepts(d, cfg, total, &value.text))
@@ -409,7 +408,7 @@ impl Projector {
             changes.extend(crate::resume::select(&docs, cfg, q, floor, &planned, total));
         }
         if !resume.hold {
-            phase.select(db, thread, q, cfg, &docs, &state, &plan, &changes)?;
+            phase.select(db, thread, q, cfg, &docs, &state, &plan, &changes, recall)?;
         }
         // 自动小切会改写既有内容，折叠提示只附在新结果末尾。高压时仍可提示，
         // 直到收到带有效阶段编号的 fold 调用，旧前缀与原件都要原样保留。

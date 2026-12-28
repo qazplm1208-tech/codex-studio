@@ -61,6 +61,12 @@ function verify(scenario,rows,folded){
     const recovered=frames.filter(f=>f.payback==='reached')
     assert.equal(recovered.length,1,'同一组连续样本只能越过一次估算回收线')
     assert.ok(recovered[0].paybackStep>=2&&recovered[0].paybackStep<=32)
+    const observed=frames.indexOf(recovered[0]),late=recovered[0].paybackStep-first.horizon
+    assert.ok(late>0&&observed+1<frames.length,'这组读数必须实际覆盖比预计更晚的达线场景')
+    for(const [i,f] of frames.entries()){
+      assert.equal(f.mode==='strict',i>observed&&i<=observed+Math.min(late,8),
+        '不能凭尚未回本就调严，也不能在达线后的有限观察期外继续惩罚')
+    }
     assert.ok(frames.some(f=>f.state==='skipped'&&f.reason==='backoff'))
  }else{
     assert.ok(frames.every(f=>f.state!=='projected'))

@@ -264,6 +264,7 @@ impl Phase {
         state: &State,
         plan: &Plan,
         changes: &[Candidate],
+        recall: Option<f64>,
     ) -> Result<()> {
         let Some(snapshot) = &self.previous else {
             return Ok(());
@@ -313,6 +314,11 @@ impl Phase {
         }
         let summary = note["summary"].as_str().ok_or(STALE)?;
         let planned = changes.iter().map(|c| c.seq).collect::<HashSet<_>>();
+        self.advice.read_reserve = crate::policy::recall_reserve(
+            recall,
+            plan.estimate,
+            q.window.unwrap_or_default().max(0) as usize,
+        );
         self.selected = cost::choose(
             q,
             cfg,

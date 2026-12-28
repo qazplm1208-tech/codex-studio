@@ -359,25 +359,15 @@ impl Policy {
     }
 }
 
-// B15 只在低压力且近期多次核验不同原件时，保留收益边缘的首次读取。
-// 单次命中、同源翻页、空读及关闭反馈时不动旧门槛；大段和原生截断原件仍走既有路径。
-pub fn keep_recent_read(
-    doc: &Doc,
-    preview: &str,
-    weight: Option<f64>,
-    total: usize,
-    window: usize,
-) -> bool {
-    if !doc.w.read
-        || !doc.fresh
-        || doc.hidden.is_some()
-        || doc.count > 8192
-        || total.saturating_mul(2) >= window
-        || !weight.is_some_and(|v| v.is_finite() && v >= 4.0)
-    {
-        return false;
+// 只增加一次候选方案的回读预算，不按成员重复计算，也不影响任何后续新读取。
+// 零散点查、同源翻页和未命中不足以证明整份新内容值得长期携带。
+pub fn recall_reserve(weight: Option<f64>, total: usize, window: usize) -> usize {
+    if total.saturating_mul(2) >= window {
+        return 0;
     }
-    doc.count.saturating_sub(tokens(preview)) <= 4096
+    weight
+        .filter(|v| v.is_finite() && *v >= 4.0)
+        .map_or(0, |n| (n.min(8.0) * 64.0) as usize)
 }
 
 // 从最新可选的同组连续段向前扩展。超过单段上限时优先只保留可回读的短预览。

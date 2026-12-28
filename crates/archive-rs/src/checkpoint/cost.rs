@@ -178,6 +178,9 @@ pub(super) fn choose(
         .collect::<Vec<_>>();
     report["horizon"] = json!(horizon);
     report["prefixFloor"] = json!(floor);
+    if advice.read_reserve > 0 {
+        report["recallReserve"] = json!(advice.read_reserve);
+    }
 
     let card = Weight::checkpoint(&q.model);
     let summary_tokens = tokens(summary).max(units(summary) / 2);
@@ -238,7 +241,7 @@ pub(super) fn choose(
         // 从最早变化的位置计算整个后缀，包含中间未修改的用户文字、工具调用和最后几步。
         // 即使高压也计入摘要输出、回填、可能的回读和重新建立缓存的额外开销。
         let rewrite = total - prefix - saved;
-        let reread = (saved / 24 + 96).min(1500) as f64 * card.input;
+        let reread = ((saved / 24 + 96).min(1500) + advice.read_reserve) as f64 * card.input;
         let expense = (card.input - 1.0).max(0.0) * rewrite as f64 + handoff + reread;
         let net = (saved * horizon) as f64 - margin * expense * advice.margin();
         if saved >= min_gain && net <= 0.0 && (saved * horizon) as f64 > margin * expense {

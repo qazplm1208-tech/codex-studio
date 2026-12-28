@@ -26,6 +26,7 @@ pub(super) struct Advice {
     pub(super) backoff: u32,
     pub(super) hot: bool,
     pub(super) mode: Mode,
+    pub(super) read_reserve: usize,
 }
 
 impl Advice {
@@ -82,6 +83,7 @@ impl Feedback {
             && f.output <= 1_000_000_000
             && f.rewrite <= 1_000_000_000
             && plan.previous == Some(f.input as usize)
+            && !(f.recovered && f.projected)
             && q.budget["anchor"]["input"] == f.input)
             .then_some(f)
     }
@@ -93,10 +95,11 @@ struct Observations {
     samples: u8,
     hot: u8,
     penalty: u8,
+    follow: Option<(u32, u32)>,
 }
 
 impl Observations {
-    fn update(&mut self, signal: Option<Feedback>) {
+    fn update(&mut self, signal: Option<Feedback>, state: &State) {
         let Some(f) = signal else {
             *self = Self::default();
             return;
@@ -114,15 +117,32 @@ impl Observations {
         } else {
             0
         };
-        // 首次折叠后的实际非缓存量远超预估后缀时，暂时要求更高的净收益。
-        // 这是局部风险信号，不把同批新工作的开销全部归到这次折叠名下。
-        self.penalty = if f.recovered {
-            0
-        } else if f.projected && f.input - f.cached > 2 * f.rewrite + 4096 {
-            8
-        } else {
-            self.penalty.saturating_sub(1)
-        };
+        // 仅首次确实跨过估算回收线、且全程连续的反馈可以证明原预测偏短。
+        // 尚在观察、单帧未命中偏高、层已撤销或缺失读数都不推断亏损。
+        self.penalty = self.penalty.saturating_sub(1);
+        let active = state.last["phase"]["carried"]
+            .as_u64()
+            .is_some_and(|n| n > 0);
+        if !active {
+            self.follow = None;
+        } else if f.projected {
+            self.follow = state.last["checkpoint"]["horizon"]
+                .as_u64()
+                .filter(|n| (1..=16).contains(n))
+                .map(|n| (f.sequence, n as u32));
+        } else if f.recovered {
+            if let Some((start, horizon)) = self.follow.take() {
+                let steps = f.sequence.saturating_sub(start);
+                if (2..=32).contains(&steps) {
+                    self.penalty = steps.saturating_sub(horizon).min(8) as u8;
+                }
+            }
+        } else if self
+            .follow
+            .is_some_and(|(start, _)| f.sequence.saturating_sub(start) >= 32)
+        {
+            self.follow = None;
+        }
     }
 }
 
@@ -185,14 +205,16 @@ impl Ledger {
                 ..Self::default()
             };
         }
-        self.measurements
-            .update(Feedback::read(q, cfg, plan).filter(|f| {
+        self.measurements.update(
+            Feedback::read(q, cfg, plan).filter(|f| {
                 let applied = state.last["checkpoint"]["count"]
                     .as_u64()
                     .is_some_and(|n| n > 0);
                 f.projected == applied
                     && (!applied || state.last["checkpoint"]["rewrite"] == f.rewrite)
-            }));
+            }),
+            state,
+        );
         // 高压、人工整理、换轮都不等待。这里没有修改原生自动压缩或当前工具请求。
         let hard = state.force
             || q.window
