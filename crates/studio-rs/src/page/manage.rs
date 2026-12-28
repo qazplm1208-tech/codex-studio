@@ -466,8 +466,9 @@ fn render_revisions(data: &V) -> String {
         };
         let mut action =
             json!({"call":"studio_revision","args":{"id":item["id"],"enabled":!enabled}});
-        if enabled && id == "F01" {
-            action["confirm"] = json!([
+        if id == "F01" {
+            // 重新开启后无需重绘即可再次确认关闭。旧窗口只识别 confirm。
+            action[if enabled { "confirm" } else { "confirmOff" }] = json!([
                 "关闭左侧的 Studio 入口？",
                 format!(
                     "完全退出应用和托盘再打开后，此设置页也会隐藏。\n{}",
@@ -530,7 +531,9 @@ fn timing_does_not_mislabel_the_active_switch() {
     assert!(html.contains("局部柔和过渡。</p>"));
 }
 pub fn settings_page(ctx: &App) -> Res<String> {
-    let data = operations::preferences(ctx)?;
+    // 快捷入口只用工具名，不需要完整设置协议里的额度警告和路由统计。
+    let values = ctx.config()?;
+    let data = &*settings::PREFS;
     let mut out = heading(
         "Studio 设置",
         "更改即保存。引擎相关设置在下一次请求或重新打开会话时生效。",
@@ -556,7 +559,7 @@ pub fn settings_page(ctx: &App) -> Res<String> {
             }
             let key = string(&item["property"]);
             let spec = &data["schema"]["properties"][key];
-            let value = &data["values"][key];
+            let value = &values[key];
             let title = text(&spec["title"]);
             let desc = text(&spec["description"]);
             let mut action =
@@ -640,7 +643,7 @@ pub fn settings_page(ctx: &App) -> Res<String> {
         )),
         "",
     );
-    if let Some(m) = data.get("memory") {
+    if let Some(m) = operations::memory_record(monitor::settings_memory(ctx)) {
         out += &note(
             &format!(
                 "上次空闲内存整理：{} · {} 个进程。",

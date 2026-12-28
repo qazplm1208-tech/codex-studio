@@ -3,19 +3,26 @@ use crate::{
     App, Res, V, VERSION, flag, history, jobs, json, monitor, now, settings, string, usage,
 };
 
-pub fn preferences(ctx: &App) -> Res<V> {
-    let values = ctx.config()?;
-    let mut data = settings::visible(&values);
-    let grade = monitor::quota(ctx, &values, now());
-    let last = monitor::brief(ctx, &values);
-    let memory = monitor::mark(ctx, "memoryLast");
+pub(crate) fn memory_record(memory: V) -> Option<V> {
     if memory["state"] == "trimmed"
         && memory["at"]
             .as_i64()
             .is_some_and(|t| (1..1i64 << 53).contains(&t))
     {
         let count = |k: &str| memory[k].as_u64().filter(|n| *n < 1 << 44).unwrap_or(0);
-        data["memory"] = json!({"state":"trimmed","at":memory["at"],"trimmed":count("trimmed").min(2),"before":count("before"),"after":count("after")})
+        Some(json!({"state":"trimmed","at":memory["at"],"trimmed":count("trimmed").min(2),"before":count("before"),"after":count("after")}))
+    } else {
+        None
+    }
+}
+
+pub fn preferences(ctx: &App) -> Res<V> {
+    let values = ctx.config()?;
+    let mut data = settings::visible(&values);
+    let grade = monitor::quota(ctx, &values, now());
+    let last = monitor::brief(ctx, &values);
+    if let Some(memory) = memory_record(monitor::mark(ctx, "memoryLast")) {
+        data["memory"] = memory;
     }
     let caution = flag(&grade["low"]) || (flag(&values["autoProbe"]) && flag(&grade["blocked"]));
     for section in data["layout"].as_array_mut().into_iter().flatten() {
@@ -143,7 +150,15 @@ pub fn sidebar_call(ctx: &App, name: &str, a: &V) -> Res<V> {
         return crate::appearance::sidebar(ctx, a);
     }
     if name == "studio_revision" {
-        return crate::revisions::sidebar(ctx, a);
+        let mut result = crate::revisions::sidebar(ctx, a)?;
+        if a["id"] == "F03" {
+            result["feedbackEntry"] = if flag(&a["enabled"]) {
+                json!(crate::page::feedback_entry(false))
+            } else {
+                json!("")
+            };
+        }
+        return Ok(result);
     }
     #[cfg(feature = "storage")]
     if matches!(name, "studio_open" | "studio_continue") {

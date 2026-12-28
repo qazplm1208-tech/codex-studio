@@ -305,6 +305,29 @@ mod tests {
         assert_eq!(after, before);
     }
     #[test]
+    #[cfg(feature = "storage")]
+    fn settings_updates_keep_confirmation_and_return_the_feedback_entry_locally() {
+        let (_temp, app) = fixture();
+        let update = |id: &str, enabled: bool| {
+            crate::operations::sidebar_call(
+                &app,
+                "studio_revision",
+                &json!({"id":id,"enabled":enabled}),
+            )
+            .unwrap()
+        };
+        let controls = || crate::page::revision_controls(&app);
+        assert!(controls().contains("&quot;confirm&quot;:[&quot;关闭左侧的 Studio 入口"));
+        assert!(update("F01", false).get("feedbackEntry").is_none());
+        assert!(controls().contains("&quot;confirmOff&quot;:[&quot;关闭左侧的 Studio 入口"));
+        assert_eq!(update("F03", false)["feedbackEntry"], "");
+        let shown = update("F03", true);
+        assert_eq!(shown["feedbackEntry"], crate::page::feedback_entry(false));
+        assert_eq!(shown["items"].as_array().unwrap().len(), 18);
+        assert!(!enabled(&app, "F01"));
+        assert!(enabled(&app, "F03"));
+    }
+    #[test]
     fn invalid_or_busy_settings_are_not_rewritten() {
         let (_temp, app) = fixture();
         let original = fs::read(app.prefs()).unwrap();

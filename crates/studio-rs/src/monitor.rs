@@ -11,7 +11,7 @@ use std::{
     collections::HashMap,
     fs::File,
     io::{Read, Seek, SeekFrom},
-    path::Path,
+    path::{Path, PathBuf},
     time::Duration,
 };
 // 单个桌面宿主只启动一个维护时钟。跨进程仍通过原有本机租约排重。
@@ -39,9 +39,7 @@ const MESSAGE: &str = "路由存储暂时不可用。";
 pub fn watch(s: &V) -> bool {
     flag(&s["usageStats"]) && flag(&s["routeMonitor"])
 }
-fn db(ctx: &App) -> Res<Connection> {
-    let dir = ctx.live().join("routing-v1");
-    mkdir(&dir)?;
+fn checked_path(ctx: &App, dir: &Path) -> Res<PathBuf> {
     let name = format!("{}.sqlite", &digest(normalized(&ctx.home))[..24]);
     for ext in ["", "-wal", "-shm", "-journal"] {
         let f = dir.join(format!("{name}{ext}"));
@@ -49,7 +47,12 @@ fn db(ctx: &App) -> Res<Connection> {
             return Err("路由记录路径异常。".into());
         }
     }
-    let conn = Connection::open(dir.join(name)).map_err(|_| MESSAGE)?;
+    Ok(dir.join(name))
+}
+fn db(ctx: &App) -> Res<Connection> {
+    let dir = ctx.live().join("routing-v1");
+    mkdir(&dir)?;
+    let conn = Connection::open(checked_path(ctx, &dir)?).map_err(|_| MESSAGE)?;
     conn.execute_batch("PRAGMA trusted_schema=OFF;PRAGMA busy_timeout=800;PRAGMA journal_mode=WAL;PRAGMA synchronous=NORMAL;
  CREATE TABLE IF NOT EXISTS marks(k TEXT PRIMARY KEY,v TEXT NOT NULL) WITHOUT ROWID;
  CREATE TABLE IF NOT EXISTS samples(id TEXT PRIMARY KEY,at INTEGER NOT NULL,scheduled INTEGER NOT NULL,model TEXT NOT NULL,effort TEXT NOT NULL,seed INTEGER NOT NULL,version TEXT NOT NULL,reply TEXT) WITHOUT ROWID;
@@ -90,6 +93,20 @@ pub fn mark(ctx: &App, k: &str) -> V {
         return V::Null;
     }
     db(ctx).ok().map(|c| get(&c, k)).unwrap_or_default()
+}
+/// 设置页只显示上次整理记录。库不存在时不建库，被占用时不等锁，下次读页再取。
+pub(crate) fn settings_memory(ctx: &App) -> V {
+    let read = || -> Res<V> {
+        let dir = ctx.live().join("routing-v1");
+        if !dir.is_dir() {
+            return Ok(V::Null);
+        }
+        crate::guard(&dir)?;
+        let conn = history::open_ro(&checked_path(ctx, &dir)?)?;
+        conn.busy_timeout(Duration::ZERO).map_err(|_| MESSAGE)?;
+        Ok(get(&conn, "memoryLast"))
+    };
+    read().unwrap_or_default()
 }
 pub fn replace_mark(ctx: &App, k: &str, apply: impl FnOnce(&V) -> Option<V>) -> Res<bool> {
     tx(ctx, |db| {
@@ -800,6 +817,54 @@ pub fn periodic(ctx: &App, time: i64) -> Res<()> {
 mod tests {
     use super::*;
     use std::io::Write;
+    #[test]
+    fn settings_reads_only_the_visible_record_without_creating_a_route_database() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().to_owned();
+        let app = App {
+            root: root.clone(),
+            store: root.join("data"),
+            local: root.clone(),
+            home: root.join("home"),
+            sqlite: root,
+        };
+        crate::save(app.prefs(), &json!({"autoProbe":false,"usageStats":true})).unwrap();
+        let dir = app.live().join("routing-v1");
+        mkdir(&dir).unwrap();
+        let view = || crate::page::render(&app, "settings", &json!({})).unwrap();
+        let empty = view();
+        assert_eq!(string(&empty["html"]).matches("class=\"row\"").count(), 41);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        let c = db(&app).unwrap();
+        // 保持写连接打开，验证尚未回写主库的 WAL 中也能读到刚提交的记录。
+        set(&c, "scheduled", &json!({"at":now(),"known":2,"total":3})).unwrap();
+        set(
+            &c,
+            "memoryLast",
+            &json!({"state":"trimmed","at":now(),"trimmed":999,"unknown":"不显示的字段"}),
+        )
+        .unwrap();
+        let page = view();
+        let html = string(&page["html"]);
+        assert!(html.contains("上次空闲内存整理") && html.contains("2 个进程"));
+        assert!(!html.contains("不显示的字段") && !html.contains("2 / 3 条有返回标识"));
+        let full = crate::operations::call(&app, "studio_settings_read", &json!({})).unwrap();
+        assert!(full["layout"].to_string().contains("2 / 3 条有返回标识"));
+        assert_eq!(full["memory"]["trimmed"], 2);
+        c.execute_batch("PRAGMA journal_mode=DELETE;BEGIN EXCLUSIVE;")
+            .unwrap();
+        assert_eq!(view(), empty);
+        let saved = crate::operations::call(
+            &app,
+            "studio_settings_update",
+            &json!({"set":{"dynamicBudget":false}}),
+        )
+        .unwrap();
+        assert_eq!(saved["values"]["dynamicBudget"], false);
+        assert_eq!(app.config().unwrap()["dynamicBudget"], false);
+        c.execute_batch("ROLLBACK").unwrap();
+        assert!(string(&view()["html"]).contains("上次空闲内存整理"));
+    }
     #[test]
     fn quota_and_clock() {
         let dir = tempfile::tempdir().unwrap();
