@@ -390,11 +390,12 @@ impl Vault {
     }
 
     pub fn total_bytes(&self) -> Result<usize> {
-        Ok(self
+        Ok((self
             .db
             .prepare_cached("SELECT (SELECT COALESCE(SUM(bytes),0) FROM archive) + (SELECT COALESCE(SUM(length(body)),0) FROM task_cards)")?
             .query_row([], |r| r.get::<_, i64>(0))?
             .max(0) as usize)
+            .saturating_add(self.evidence_bytes()?))
     }
 
     pub fn by_id(&self, thread: &str, id: &str, digest: &str) -> Result<Option<Record>> {
