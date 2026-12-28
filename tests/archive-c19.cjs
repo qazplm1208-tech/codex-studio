@@ -16,11 +16,30 @@ recordTestProgram(before)
 const thread = 'qa_archive_upgrade_029'
 const prefs = {mode:'hybrid',midTurn:false,deduplicate:false,earlyPreview:true,ingressMinTokens:0}
 const marker = 'SYNTH_PRIVATE_LABEL_2104'
-const segment = '回读编号🌙'.repeat(5330)
+const segment = '回读编号🌙'.repeat(13333)
 const needle = marker+' 9007199254740993 0.0100 ms'
 const original = i => '第'+i+'批\n'+segment+needle+'\n结束'+i
 const ids = []
 const list = () => lab.request({type:'list',thread})
+
+// 比较同一原件：从第 1 页开始，累加到模型第一次能看到完整证据为止。
+async function toHit() {
+  let offset = 1, column = 1, bytes = 0, seen = ''
+  for (let pages=1; pages<=16; pages++) {
+    const packet = await lab.request({type:'archive',thread,turn:'locator',
+      arguments:{action:'read',target:ids[0],query:marker,offset,column}})
+    const page = unpack(packet)
+    bytes += Buffer.byteLength(packet.archive)
+    seen += page.text.replace(/^L2  /,'')
+    if (seen.includes(needle) || page.hit?.text.includes(needle)) {
+      return {pages,bytes}
+    }
+    assert.ok(page.nextOffset && page.nextColumn>column,'查询在命中前中断')
+    offset = page.nextOffset
+    column = page.nextColumn
+  }
+  assert.fail('翻页仍未命中')
+}
 async function write(i) {
   const text = original(i)
   const row = {id:'record_'+i,index:0,group:1,round:1,name:'read_file',read:true,
@@ -57,7 +76,12 @@ async function run() {
   try {
     await reopen(before)
     await write(0)
+    const prior = await toHit()
     await reopen(now)
+    const current = await toHit()
+    assert.equal(current.pages,1)
+    assert.ok(current.bytes<=2048,'只为定位远端命中，不应附带无关的整页行首')
+    assert.ok(prior.pages>1 && current.bytes<prior.bytes)
     await write(1)
     await reopen(before)
     await write(2)
@@ -68,6 +92,7 @@ async function run() {
     assert.equal(seen.length,3)
     assert.ok(seen.every(x=>!Buffer.from(x.payload).includes(Buffer.from(marker))),'原件必须保持加密')
     console.log('c19 → 本版 → c19 → 本版：三份合成原件逐字吻合、按版本回读、线程隔离通过。')
+    console.log(JSON.stringify({命中列:segment.length+1,旧版:prior,本版:current,口径:'读到完整证据所需页数和 UTF-8 回执字节数'}))
   } finally {
     await lab.close()
   }
