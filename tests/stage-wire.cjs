@@ -39,6 +39,9 @@ async function projection(remaining,scenario='normal'){
  const calls=[],frames=[],before=[]
  let original,refs,point,firstBytes,nextBytes,decision,key
  const receipts=await play({variant,prompt,ws,config:['model_context_window=872000','model_auto_compact_token_limit=700000'],
+  // 这里只重放 c19 的动态 read_file 固定工件，不把同名第三方工具当作内置读取。
+  // B17 默认开启的内置命令全链路另见 stage-economics.cjs。
+  prefs:{studioRevisions:{B17:false}},
   dynamicTools:[schema],meter:n=>({input_tokens:90000+n*700,input_tokens_details:{cached_tokens:0},output_tokens:36,total_tokens:90036+n*700}),
   prepare(d){fs.writeFileSync(path.join(d.cwd,'下一步.txt'),'NEXT_STAGE_MARKER',{flag:'wx'})},
   answer(q,b){
@@ -255,8 +258,9 @@ async function child(fork,budget){
 // 同一子会话先继承一份长结果，再自己读到相同文本。只允许后者参与子预算。
 async function ownership(){
  let parent,master=0,worker=0,done=false,original,ref
- const prefs={studioRevisions:{B11:false,B12:true}}
- await play({variant,extra,prefs,prompt,answer:answer(source),dynamicTools:[schema],
+ // 只关闭旧动态样例的来源判定，保留 B12 的继承边界与原件断言。
+ const prefs={studioRevisions:{B11:false,B12:true,B17:false}}
+ const audit=await play({variant,extra,prefs,prompt,answer:answer(source),dynamicTools:[schema],
   config:['model_context_window=872000','model_auto_compact_token_limit=700000'],
   meter:()=>({input_tokens:63000,input_tokens_details:{cached_tokens:0},output_tokens:36,total_tokens:63036})
  },async(p,n,d,h)=>{
@@ -297,6 +301,14 @@ async function ownership(){
   }catch(e){done=true;throw e}
  })
  assert.ok(master>=4&&worker>=11)
+ const dir=path.join(audit.folder,'live-compact/usage-v1')
+ const rows=fs.readdirSync(dir).filter(x=>x.endsWith('.jsonl')).flatMap(x=>
+   fs.readFileSync(path.join(dir,x),'utf8').trim().split(/\r?\n/).filter(Boolean).map(JSON.parse))
+ const changes=rows.filter(r=>r.cache?.budget?.phase?.state==='projected')
+ assert.equal(changes.length,1,'一次子线程缩短只能登记一次')
+ assert.equal(changes[0].role,'agent','子线程的缩短被计入了主会话')
+ assert.equal(changes[0].cache.budget.phase.count,changes[0].cache.budget.checkpointCount)
+ assert.ok(!rows.some(r=>r.role==='main'&&r.cache?.budget?.phase),'主会话关闭 B11 时不能借用子线程的阶段数据')
 }
 async function run(){
  const folded=await projection('long')
