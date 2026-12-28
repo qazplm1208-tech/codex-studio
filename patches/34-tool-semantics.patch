@@ -10,18 +10,33 @@ diff --git a/codex-rs/core/src/studio_compact.rs b/codex-rs/core/src/studio_comp
 
  fn worker(t: &TurnContext) -> bool {
      matches!(t.session_source, SessionSource::SubAgent(
-@@ -748,7 +750,9 @@
+@@ -611,6 +613,7 @@
+     round: u32,
+     prefix: i64,
+     read: bool,
++    verified: bool,
+     failed: bool,
+     #[serde(serialize_with = "signature")]
+     signature: Uuid,
+@@ -747,8 +750,15 @@
+     book.attempt(&t.sub_id,action);
      let prefix = base.len().div_ceil(4);
      // 没有可投影的工具输出时，不再为整个历史重复估算长度。
-     if !items.iter().any(|item|result(item).is_some()) {return;}
+-    if !items.iter().any(|item|result(item).is_some()) {return;}
 -    let mut calls: HashMap<&str, (&str, bool, bool, u32, &str)> = HashMap::new();
++    if !items.iter().any(|item|result(item).is_some()) {book.2.no_restore(); return;}
 +    // 未知或失败操作必须整段排除；仅置 read=false 仍可能触发通用去重和阶段折叠。
 +    let strict = crate::studio_usage::options().is_none_or(|cfg| crate::studio_usage::revision(&cfg, "B17"));
++    if strict && !worker(t) {
++        book.2.replay(thread,items,projection).await;
++    } else {
++        book.2.no_restore();
++    }
 +    let mut calls: HashMap<&str, (&str, bool, bool, u32, &str, usize)> = HashMap::new();
      let mut ids = HashSet::new();
      let (mut group, mut round, mut total, mut size) = (0u32,0u32,prefix as i64,0usize);
      let mut new_step = true;
-@@ -765,7 +769,7 @@
+@@ -765,7 +775,7 @@
              | ResponseItem::CustomToolCall { call_id, name, input: arguments, .. } => {
                  if new_step { round = round.saturating_add(1); new_step = false; }
                  let skip = inherited.get(i) == Some(&true) || excluded(name,arguments);
@@ -30,7 +45,7 @@ diff --git a/codex-rs/core/src/studio_compact.rs b/codex-rs/core/src/studio_comp
                  if calls.insert(call_id,v).is_some() { return; }
              }
              _ => {
-@@ -774,7 +778,8 @@
+@@ -774,7 +784,8 @@
                  }
                  if inherited.get(i) == Some(&true) { continue; }
                  let Some((id,value)) = result(item) else { continue };
@@ -40,6 +55,15 @@ diff --git a/codex-rs/core/src/studio_compact.rs b/codex-rs/core/src/studio_comp
                  if id.is_empty() { continue; }
                  let Some(parts) = selected_parts(&value.body,Some(name)) else { continue };
                  let Some(&(first,_)) = parts.first() else { continue };
+@@ -794,7 +805,7 @@
+                         &Uuid::NAMESPACE_OID, format!("{name}\0{arguments}\0{slot}").as_bytes(),
+                     ).simple().to_string();
+                     rows.push(Row { index: rows.len(), id, name, group, round:no, prefix:at, source,
+-                        failed:false, read, signature:sig, send:None, inline:None, bytes:text.len(), item:i, slot, text });
++                        failed:false, read, verified:strict, signature:sig, send:None, inline:None, bytes:text.len(), item:i, slot, text });
+                 }
+             }
+         }
 diff --git a/codex-rs/core/src/studio_budget.rs b/codex-rs/core/src/studio_budget.rs
 --- a/codex-rs/core/src/studio_budget.rs
 +++ b/codex-rs/core/src/studio_budget.rs
@@ -63,11 +87,23 @@ diff --git a/codex-rs/core/src/tools/registry.rs b/codex-rs/core/src/tools/regis
          mut invocation: ToolInvocation,
          call_state: Option<Arc<ToolCallState>>,
      ) -> Result<AnyToolResult, FunctionCallError> {
-+        let studio_attempt = crate::studio_compact::semantics::Attempt::start(&invocation).await;
++        let mut studio_attempt = crate::studio_compact::semantics::Attempt::start(&invocation).await;
          // Standalone dispatch has no outer task to reserve the ID for it.
          let standalone;
          let reservation = if let Some(state) = &call_state {
-@@ -1128,6 +1129,7 @@
+@@ -1053,7 +1054,10 @@
+                 log_payload.as_ref(),
+                 &tool_result_tags,
+                 &extra_trace_fields,
+-                || handle_any_tool(registered_tool, invocation.clone(), call_state.as_deref()),
++                || crate::studio_compact::semantics::observed(
++                    &mut studio_attempt,
++                    handle_any_tool(registered_tool, invocation.clone(), call_state.as_deref()),
++                ),
+                 |result| {
+                     (
+                         result.result.log_output(),
+@@ -1128,6 +1132,7 @@
                  Ok(result)
              }
              Ok(mut result) => {
@@ -75,7 +111,7 @@ diff --git a/codex-rs/core/src/tools/registry.rs b/codex-rs/core/src/tools/regis
                  if let Some(outcome) = post_tool_use_outcome {
                      if outcome.should_block {
                          let message = outcome.feedback_message.unwrap_or_else(|| {
-@@ -1148,6 +1150,10 @@
+@@ -1148,6 +1153,10 @@
                      }
                  }
                  tool.on_tool_result_accepted(&invocation, result.result.as_ref());
@@ -86,11 +122,23 @@ diff --git a/codex-rs/core/src/tools/registry.rs b/codex-rs/core/src/tools/regis
                  let status = if success {
                      ExecutionStatus::Completed
                  } else {
+diff --git a/codex-rs/core/src/tools/handlers/unified_exec/exec_command.rs b/codex-rs/core/src/tools/handlers/unified_exec/exec_command.rs
+--- a/codex-rs/core/src/tools/handlers/unified_exec/exec_command.rs
++++ b/codex-rs/core/src/tools/handlers/unified_exec/exec_command.rs
+@@ -313,6 +313,8 @@
+                     /*inc*/ 1,
+                     &tags,
+                 );
++                // 记录本次实际退出状态，不改变审批、执行事件、返回内容或遥测。
++                crate::studio_compact::semantics::terminal(response.exit_code, response.process_id.is_some());
+                 Ok(boxed_tool_output(response))
+             }
+             Err(UnifiedExecError::Cancelled) => Ok(aborted()),
 diff --git a/codex-rs/core/src/studio_semantics.rs b/codex-rs/core/src/studio_semantics.rs
 new file mode 100644
 --- /dev/null
 +++ b/codex-rs/core/src/studio_semantics.rs
-@@ -0,0 +1,368 @@
+@@ -0,0 +1,732 @@
 +//! 投影分类只描述本机实际运行过的工具，不向审批或沙箱提供任何授权。
 +//! 每个会话只保留调用标识的短指纹、数量和完成状态。未完成、未知或混合调用不进入缩写路径。
 +use crate::tools::context::{ToolCallSource, ToolInvocation, ToolPayload};
@@ -133,7 +181,10 @@ new file mode 100644
 +}
 +
 +#[derive(Default)]
-+pub(crate) struct Ledger(Mutex<HashMap<Key, State>>);
++pub(crate) struct Ledger(
++    Mutex<HashMap<Key, State>>,
++    Mutex<Option<std::collections::HashSet<Uuid>>>,
++);
 +impl Ledger {
 +    fn start(&self, id: Key) -> Option<()> {
 +        let mut map = self.0.lock().ok()?;
@@ -228,7 +279,45 @@ new file mode 100644
 +}
 +
 +// 此处只认有限的只读语法。复杂管道、外部解释器、动态求值、重定向及未知选项一律保留原结果。
++fn selection(tail: &str) -> bool {
++    let mut words = tail.split_ascii_whitespace();
++    if !words
++        .next()
++        .is_some_and(|w| w.eq_ignore_ascii_case("Select-Object"))
++    {
++        return false;
++    }
++    let number =
++        |v: Option<&str>| v.is_some_and(|v| v.len() <= 8 && v.bytes().all(|c| c.is_ascii_digit()));
++    let option = |v: Option<&str>| match v.map(str::to_ascii_lowercase).as_deref() {
++        Some("-first") => 1,
++        Some("-skip") => 2,
++        Some("-last" | "-skiplast" | "-index") => 3,
++        _ => 0,
++    };
++    let first = option(words.next());
++    if first == 0 || !number(words.next()) {
++        return false;
++    }
++    let Some(second) = words.next() else {
++        return true;
++    };
++    matches!((first, option(Some(second))), (1, 2) | (2, 1))
++        && number(words.next())
++        && words.next().is_none()
++}
++
 +fn safe_script(raw: &str) -> bool {
++    if raw.len() > 4096 || raw.chars().any(char::is_control) {
++        return false;
++    }
++    // 唯一支持的管道是单个数字切片；不把传入参数再交给 shell 展开。
++    if let Some((left, right)) = raw.split_once('|') {
++        return selection(right) && command(left);
++    }
++    command(raw)
++}
++fn command(raw: &str) -> bool {
 +    if raw.is_empty()
 +        || raw.len() > 4096
 +        || raw
@@ -429,6 +518,7 @@ new file mode 100644
 +// 在执行前登记尝试次数，只有完整执行、通过后置钩子且未取消时核销。
 +// 在任意早退路径或异步取消时，未核销的尝试自动使整个单元失去缩写资格。
 +pub(crate) struct Attempt {
++    terminal_ok: bool,
 +    meter: Arc<crate::studio_diagnostics::Meter>,
 +    id: Key,
 +}
@@ -449,13 +539,335 @@ new file mode 100644
 +        };
 +        let meter = invocation.session.studio_meter().await;
 +        meter.budget().2.start(id)?;
-+        Some(Self { meter, id })
++        Some(Self {
++            meter,
++            id,
++            terminal_ok: invocation.tool_name.name != "exec_command",
++        })
 +    }
 +    pub(crate) fn finish(self, invocation: &ToolInvocation, builtin: bool) {
 +        let read = builtin
++            && self.terminal_ok
 +            && !invocation.cancellation_token.is_cancelled()
 +            && invocation.tool_name.is_default_namespace()
 +            && matches!(&invocation.payload,ToolPayload::Function{arguments} if operation_text(&invocation.tool_name.name,arguments));
 +        self.meter.budget().2.finish(self.id, read);
++    }
++}
++
++// 终端的通用日志成功仅说明调用返回，不能证明命令退出或成功执行。
++// 凭证随当前处理器的 Future 绑定，取消、子任务和相邻命令都不会泄漏成功状态。
++tokio::task_local! { static FINISHED: std::cell::Cell<bool>; }
++
++pub(crate) async fn observed<T>(
++    attempt: &mut Option<Attempt>,
++    future: impl std::future::Future<Output = T>,
++) -> T {
++    let Some(record) = attempt.as_mut().filter(|r| !r.terminal_ok) else {
++        return future.await;
++    };
++    FINISHED
++        .scope(std::cell::Cell::new(false), async move {
++            let result = future.await;
++            record.terminal_ok = FINISHED.with(std::cell::Cell::get);
++            result
++        })
++        .await
++}
++pub(crate) fn terminal(exit: Option<i32>, running: bool) {
++    let _ = FINISHED.try_with(|ok| ok.set(!running && exit == Some(0)));
++}
++
++#[cfg(test)]
++mod checks {
++    use super::*;
++    #[test]
++    fn reads_only() {
++        for cmd in [
++            "Get-Content -Encoding UTF8 '示例.txt' | Select-Object -Skip 1 -First 8",
++            "rg -n pattern dir | Select-Object -First 10",
++            "rg -n test .",
++            "Get-ChildItem -File",
++            "Get-Item x",
++            "Get-Content file.txt",
++            "git status --short",
++            "Get-Content a | Select-Object -Last 1",
++        ] {
++            assert!(safe_script(cmd), "未正确识别 {cmd}");
++        }
++    }
++    #[test]
++    fn no_dynamic_or_write() {
++        for cmd in [
++            "Get-Content file > dest",
++            "Get-Content file && echo y",
++            "Write-Output 'cat a'",
++            "Get-Content a | Select-Object -First 1 -Property X",
++            "Get-Content a | Select-Object -Index $i",
++            "Get-Content a | Select-Object -First $(echo 1)",
++            "Get-Content a | Select-Object -Skip -2",
++            "Get-Content a | Select-Object -First 2; Set-Content x ok",
++            "Get-Content a | Select-Object -First 2 | Out-File y",
++            "rg --pre bad p file",
++            "git diff --output=file",
++            "rg -n test dir | Select-Object -First 1 -First 2",
++            "cat a > $null",
++            "cat a | Select-Object -First 1.2",
++            "Get-Content a | Select-Object -First +1",
++            "Get-Content a | Select-Object -First １",
++            "Get-Content a | Where-Object { wait }",
++            "Get-Content a | Select-Object -Skip 1 -Last 1",
++            "Get-Content a | Select-Object -Skip 3 -First 2 > target",
++            "Get-Content a | Select-Object -First 1\nWrite-Output x",
++            "Get-Content x |",
++            "Get-Content 'malformed | Select-Object -First 1",
++        ] {
++            assert!(!safe_script(cmd), "不应识别 {cmd}");
++        }
++    }
++    #[test]
++    fn every_action() {
++        let mut s = State::default();
++        assert!(!s.usable());
++        s.begin(true);
++        s.complete(true);
++        assert!(s.usable());
++        s.begin(true);
++        assert!(!s.usable());
++        s.complete(false);
++        assert!(!s.usable());
++        s.begin(true);
++        s.complete(true);
++        assert!(!s.usable());
++        assert!(operation(
++            "exec_command",
++            &serde_json::json!({"cmd":"Get-Content x"})
++        ));
++        assert!(!operation(
++            "exec_command",
++            &serde_json::json!({"cmd":"Get-Content x","sandbox_permissions":"require_escalated"})
++        ));
++        assert!(!operation(
++            "read_file",
++            &serde_json::json!({"path":"x","mode":"write"})
++        ));
++        assert!(!operation(
++            "mcp__unknown__read_file",
++            &serde_json::json!({"path":"x"})
++        ));
++    }
++}
++
++// 首轮只能查询已在另一个进程核实过、且本轮没有执行记录的旧结果。
++// 运行时仅保留命中编号的指纹，不留原文。后续请求不会再扫描未命中的旧数据。
++#[derive(serde::Serialize)]
++struct Probe<'a> {
++    index: usize,
++    id: String,
++    name: &'a str,
++    source: String,
++    signature: String,
++    read: bool,
++    bytes: usize,
++    #[serde(skip)]
++    item: usize,
++    #[serde(skip)]
++    slot: usize,
++}
++#[derive(serde::Serialize)]
++struct Lookup<'a> {
++    #[serde(rename = "type")]
++    kind: &'static str,
++    thread: &'a str,
++    wire: u8,
++    rows: &'a [Probe<'a>],
++}
++
++impl Ledger {
++    pub(super) fn no_restore(&self) {
++        if let Ok(mut cache) = self.1.lock() {
++            cache.get_or_insert_with(Default::default);
++        }
++    }
++    fn collect<'a>(&self, items: &'a [ResponseItem]) -> Option<Vec<Probe<'a>>> {
++        use sha2::{Digest, Sha256};
++        let allowed = self
++            .1
++            .lock()
++            .ok()?
++            .replace(std::collections::HashSet::new());
++        if allowed.as_ref().is_some_and(|ids| ids.is_empty()) {
++            return None;
++        }
++        let end = items
++            .iter()
++            .rposition(crate::context_manager::is_user_turn_boundary)?;
++        if end == 0 || end > 32768 {
++            return None;
++        }
++        let mut inputs = HashMap::new();
++        let mut emitted = std::collections::HashSet::new();
++        let mut queries = Vec::new();
++        let mut budget = 8 * 1024 * 1024usize;
++        // 先按实有调用编号筛选，正文只做有限次数摘要。当前用户轮、未完成、已判失败的操作绝不走此路。
++        for (index, item) in items[..end].iter().enumerate() {
++            if let Some((id, origin, name, args)) = call_key(item) {
++                if inputs.insert(id, (origin, name, args)).is_some() {
++                    return None;
++                }
++                continue;
++            }
++            let Some((id, result)) = super::result(item) else {
++                continue;
++            };
++            let Some(&(origin, name, args)) = inputs.get(id) else {
++                continue;
++            };
++            if !emitted.insert(id) {
++                return None;
++            }
++            if super::excluded(name, args)
++                || name.len() > 64
++                || args.len() > 64 * 1024
++                || id.is_empty()
++                || id.len() > 205
++                || !id
++                    .bytes()
++                    .all(|c| c.is_ascii_alphanumeric() || b"_.:@-".contains(&c))
++            {
++                continue;
++            }
++            if !matches!(
++                name,
++                "read_file"
++                    | "read"
++                    | "view"
++                    | "fs_read"
++                    | "grep"
++                    | "grep_files"
++                    | "list_dir"
++                    | "shell"
++                    | "shell_command"
++                    | "exec_command"
++                    | "exec"
++            ) {
++                continue;
++            }
++            if self.0.lock().ok()?.contains_key(&origin) {
++                continue;
++            }
++            if origin.0 {
++                let Some(parts) = super::text_parts(&result.body) else {
++                    continue;
++                };
++                if !parts.first().is_some_and(|v| super::completed(v.1)) {
++                    continue;
++                }
++            } else if !operation_text(name, args) {
++                continue;
++            }
++            let Some(parts) = super::selected_parts(&result.body, Some(name)) else {
++                continue;
++            };
++            let Some(&(first, _)) = parts.first() else {
++                continue;
++            };
++            for (slot, text) in parts {
++                if !(256..=2 * 1024 * 1024).contains(&text.len())
++                    || text.len() > budget
++                    || queries.len() >= 512
++                {
++                    continue;
++                }
++                let block = super::block_id(id, slot, first);
++                let fingerprint = key(false, &block)?.1;
++                if allowed
++                    .as_ref()
++                    .is_some_and(|ids| !ids.contains(&fingerprint))
++                {
++                    continue;
++                }
++                budget -= text.len();
++                let source = Uuid::new_v5(
++                    &Uuid::NAMESPACE_OID,
++                    format!("{name}\0{args}\0{slot}").as_bytes(),
++                )
++                .simple()
++                .to_string();
++                let signature = format!("{:x}", Sha256::digest(text.as_bytes()));
++                queries.push(Probe {
++                    index: queries.len(),
++                    id: block,
++                    name,
++                    source,
++                    signature,
++                    read: true,
++                    bytes: text.len(),
++                    item: index,
++                    slot,
++                });
++            }
++        }
++        (!queries.is_empty()).then_some(queries)
++    }
++    pub(super) async fn replay(
++        &self,
++        thread: &str,
++        items: &mut [ResponseItem],
++        projection: &mut super::Projection,
++    ) {
++        let Some(rows) = self.collect(items) else {
++            return;
++        };
++        let packet = Lookup {
++            kind: "replayReads",
++            wire: 2,
++            thread,
++            rows: &rows,
++        };
++        let Some(bytes) =
++            super::encode(&packet, rows.len() * 290).filter(|p| p.len() <= 256 * 1024)
++        else {
++            return;
++        };
++        let Ok(Some(response)) = tokio::time::timeout(
++            std::time::Duration::from_millis(950),
++            super::exchange(bytes),
++        )
++        .await
++        else {
++            return;
++        };
++        if response.success != Some(true) || response.edits.len() > rows.len() {
++            return;
++        }
++        let mut edits = Vec::new();
++        let mut approved = std::collections::HashSet::new();
++        let mut budget = 1024 * 1024usize;
++        for edit in response.edits {
++            let Some(row) = rows.get(edit.index) else {
++                return;
++            };
++            let Some((_, stamp)) = key(false, &edit.id) else {
++                return;
++            };
++            if edit.id != row.id
++                || edit.text.is_empty()
++                || edit.text.len() >= row.bytes
++                || edit.text.len() > budget
++                || !approved.insert(stamp)
++            {
++                return;
++            }
++            budget -= edit.text.len();
++            edits.push((row.item, row.slot, edit.text));
++        }
++        if let Ok(mut cache) = self.1.lock() {
++            *cache = Some(approved);
++        }
++        drop(rows);
++        for (index, slot, text) in edits {
++            projection.record(items, index, slot, None, super::Change::Preview(text));
++        }
 +    }
 +}

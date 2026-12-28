@@ -13,18 +13,17 @@ diff --git a/codex-rs/core/src/studio_compact.rs b/codex-rs/core/src/studio_comp
 diff --git a/codex-rs/core/src/session/mod.rs b/codex-rs/core/src/session/mod.rs
 --- a/codex-rs/core/src/session/mod.rs
 +++ b/codex-rs/core/src/session/mod.rs
-@@ -5299,6 +5299,10 @@
+@@ -5299,6 +5299,9 @@
          // 读取本机开关不占用会话锁。音频预算替换和无远端检查点的路径仍用原布局。
          let stable_head = !matches!(&installation, CompactedHistoryInstallation::AudioBudget { .. })
              && crate::studio_efficiency::enabled("stableCompactPrefix");
 +        // 开关与模式均在会话锁外读取。音频预算、重置窗口、实时和临时会话不建立证据索引。
-+        let record_studio_evidence = self.realtime_history.is_none()
-+            && !matches!(&installation, CompactedHistoryInstallation::AudioBudget { .. })
++        let record_studio_evidence = !matches!(&installation, CompactedHistoryInstallation::AudioBudget { .. })
 +            && crate::studio_compact::evidence::enabled();
          let (compaction_model_hash, trace) = match &installation {
              CompactedHistoryInstallation::Complete(metadata, trace) => {
                  (Some(&metadata.compaction_model_hash), *trace)
-@@ -5329,7 +5333,7 @@
+@@ -5329,7 +5332,7 @@
              Some(history) => history.lock().await.observation_clock.floor_ms(),
              None => None,
          };
@@ -33,7 +32,7 @@ diff --git a/codex-rs/core/src/session/mod.rs b/codex-rs/core/src/session/mod.rs
              let mut state = self.state.lock().await;
              let complete_replacement =
                  matches!(&installation, CompactedHistoryInstallation::Complete(..));
-@@ -5436,6 +5440,20 @@
+@@ -5436,6 +5439,20 @@
                          .cloned(),
                  );
              }
@@ -54,7 +53,7 @@ diff --git a/codex-rs/core/src/session/mod.rs b/codex-rs/core/src/session/mod.rs
              state.history.checkpoint_sampling(&mut items);
              let replacement_history = items.clone();
              state
-@@ -5470,7 +5488,7 @@
+@@ -5470,7 +5487,7 @@
                  latest_token_usage_record: state.latest_token_usage_record.clone(),
                  resume_metadata: Some(resume_metadata),
              };
@@ -63,7 +62,7 @@ diff --git a/codex-rs/core/src/session/mod.rs b/codex-rs/core/src/session/mod.rs
          };
 
          // Use the replacement captured under the state lock, including goal edits retained
-@@ -5501,6 +5519,7 @@
+@@ -5501,6 +5518,7 @@
              let mut state = self.state.lock().await;
              state.queue_pending_session_start_source(codex_hooks::SessionStartSource::Compact);
          }
@@ -97,7 +96,7 @@ diff --git a/codex-rs/core/src/studio_evidence.rs b/codex-rs/core/src/studio_evi
 new file mode 100644
 --- /dev/null
 +++ b/codex-rs/core/src/studio_evidence.rs
-@@ -0,0 +1,187 @@
+@@ -0,0 +1,190 @@
 +//! 只在原生压缩的替换已获接受时核对丢弃的工具结果。输入文本不离开当前会话。
 +//! 管道只传调用标识、类别、长度与摘要。宿主还要核对同线程加密原件，正文从不进入新窗口的自动提示。
 +use super::{ResponseItem, SessionSource, block_id, excluded, result, selected_parts};
@@ -168,6 +167,9 @@ new file mode 100644
 +        || window.len() > 512
 +        || previous.len() > 32768
 +        || retained.len() > 32768
++        // 分页历史即使没有语音也有实时容器。只核对宿主实际记录的实时来源。
++        || previous.iter().chain(retained).any(|v| v.metadata.as_ref().is_some_and(|m|
++            m.realtime_handoff.is_some()||m.realtime_session_input.is_some()||m.realtime_session_end_input))
 +    {
 +        return None;
 +    }
