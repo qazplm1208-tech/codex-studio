@@ -1,4 +1,5 @@
 //! 沿用原有 history.sqlite 表和 archive.key，不做破坏性迁移。
+mod feedback;
 use crate::config::Settings;
 use crate::crypto::VaultKey;
 use crate::util::{Error, Result, hash, head, home_check, now, regular, tokens};
@@ -81,8 +82,9 @@ macro_rules! records {
         )
     };
 }
-pub const BY_TARGET: &str =
-    records!("WHERE thread=? AND (ref=? OR callId=?) ORDER BY ts DESC,rowid DESC LIMIT 1");
+pub const BY_TARGET: &str = records!(
+    "WHERE thread=?1 AND (ref=?2 OR callId=?3) ORDER BY (ref=?2) DESC, ts DESC,rowid DESC LIMIT 1"
+);
 pub const THREAD_RECORDS: &str = records!("WHERE thread=? ORDER BY ts DESC,rowid DESC");
 
 pub struct Write<'a> {
@@ -190,6 +192,8 @@ impl Vault {
              CREATE TABLE IF NOT EXISTS state (
                 thread TEXT PRIMARY KEY, paused INTEGER NOT NULL DEFAULT 0, forceCut INTEGER NOT NULL DEFAULT 0,
                 last TEXT, usage TEXT, reads INTEGER NOT NULL DEFAULT 0, grantData TEXT, modified INTEGER NOT NULL DEFAULT 0);
+             CREATE TABLE IF NOT EXISTS recall_feedback_v1 (
+                thread TEXT PRIMARY KEY, body BLOB NOT NULL);
              CREATE TABLE IF NOT EXISTS archive (
                 thread TEXT NOT NULL, ref TEXT NOT NULL, callId TEXT NOT NULL, tool TEXT NOT NULL,
                 kind TEXT NOT NULL, kindOrigin TEXT NOT NULL, visibleHash TEXT NOT NULL, sourceHash TEXT NOT NULL,
@@ -478,11 +482,14 @@ impl Vault {
         )?;
         stats["allBytes"] = json!(self.total_bytes()?);
         stats["folds"] = json!(folds);
+        let feedback = self.recall_status(thread, cfg.studioRevisions.B15);
         Ok(json!({
+            "economicReads":feedback["unique"],"economicWeight":feedback["weight"],"recallFeedback":feedback,
             "options":cfg, "paused":info.paused, "forced":info.force, "last":info.last,
             "usage":info.usage, "reads":info.reads, "stats":stats, "enabled":true,
             "server":true, "error":"", "updating":false,
-            "version":{"active":"1.2.1-rust", "bundled":"1.2.1-rust", "status":"内置原生策略，随 Studio 发行包更新"}
+            "version":{"active":crate::config::STRATEGY_VERSION, "bundled":crate::config::STRATEGY_VERSION,
+                "upstreamReviewed":crate::config::UPSTREAM_REVIEWED, "status":"内置 Rust 策略，按功能移植上游改动，随 Studio 版本更新"}
         }))
     }
 }

@@ -1,4 +1,5 @@
 //! 单会话分页回读、内容定位和经过授权的阶段折叠。
+mod hit;
 use crate::util::{Error, Result, head, now, tail, tokens, units, valid_id};
 use crate::vault::{Record, Vault};
 use rusqlite::{OptionalExtension, params};
@@ -25,18 +26,33 @@ fn span(target: &str) -> Option<(usize, usize)> {
     ))
 }
 
+#[cfg(test)]
 fn page(raw: &str, target: &str, args: &Value, name: &str) -> Value {
     bounded_page(raw, target, args, name, 12000)
 }
 
+#[cfg(test)]
 fn bounded_page(raw: &str, target: &str, args: &Value, name: &str, capacity: usize) -> Value {
+    source_page(raw, target, args, name, capacity, false)
+}
+
+pub(crate) fn source_page(
+    raw: &str,
+    target: &str,
+    args: &Value,
+    name: &str,
+    capacity: usize,
+    precise: bool,
+) -> Value {
+    let capacity = capacity.min(12000);
     let range = span(target);
-    let (start, limit) = span(target).unwrap_or((
+    let (start, limit) = range.unwrap_or((
         number(&args["offset"], 1, 1, 100_000_000),
         number(&args["limit"], 160, 1, 200),
     ));
     let col = number(&args["column"], 1, 1, 100_000_000);
     let filter = head(args["query"].as_str().unwrap_or("").trim(), 300).to_lowercase();
+    let mut hit = None;
     let mut out = String::new();
     let mut remain = capacity;
     let mut next = (None, None);
@@ -52,9 +68,19 @@ fn bounded_page(raw: &str, target: &str, args: &Value, name: &str, capacity: usi
             continue;
         }
         let line = text.strip_suffix('\r').unwrap_or(text);
-        if !filter.is_empty() && !line.to_lowercase().contains(&filter) {
-            continue;
-        }
+        let found = if filter.is_empty() {
+            None
+        } else if precise {
+            let Some(found) = hit::locate(line, &filter) else {
+                continue;
+            };
+            Some(found)
+        } else {
+            if !line.to_lowercase().contains(&filter) {
+                continue;
+            }
+            None
+        };
         let column = if row == start { col } else { 1 };
         if count >= limit || remain < 30 {
             next = (Some(row), Some(column));
@@ -63,7 +89,30 @@ fn bounded_page(raw: &str, target: &str, args: &Value, name: &str, capacity: usi
         let prefix = format!("L{row}  ");
         let before = head(line, column - 1);
         let slice = &line[before.len()..];
-        let part = head(slice, remain - prefix.len() - 1);
+        let mut part = head(slice, remain - prefix.len() - 1);
+        // 仅在匹配行首屏尚未见到完整命中时另附精确片段。顺序正文仍从请求列起算；
+        // 同一行的续页即使带着 query 也不重复发送片段。
+        if column == 1
+            && let Some(loc) = found
+            && loc.end > part.len()
+        {
+            let (excerpt, cost) = hit::window(
+                line,
+                row,
+                &filter,
+                loc,
+                capacity.saturating_sub(prefix.len() + 3),
+            );
+            let reserve = cost + prefix.len() + 1 + 2;
+            if remain >= reserve {
+                remain -= cost;
+                part = head(slice, remain - prefix.len() - 1);
+                hit = Some(excerpt);
+            } else if count > 0 {
+                next = (Some(row), Some(1));
+                continue;
+            }
+        }
         if !out.is_empty() {
             out.push('\n');
         }
@@ -76,7 +125,24 @@ fn bounded_page(raw: &str, target: &str, args: &Value, name: &str, capacity: usi
             next = (Some(row), Some(units(before) + size + 1));
         }
     }
-    json!({"ref":name,"text":out,"nextOffset":next.0,"nextColumn":next.1,"lines":lines})
+    let mut answer =
+        json!({"ref":name,"text":out,"nextOffset":next.0,"nextColumn":next.1,"lines":lines});
+    if let Some(hit) = hit {
+        answer["hit"] = hit
+    }
+    answer
+}
+
+// 行号前缀或仅空白行本身不表示取回了有效内容。
+fn has_content(page: &Value) -> bool {
+    page["text"].as_str().is_some_and(|v| {
+        v.split('\n').any(|s| {
+            s.split_once("  ")
+                .is_some_and(|(_, body)| !body.trim().is_empty())
+        })
+    }) || page
+        .get("hit")
+        .is_some_and(|h| h["text"].as_str().is_some_and(|s| !s.trim().is_empty()))
 }
 
 enum Loaded {
@@ -130,16 +196,28 @@ fn search(
     text: &str,
     range: Option<(usize, usize)>,
     limit: usize,
+    precise: bool,
 ) {
     let (first, span) = range.unwrap_or((1, usize::MAX));
     for (n, row) in text.split('\n').enumerate().skip(first - 1).take(span) {
         let line = row.strip_suffix('\r').unwrap_or(row);
-        let lower = line.to_lowercase();
-        let Some(pos) = terms.iter().filter_map(|term| lower.find(term)).min() else {
-            continue;
+        let (prefix, padding) = if precise {
+            let Some(found) = hit::locate_any(line, terms) else {
+                continue;
+            };
+            let length = units(&line[found.start..found.end]);
+            (
+                &line[..found.start],
+                110.min(350usize.saturating_sub(length)),
+            )
+        } else {
+            let lower = line.to_lowercase();
+            let Some(pos) = terms.iter().filter_map(|term| lower.find(term)).min() else {
+                continue;
+            };
+            (prefix_at(line, pos), 110)
         };
-        let prefix = prefix_at(line, pos);
-        let begin = prefix.len() - tail(prefix, 110).len();
+        let begin = prefix.len() - tail(prefix, padding).len();
         let snippet = head(&line[begin..], 350);
         out.push(
             json!({"ref":name,"tool":tool,"line":n+1,"column":units(&line[..begin])+1,
@@ -233,20 +311,48 @@ impl Vault {
     }
 
     pub fn read(&self, thread: &str, args: &Value, mark: bool) -> Result<Value> {
+        self.read_in_turn(thread, args, mark, None)
+    }
+
+    fn read_in_turn(
+        &self,
+        thread: &str,
+        args: &Value,
+        mark: bool,
+        turn: Option<&str>,
+    ) -> Result<Value> {
+        let precise = self.settings()?.studioRevisions.B15;
         let target = args["target"].as_str().unwrap_or("");
         let record = self.load(thread, target_name(target)?)?;
         match record {
-            Loaded::Catalog(data) => Ok(data),
-            Loaded::Text { name, raw, .. } => {
-                if mark {
-                    self.mark_read(thread)?;
+            Loaded::Catalog(data) => {
+                if mark && precise {
+                    self.mark_feedback(thread, turn, &[], false)?;
                 }
-                Ok(page(&raw, target, args, &name))
+                Ok(data)
+            }
+            Loaded::Text { name, raw, .. } => {
+                let result = source_page(&raw, target, args, &name, 12000, precise);
+                if mark {
+                    if precise {
+                        let sources = if has_content(&result) {
+                            std::slice::from_ref(&name)
+                        } else {
+                            &[]
+                        };
+                        self.mark_feedback(thread, turn, sources, false)?;
+                    } else {
+                        self.mark_read(thread)?
+                    }
+                }
+                Ok(result)
             }
         }
     }
 
-    fn batch(&self, thread: &str, args: &Value) -> Result<Value> {
+    fn batch(&self, thread: &str, args: &Value, turn: Option<&str>) -> Result<Value> {
+        let precise = self.settings()?.studioRevisions.B15;
+        let mut sources = Vec::new();
         let Some(ids) = args["ids"].as_array() else {
             return Err(Error("ids 必须是回读编号数组"));
         };
@@ -270,13 +376,22 @@ impl Vault {
             let Some((_, Loaded::Text { name, raw, .. })) = prior.as_ref() else {
                 return Err(Error("此编号不能批量回读"));
             };
-            result.push(bounded_page(raw, target, args, name, 12000 / ids.len()));
+            let page = source_page(raw, target, args, name, 12000 / ids.len(), precise);
+            if precise && has_content(&page) && !sources.contains(name) {
+                sources.push(name.clone())
+            }
+            result.push(page);
         }
-        self.mark_read(thread)?;
+        if precise {
+            self.mark_feedback(thread, turn, &sources, true)?;
+        } else {
+            self.mark_read(thread)?
+        }
         Ok(json!({"items":result}))
     }
 
     pub fn find(&self, thread: &str, args: &Value) -> Result<Vec<Value>> {
+        let precise = self.settings()?.studioRevisions.B15;
         let raw = args.get("queries").unwrap_or(&args["query"]);
         let mut terms = Vec::new();
         for query in raw
@@ -302,14 +417,25 @@ impl Vault {
             let Loaded::Text { name, tool, raw } = self.load(thread, target_name(target)?)? else {
                 return Err(Error("请使用普通编号而不是目录检索"));
             };
-            search(&mut out, &terms, &name, &tool, &raw, span(target), limit);
+            search(
+                &mut out,
+                &terms,
+                &name,
+                &tool,
+                &raw,
+                span(target),
+                limit,
+                precise,
+            );
         } else {
             let mut stmt = self.db.prepare_cached(crate::vault::THREAD_RECORDS)?;
             let mut rows = stmt.query([thread])?;
             while let Some(row) = rows.next()? {
                 let item = Record::row(row)?;
                 let text = item.decode(&self.key, thread)?.raw;
-                search(&mut out, &terms, &item.name, &item.tool, &text, None, limit);
+                search(
+                    &mut out, &terms, &item.name, &item.tool, &text, None, limit, precise,
+                );
                 if out.len() >= limit {
                     break;
                 }
@@ -397,7 +523,18 @@ impl Vault {
         Ok(json!({"ref":key,"ids":ids,"saved":saved}))
     }
 
+    #[cfg(test)]
     pub fn tool(&self, thread: &str, args: &Value, checkpoint: bool, agent: bool) -> Result<Value> {
+        self.tool_in_turn(thread, args, checkpoint, agent, None)
+    }
+    pub fn tool_in_turn(
+        &self,
+        thread: &str,
+        args: &Value,
+        checkpoint: bool,
+        agent: bool,
+        turn: Option<&str>,
+    ) -> Result<Value> {
         match args["action"].as_str() {
             Some("remember" | "notes" | "retire") => self.task_cards(thread, args),
             Some("help") => {
@@ -411,6 +548,11 @@ impl Vault {
                 "find":"query 指定字面量；可用 target 限定编号及行段。最多 20 处。matchColumn 是匹配列，column 是片段起点。",
                 "fold":"仅收到阶段折叠提示后，按原顺序传入连续的 ids 及忠实 summary；保留用户限制、关键决定、证据、路径、失败与未完成事项。"
                 });
+                if self.settings()?.studioRevisions.B15 {
+                    help["read"] = json!(
+                        "target 单段或 ids 顺序取 1–6 段，共约 12000 字符。用 shadow 编号或调用 ID；可加 #L起始行-L结束行，或用 offset、column、limit、query。query 按行筛选；首屏未显示匹配时另附 hit 原文。hit.column 为片段起点、matchColumn 为命中列，均从 1 按 UTF-16 数。仅用 nextOffset 和 nextColumn 顺序续读 text。"
+                    );
+                }
                 if checkpoint {
                     help["checkpoint"] = json!(
                         "仅在复杂任务确实完成阶段时顺带交接，避免单独发起请求。summary 写结论、证据、约束、失败和下一步，主线程最多 500、子线程 240 字；remaining 可选 short、medium、long。仅记录备忘，是否折叠由本机复核。notes 核对备忘和原件编号；用 target 替换过时备忘或 retire 撤销。不要记录凭据。"
@@ -427,9 +569,9 @@ impl Vault {
             ),
             Some("find") => Ok(json!({"matches":self.find(thread,args)?})),
             Some("read") if args.get("ids").is_some_and(|v| !v.is_null()) => {
-                self.batch(thread, args)
+                self.batch(thread, args, turn)
             }
-            Some("read") => self.read(thread, args, true),
+            Some("read") => self.read_in_turn(thread, args, true, turn),
             Some("fold") => self.fold(thread, args),
             _ => Err(Error(
                 "可用操作为 list、read、find、fold、remember、notes、retire、help",
@@ -439,7 +581,10 @@ impl Vault {
 }
 
 #[cfg(test)]
-mod tests {
+mod tests;
+
+#[cfg(test)]
+mod legacy_tests {
     use super::*;
 
     #[test]
