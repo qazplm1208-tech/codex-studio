@@ -43,6 +43,7 @@
 #status-text{min-width:min(100%,165px);flex:1;max-height:5.2em;overflow:auto;user-select:text}
 .studio-top>#status-line[data-settings-error]{flex:0 1 auto;min-width:0;flex-wrap:nowrap;margin:0 8px;padding:4px 8px}
 .studio-top>#status-line[data-settings-error] #status-text{flex:1 1 auto;min-width:0;line-height:1.25;max-height:2.5em;scrollbar-width:thin}
+.studio-top:has(>#status-line[data-settings-error]) .studio-caption{flex:none}
 @container(max-width:480px){
   .studio-top:has(>#status-line[data-settings-error]) .studio-caption>span{display:none}
   .studio-top:has(>#status-line[data-settings-error]) #progress{position:static;max-width:14%;margin:0;padding:0}

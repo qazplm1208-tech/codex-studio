@@ -8,6 +8,12 @@ const vm=require('node:vm')
 const source=fs.readFileSync(path.join(__dirname,'../crates/studio-rs/resources/sidebar.js'),'utf8')
 const idle=()=>new Promise(resolve=>setImmediate(resolve))
 
+test('设置错误仅占用顶栏可用宽度，返回按钮不随长消息缩窄',()=>{
+  const css=fs.readFileSync(path.join(__dirname,'../crates/studio-rs/resources/sidebar.css'),'utf8')
+  assert.ok(css.includes('.studio-top:has(>#status-line[data-settings-error]) .studio-caption{flex:none}'))
+  assert.match(css,/\.studio-top>#status-line\[data-settings-error\] #status-text\{[^}]*min-width:0;[^}]*max-height:2\.5em;/)
+})
+
 function fixture() {
   const calls=[],timers=new Set(),events={},api={},win={}
   let fields,controls,main
