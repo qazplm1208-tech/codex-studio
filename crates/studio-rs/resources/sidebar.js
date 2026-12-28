@@ -15,6 +15,8 @@
     // 窄窗时原版将左右动作从中间工具栏拆出；只隔离内容标题行，系统标题栏保持可用。
     '#root[data-studio-open] header.shell-header-controls,#root[data-studio-open] header.shell-header-controls *{visibility:hidden!important;pointer-events:none!important}',
     '#root[data-studio-open] #app-shell-sidebar [data-app-action-sidebar-thread-row][aria-current=page]:not(:hover){background-color:transparent!important}',
+    // 新聊天使用固定区的按钮，不属于会话行。只消除同组非悬停的重复选中底色。
+    '#root[data-studio-open] #app-shell-sidebar .gap-nav-row-gap:has(> button['+link+'][data-studio-guidance][aria-expanded=true]) button.sidebar-item[aria-current=page]:not(['+link+']):not(:hover){background-color:transparent!important}',
     '#root ['+positioned+']{position:relative!important}',
     '#root ['+on+'] > :not(['+panel+']){visibility:hidden!important;pointer-events:none!important}',
     '#root ['+panel+']{position:absolute;inset:0;visibility:visible;overflow:hidden;isolation:isolate;z-index:3;opacity:0}',
@@ -30,7 +32,7 @@
   ].join('\n'))
   document.adoptedStyleSheets = [...document.adoptedStyleSheets, shellStyle]
   let entry, place, host, root, main, anchor, lastFocus, attached = false
-  let pendingOpen=0, surface
+  let pendingOpen=0, surface, entryWatch, entryGuidance=pack.entryGuidance===true
   let pendingId = 0, generation = 0, poll, toastTimer, abort, cancelDialog
   let route = '', state = {}, lastMarkup = '', locked = false, paused = false, openingThread = false
   let enhanced = false, progressTimer, slowTimer, retryAction, reading, pointerFocus, listPlace
@@ -41,13 +43,23 @@
     returnEpoch++
     returnEnabled=enabled===true
     returnPlace=undefined
-    const input=$('revision-F05')
+    syncRevision('F05',returnEnabled)
+  }
+  function syncRevision(id,enabled){
+    const input=$('revision-'+id)
     if(input?.dataset.bind){
       const action=JSON.parse(input.dataset.bind)
-      action.args.enabled=!returnEnabled
+      action.args.enabled=!enabled
       input.dataset.bind=JSON.stringify(action)
-      input.checked=input.defaultChecked=returnEnabled
+      input.checked=input.defaultChecked=enabled
     }
+  }
+  function entryPreference(enabled){
+    entryGuidance=enabled===true
+    if(!entryGuidance)clearEntryWatch()
+    host?.toggleAttribute('data-studio-guidance',entryGuidance)
+    entry?.toggleAttribute('data-studio-guidance',entryGuidance)
+    syncRevision('F06',entryGuidance)
   }
   // 只在本窗口内记住四个只读落点及整数位置。绝不复用上一次的参数或页面内容。
   function lastPlace(){
@@ -70,11 +82,16 @@
     const timer = setTimeout(() => {
       held.delete(id); reject(Error('本机操作超时，请重试。'))
     }, name === 'studio_view' || (name === 'studio_appearance' && args.action === 'state') ? 60000 : 1200000)
-    held.set(id, {resolve, reject, timer, persistent})
+    const entryChange=name==='studio_revision' && args.id==='F06'
+    held.set(id, {resolve, reject, timer, persistent:persistent || entryChange})
     try { emit(JSON.stringify({id, name, args})) }
     catch (_) { clearTimeout(timer); held.delete(id); reject(Error('本机连接已关闭，请重新打开 Studio。')) }
   })
   const reply = message => {
+    if (message.id === 0 && typeof message.entryGuidance==='boolean') {
+      if(appearanceReady && !suspended)entryPreference(message.entryGuidance)
+      return
+    }
     if (message.id === 0 && typeof message.returnEnabled==='boolean') {
       if(appearanceReady && !suspended)returnPreference(message.returnEnabled)
       return
@@ -175,6 +192,12 @@
         if(!e.isTrusted || !button.isConnected || !feedbackEnabled || !appearanceReady ||
           suspended || active() || trigger.getAttribute('aria-controls')!==id) return
         e.preventDefault();e.stopPropagation()
+        // 收栏时原入口不可见：先核对工作区，不可用时保留本条菜单动作供重试。
+        if(entryGuidance && !entry?.getClientRects().length){
+          pointerFocus=trigger;feedbackOrigin=true
+          enter('feedback',0,button)
+          return
+        }
         // 原版会在焦点归还给触发按钮时收起菜单，不模拟点击其余项目。
         trigger.focus({preventScroll:true})
         requestAnimationFrame(()=>{
@@ -566,8 +589,10 @@
         }
         const result=a.call === 'studio_appearance' ? await appearance.update(args.action) : await call(a.call,args)
         const deferred=glassRevision(a.call,args) && appearance.glassChanged(result,args)
-        if(a.call==='studio_revision' && args.id==='F05'){
-          returnPreference(result.items?.find(row=>row.id==='F05')?.enabled)
+        if(a.call==='studio_revision'){
+          const enabled=result.items?.find(row=>row.id===args.id)?.enabled
+          if(args.id==='F05')returnPreference(enabled)
+          if(args.id==='F06' && typeof enabled==='boolean')entryPreference(enabled)
         }
         if (host!==view || !active()) return
         if (a.call === 'studio_appearance') {
@@ -672,7 +697,46 @@
     section.remove()
     slot.removeAttribute(positioned)
   }
+  // 仅在一次挂载失败后的短暂重试期监听用户离开。正常点击不增设监听或延迟。
+  function clearEntryWatch(){
+    entryWatch?.abort()
+    entryWatch=null
+  }
+  function watchEntry(button){
+    if(!entryGuidance || entryWatch)return
+    entryWatch=new AbortController()
+    const options={signal:entryWatch.signal,capture:true}
+    const cancel=e=>{
+      if(e.isTrusted && (e.key==='Escape' || !e.composedPath().includes(button)))leave(false)
+    }
+    document.addEventListener('pointerdown',cancel,options)
+    document.addEventListener('keydown',cancel,options)
+    document.addEventListener('visibilitychange',cancel,options)
+  }
+  function entryUnavailable(menuItem){
+    const button=menuItem || entry
+    if(!button?.isConnected)return clearEntryWatch()
+    const title=button.title
+    button.title='工作区尚未就绪，请稍后重试。'
+    if(!entryGuidance)return
+    const label=button.querySelector('span')
+    const text=menuItem ? label?.lastChild : label
+    if(!text || !entryWatch)return clearEntryWatch()
+    // 复用原按钮和原生键盘行为，不覆盖正文，不新增焦点，不改变侧栏行高。
+    button.setAttribute('aria-label','Studio，工作区未就绪，重试')
+    text.textContent='Studio · 未就绪，重试'
+    if(label.scrollWidth>label.clientWidth)text.textContent='Studio · 重试'
+    const timer=setTimeout(clearEntryWatch,6000)
+    entryWatch.signal.addEventListener('abort',()=>{
+      clearTimeout(timer)
+      text.textContent=menuItem?'反馈给 Studio':'Studio'
+      button.setAttribute('aria-label',text.textContent)
+      if(menuItem)button.title=title
+      else button.removeAttribute('title')
+    },{once:true})
+  }
   function leave(refocus) {
+    clearEntryWatch()
     if(pendingOpen){clearTimeout(pendingOpen);pendingOpen=0;pointerFocus=null;feedbackOrigin=false}
     if (!host) return
     returnPlace=lastPlace()
@@ -692,26 +756,34 @@
     }
     lastFocus=null
   }
-  function enter(first='home',attempt=0) {
+  function enter(first='home',attempt=0,menuItem) {
     if(pendingOpen)return leave(false)
     if (active()) return leave(true)
     if (host) leave(false)
-    if (suspended || (!entry?.isConnected && first!=='feedback')){pointerFocus=null;feedbackOrigin=false;return}
+    if(!attempt)clearEntryWatch()
+    if (suspended || (!entry?.isConnected && first!=='feedback') ||
+        (menuItem && (!menuItem.isConnected || !pointerFocus?.isConnected))){
+      pointerFocus=null;feedbackOrigin=false;clearEntryWatch();return
+    }
     const target=workspaceTarget()
     if(!target){
-      if(attempt<6)pendingOpen=setTimeout(()=>{pendingOpen=0;enter(first,attempt+1)},60)
+      watchEntry(menuItem||entry)
+      if(attempt<6)pendingOpen=setTimeout(()=>{pendingOpen=0;enter(first,attempt+1,menuItem)},60)
       else{
         feedbackOrigin=false;pointerFocus=null
-        if(entry)entry.title='当前工作区尚未就绪，请稍后重试。'
+        entryUnavailable(menuItem)
       }
       return
     }
+    clearEntryWatch()
+    if(menuItem)pointerFocus.focus({preventScroll:true})
     const {slot,section}=target
     entry?.removeAttribute('title')
     lastFocus=pointerFocus?.isConnected ? pointerFocus : document.activeElement
     pointerFocus=null
     anchor=slot;host=section;surface=target.page
     host.setAttribute('aria-label','Studio')
+    if(entryGuidance)host.setAttribute('data-studio-guidance','')
     root=host.attachShadow({mode:'closed'})
     const style=new CSSStyleSheet()
     style.replaceSync(pack.css)
@@ -836,13 +908,14 @@
       if (!sample) return
       entry=document.createElement('button')
       entry.type='button'
+      if(entryGuidance)entry.setAttribute('data-studio-guidance','')
       entry.className=sample.className
       entry.setAttribute(link,'');entry.setAttribute('aria-label','Studio')
       entry.setAttribute('aria-expanded',String(active()))
       if(active())entry.setAttribute('aria-current','page')
       const row=document.createElement('div')
       row.className='flex min-w-0 items-center gap-nav-row-content text-base flex-1'
-      row.innerHTML='<svg width="16" height="16" viewBox="0 0 20 20" fill="none" aria-hidden="true" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.45"><path d="M2.2 6h3m4.6 0h8m-15.6 8h8m4.6 0h3"/><circle cx="7.5" cy="6" r="2.25"/><circle cx="12.5" cy="14" r="2.25"/></svg><span class="truncate">Studio</span>'
+      row.innerHTML='<svg width="16" height="16" viewBox="0 0 20 20" fill="none" aria-hidden="true" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.45"><path d="M2.2 6h3m4.6 0h8m-15.6 8h8m4.6 0h3"/><circle cx="7.5" cy="6" r="2.25"/><circle cx="12.5" cy="14" r="2.25"/></svg><span class="truncate" aria-live="polite" aria-atomic="true">Studio</span>'
       entry.append(row)
       entry.addEventListener('pointerdown', e => {
         if (!e.isTrusted || host || e.button !== 0) return

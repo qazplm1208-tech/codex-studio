@@ -96,6 +96,14 @@ button[aria-pressed=true]{color:var(--ink)}
  .headline .metric .caption{display:block}
  .headline .stat strong{font-size:21px}
 }
+/* 极窄主区内先读执行者和完整编号，再读 Token 与占比；每个数值连同单位整体换行。 */
+@container (max-width:380px){
+ :host([data-studio-guidance]) .cost-link{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 8px}
+ :host([data-studio-guidance]) .cost-link>span:first-child{flex:0 0 100%;display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 8px}
+ :host([data-studio-guidance]) .cost-link :is(small,b){white-space:nowrap;flex:none}
+ :host([data-studio-guidance]) .cost-link>small{margin-inline-start:auto}
+ :host([data-studio-guidance]) .cost-link>.cost-track{flex:0 0 100%}
+}
 @container (max-width:440px){
  .studio-top{padding-inline:6px}.shell>header,.shell>main,.shell>footer{width:calc(100% - 20px)}
  nav{gap:14px}.row{align-items:flex-start;flex-wrap:wrap}

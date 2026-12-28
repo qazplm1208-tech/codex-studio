@@ -73,7 +73,13 @@ const MAX_RESULT: usize = 640 * 1024;
 const MAX_PICTURE_RESULT: usize = 4 * 1024 * 1024;
 const MAX_PAGES: usize = 8;
 const SIDEBAR: &str = include_str!("../../resources/sidebar.js");
-fn script(binding: &str, reply: &str, allow_appearance: bool, feedback_enabled: bool) -> String {
+fn script(
+    binding: &str,
+    reply: &str,
+    allow_appearance: bool,
+    feedback_enabled: bool,
+    entry_guidance: bool,
+) -> String {
     // 原版可折叠左右栏，视口不等于主内容宽度。只将宽度断点改成以 Studio 容器为准。
     let css = include_str!("../../resources/studio.css")
         .replace(":root[data-theme=\"dark\"]", ":host([data-theme=\"dark\"])")
@@ -91,7 +97,8 @@ fn script(binding: &str, reply: &str, allow_appearance: bool, feedback_enabled: 
     };
     let payload = json!({
         "binding":binding, "reply":reply, "css":css, "html":html, "backgroundCss":background,
-        "feedbackEnabled":allow_appearance && feedback_enabled
+        "feedbackEnabled":allow_appearance && feedback_enabled,
+        "entryGuidance":allow_appearance && entry_guidance
     });
     SIDEBAR
         .replace(
@@ -228,6 +235,7 @@ enum Scope {
     AppearanceEdit,
     GlassEdit,
     ReturnEdit,
+    EntryEdit,
     Feedback,
 }
 impl Request {
@@ -244,6 +252,7 @@ impl Request {
             "studio_appearance" => Scope::AppearanceEdit,
             "studio_revision" if self.args["id"] == "V01" => Scope::AppearanceEdit,
             "studio_revision" if self.args["id"] == "F05" => Scope::ReturnEdit,
+            "studio_revision" if self.args["id"] == "F06" => Scope::EntryEdit,
             _ => Scope::Ordinary,
         }
     }
@@ -265,18 +274,20 @@ fn reopened_view(args: &V, enabled: bool) -> Res<V> {
     }
     Ok(json!({"view":if enabled {view} else {"home"},"state":{"reuse":false}}))
 }
+// 同一次绑定或读页只取一次本机设置，不在多条路径重复读盘。
+fn sidebar_flags<const N: usize>(ctx: &App, ids: [&str; N]) -> [bool; N] {
+    let settings = crate::settings::original(ctx).ok();
+    ids.map(|id| {
+        settings
+            .as_ref()
+            .is_some_and(|all| crate::revisions::configured(all, id).unwrap_or(false))
+    })
+}
 fn dispatch(ctx: &App, req: &Request) -> Res<V> {
     if req.name != "studio_view" {
         return operations::sidebar_call(ctx, &req.name, &req.args);
     }
-    let settings = crate::settings::original(ctx).ok();
-    let enabled = |id| {
-        settings
-            .as_ref()
-            .is_some_and(|all| crate::revisions::configured(all, id).unwrap_or(false))
-    };
-    let feedback = enabled("F03");
-    let reopen = enabled("F05");
+    let [feedback, reopen] = sidebar_flags(ctx, ["F03", "F05"]);
     let fallback;
     let args = if req.args["reopen"] == true {
         fallback = reopened_view(&req.args, reopen)?;
@@ -313,7 +324,7 @@ fn workers(ctx: &App, send: &SyncSender<Signal>, read: bool) -> Res<SyncSender<W
                 Err(e)=>json!({"id":ticket.id,"ok":false,"error":e.chars().take(280).collect::<String>()}),
             };
             // 已完成的窗口偏好仍同步给其余主框架，即使发起页面已经关闭。
-            if (matches!(ticket.scope, Scope::AppearanceEdit | Scope::GlassEdit | Scope::ReturnEdit) || ticket.valid.load(Ordering::Acquire))
+            if (matches!(ticket.scope, Scope::AppearanceEdit | Scope::GlassEdit | Scope::ReturnEdit | Scope::EntryEdit) || ticket.valid.load(Ordering::Acquire))
                 && send.send(Signal::Answer(ticket,response)).is_err(){break}
         }
     }).map_err(|_|"无法启动 Studio 本机操作。")?;

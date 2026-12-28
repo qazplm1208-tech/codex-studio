@@ -270,6 +270,7 @@ function simulatedWindow(){
     const handlers=new Map(), attrs={}
     const n={tag,isConnected:true,style:{},dataset:{},childElementCount:0,scrollTop:0,open:false,
       setAttribute(k,v){attrs[k]=v},getAttribute:k=>attrs[k],removeAttribute(k){delete attrs[k]},
+      toggleAttribute(k,v){if(v)attrs[k]='';else delete attrs[k]},
       addEventListener(type,fn){handlers.set(type,fn)},fire(type,event){handlers.get(type)?.(event)},
       remove(){n.isConnected=false},append(item){n.child=item},closest:()=>null,matches:()=>false,
       querySelector:()=>null,querySelectorAll:()=>[],focus(){if(c.root)c.root.activeElement=n},
@@ -294,7 +295,7 @@ function simulatedWindow(){
     setTimeout(fn,ms){const q={fn,ms};jobs.add(q);return q},clearTimeout(q){jobs.delete(q)},
     suspended:false,attached:true,appearanceReady:true,host:null,root:null,main:null,anchor:null,
     returnEnabled:false,returnPlace:undefined,returnEpoch:0,panel:'panel',on:'page',entry,place:node(),
-    pendingOpen:0,positioned:'positioned',surface:null,
+    pendingOpen:0,entryGuidance:false,entryWatch:null,positioned:'positioned',surface:null,
     pointerFocus:null,lastFocus:null,readings:[],generation:0,locked:false,paused:false,
     route:'',state:{},lastMarkup:'',openingThread:false,enhanced:false,retryAction:null,reading:null,
     poll:null,toastTimer:null,cancelDialog:null,abort:null,listPlace:null,priorPage:null,feedbackOrigin:false,feedbackEnabled:true,tabPlaces:new Map(),pack:{},enabled:true,
@@ -317,7 +318,8 @@ function simulatedWindow(){
         enhanced:true,refreshMs:args.view==='performance'?3000:0}
     }
   }
-  for(const name of ['returnPreference','lastPlace','readView','position','cacheAmounts','render','enter','leave','back','schedule','ask','act','replyMenu']){
+  for(const name of ['syncRevision','entryPreference','watchEntry','entryUnavailable','clearEntryWatch',
+    'returnPreference','lastPlace','readView','position','cacheAmounts','render','enter','leave','back','schedule','ask','act','replyMenu']){
     c[name]=controller(name,c)
   }
   c.workspace=workspaceFixture(c)
@@ -570,4 +572,116 @@ test('侧栏移出工作区时只采用同一框架内唯一可点到的原生�
     assert.equal(c.calls.length,c.active()?1:0)
     c.leave(false)
   }
+})
+
+
+function delayedEntry(){
+  const c=simulatedWindow(),label=c.node('span')
+  label.textContent='Studio'
+  c.entry.setAttribute('aria-label','Studio')
+  c.entry.querySelector=q=>q==='span'?label:null
+  c.workspace.state.obstruction=true
+  c.entryPreference(true)
+  function next(ms){
+    const job=[...c.jobs][0]
+    assert.equal(job?.ms,ms)
+    c.jobs.delete(job)
+    job.fn()
+  }
+  function expireAttempts(){
+    for(let i=0;i<6;i++)next(60)
+  }
+  return {c,label,next,expireAttempts}
+}
+test('F06 异常时原地提示重试，不切换标题、不抢焦点；点原按钮即可进入',async()=>{
+  const {c,label,expireAttempts}=delayedEntry(),focus=c.document.activeElement
+  c.enter();expireAttempts()
+  assert.match(label.textContent,/未就绪.*重试/)
+  assert.match(c.entry.getAttribute('aria-label'),/工作区未就绪/)
+  assert.equal(c.entry.getAttribute('aria-current'),undefined)
+  assert.equal(c.document.getElementById('root').getAttribute('data-studio-open'),undefined)
+  assert.equal(c.document.activeElement,focus)
+  assert.equal(c.calls.length,0)
+  c.workspace.state.obstruction=false
+  c.enter();await c.delay()
+  assert.equal(label.textContent,'Studio')
+  assert.equal(c.entry.getAttribute('aria-label'),'Studio')
+  assert.equal(c.root.activeElement,c.$('return'))
+  assert.equal(c.route,'home')
+  assert.equal(c.calls.length,1)
+  assert.equal(c.jobs.size,0)
+  c.leave(false)
+})
+test('F06 临时遮挡消失后只开一次，重复点击、切到聊天、Esc 或切后台可打断重试',async()=>{
+  const {c,label,next}=delayedEntry()
+  c.enter();next(60)
+  assert.equal(label.textContent,'Studio')
+  c.workspace.state.obstruction=false
+  next(60);await c.delay()
+  assert.equal(c.calls.length,1)
+  assert.equal(c.entryWatch,null)
+  c.leave(true)
+  for(const action of ['click','pointerdown','visibilitychange','keydown']){
+    const {c,label}=delayedEntry()
+    c.enter()
+    if(action==='click')c.enter()
+    else c.documents.get(action)({isTrusted:true,key:action==='keydown'?'Escape':'',composedPath:()=>[]})
+    assert.equal(c.jobs.size,0)
+    assert.equal(c.calls.length,0)
+    assert.equal(c.entryWatch,null)
+    assert.equal(label.textContent,'Studio')
+  }
+})
+test('F06 提示到期或关闭分项即清除。关闭后仍有 c15 的安全判定，窄窗读数布局单独恢复',async()=>{
+  for(const mode of ['自动清除','关闭分项']){
+    const {c,label,next,expireAttempts}=delayedEntry()
+    label.scrollWidth=133;label.clientWidth=95
+    c.enter();expireAttempts()
+    assert.equal(label.textContent,'Studio · 重试')
+    if(mode==='自动清除')next(6000)
+    c.entryPreference(false)
+    assert.equal(c.jobs.size,0)
+    assert.equal(label.textContent,'Studio')
+    c.enter();expireAttempts()
+    assert.equal(label.textContent,'Studio')
+    assert.equal(c.calls.length,0)
+    assert.match(c.entry.title,/未就绪/)
+    c.workspace.state.obstruction=false
+    c.enter();await c.delay()
+    assert.equal(c.host.getAttribute('data-studio-guidance'),undefined)
+    c.entryPreference(true)
+    assert.equal(c.host.getAttribute('data-studio-guidance'),'')
+    c.entryPreference(false)
+    assert.equal(c.host.getAttribute('data-studio-guidance'),undefined)
+    c.leave(false)
+  }
+})
+
+
+test('F06 收栏时仅替换菜单内 Studio 自己的文本，关闭菜单后误开和晚到重试均被取消',async()=>{
+  const {c,expireAttempts}=delayedEntry()
+  const original=c.node('回答的菜单按钮'),item=c.node('Studio 菜单动作')
+  const text={textContent:'反馈给 Studio'}
+  item.querySelector=()=>({lastChild:text,clientWidth:158,scrollWidth:134})
+  item.title='只打开反馈页，不附带回答内容。'
+  original.closest=q=>q==='[data-app-shell-workspace-row]'?c.workspace.state.row:null
+  c.feedbackOrigin=true;c.pointerFocus=original
+  c.enter('feedback',0,item)
+  expireAttempts()
+  assert.equal(text.textContent,'Studio · 未就绪，重试')
+  assert.equal(c.calls.length,0)
+  assert.equal(c.entry.getAttribute('aria-label'),'Studio')
+  c.documents.get('pointerdown')({isTrusted:true,composedPath:()=>[original]})
+  assert.equal(c.jobs.size,0)
+  assert.equal(text.textContent,'反馈给 Studio')
+  assert.equal(item.title,'只打开反馈页，不附带回答内容。')
+  c.feedbackOrigin=true;c.pointerFocus=original
+  c.enter('feedback',0,item)
+  item.remove()
+  c.workspace.state.obstruction=false
+  const retry=[...c.jobs][0]
+  c.jobs.delete(retry);retry.fn()
+  assert.equal(c.calls.length,0)
+  assert.equal(c.jobs.size,0)
+  assert.equal(c.entryWatch,null)
 })

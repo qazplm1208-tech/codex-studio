@@ -34,7 +34,8 @@ fn skips_oversize_frame_and_recovers() {
 }
 #[test]
 fn only_compiled_assets_in_isolated_world() {
-    let js = script("__one", "__two", true, true);
+    let js = script("__one", "__two", true, true, true);
+    assert!(js.contains(r#""entryGuidance":true"#));
     assert!(js.contains("attachShadow({mode:'closed'})"));
     assert!(js.contains("isTrusted") && js.contains("data-codex-studio-entry"));
     for text in [
@@ -66,7 +67,8 @@ fn dot_and_skydive_never_receive_the_glass_sheet() {
     let mut dot = Command::new("ChatGPT.exe");
     dot.args(["--single-argument", "codex://dots"]);
     assert!(!appearance_supported(&dot));
-    let source = script("__one", "__two", false, false);
+    let source = script("__one", "__two", false, false, true);
+    assert!(source.contains(r#""entryGuidance":false"#));
     assert!(!source.contains("--studio-art-side:"));
 }
 

@@ -25,13 +25,15 @@ fn window_notice(scope: Scope, reply: &V) -> Option<V> {
         return None;
     }
     match scope {
-        Scope::ReturnEdit => {
-            let item = data["items"]
-                .as_array()?
-                .iter()
-                .find(|v| v["id"] == "F05")?;
+        Scope::ReturnEdit | Scope::EntryEdit => {
+            let (key, field) = if scope == Scope::ReturnEdit {
+                ("F05", "returnEnabled")
+            } else {
+                ("F06", "entryGuidance")
+            };
+            let item = data["items"].as_array()?.iter().find(|v| v["id"] == key)?;
             let enabled = item["enabled"].as_bool()?;
-            Some(json!({"id":0,"returnEnabled":enabled}))
+            Some(json!({"id":0,(field):enabled}))
         }
         Scope::AppearanceEdit => Some(json!({"id":0,"appearanceChanged":true})),
         Scope::GlassEdit => {
@@ -282,11 +284,13 @@ impl<W: Write> Controller<W> {
                 if !data["error"].is_null() {
                     return self.unlink(&sid, true);
                 }
+                let [feedback, guidance] = sidebar_flags(&self.app, ["F03", "F06"]);
                 let source = script(
                     &self.binding,
                     &self.reply,
                     self.allow_appearance,
-                    crate::revisions::enabled(&self.app, "F03"),
+                    feedback,
+                    guidance,
                 );
                 self.send(
                     "Runtime.evaluate",
@@ -626,6 +630,27 @@ mod tests {
         assert!(
             window_notice(Scope::ReturnEdit, &json!({"ok":true,"data":{"items":[]}})).is_none()
         );
+    }
+    #[test]
+    fn entry_switch_shares_only_its_boolean_with_mounted_peers() {
+        let (mut ui, _) = appearance_fixture();
+        let mut ticket = change_ticket(&ui);
+        let request = decode(r#"{"id":7,"name":"studio_revision","args":{"id":"F06","enabled":false}}"#)
+            .unwrap();
+        ticket.scope = request.scope();
+        assert_eq!(ticket.scope, Scope::EntryEdit);
+        let data = json!({"items":[{"id":"F05","enabled":true},
+            {"id":"F06","enabled":false,"description":"无需广播"}],"notice":"不转发"});
+        ui.deliver(&ticket, json!({"id":7,"ok":true,"data":data}))
+            .unwrap();
+        let packets = sent(&ui);
+        assert_eq!(packets.len(), 2);
+        assert_eq!(packets[0]["sessionId"], "other");
+        assert_eq!(
+            packets[0]["params"]["arguments"][1]["value"],
+            json!({"id":0,"entryGuidance":false})
+        );
+        assert!(window_notice(Scope::EntryEdit, &json!({"ok":true,"data":{"items":[]}})).is_none());
     }
     #[test]
     fn errors_cancellation_and_reads_do_not_invalidate_other_frames() {
