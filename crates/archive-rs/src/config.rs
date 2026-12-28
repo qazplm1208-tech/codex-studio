@@ -15,12 +15,27 @@ pub enum Mode {
     Off,
 }
 
-#[allow(non_snake_case)]
-#[derive(Clone, Serialize, PartialEq, Eq)]
-pub struct Revisions {
-    pub B11: bool,
-    pub B12: bool,
+// 归档进程只认自己消费的开关。新字段缺失时兼容旧配置，显式空值或坏值不启用。
+macro_rules! revisions {
+    ($($id:ident),+ $(,)?) => {
+        #[allow(non_snake_case)]
+        #[derive(Clone, Serialize, PartialEq, Eq)]
+        pub struct Revisions { $(pub $id: bool,)+ }
+
+        impl Default for Revisions {
+            fn default() -> Self { Self { $($id: true,)+ } }
+        }
+
+        impl Revisions {
+            fn patch(&mut self, flags: &Value) {
+                $(self.$id = flags.is_object()
+                    && flags.get(stringify!($id)).map_or(self.$id, |flag| flag == true);)+
+            }
+        }
+    };
 }
+
+revisions!(B11, B12, B14, B15, B16, B17, B18, B19, B20);
 
 macro_rules! settings {
     ($($flag:ident=$bool:literal,)* ; $($key:ident=$value:literal[$min:literal,$max:literal],)*) => {
@@ -37,7 +52,7 @@ macro_rules! settings {
             fn default() -> Self {
                 Settings {
                     mode: Mode::Hybrid,
-                    studioRevisions: Revisions { B11: true, B12: true },
+                    studioRevisions: Revisions::default(),
                     $($flag: $bool,)*
                     $($key: $value,)*
                 }
@@ -54,10 +69,7 @@ macro_rules! settings {
                     _ => self.mode,
                 };
                 if let Some(revisions) = v.get("studioRevisions") {
-                    let enabled = |name, previous| revisions.is_object() &&
-                        revisions.get(name).map_or(previous, |v| v == true);
-                    self.studioRevisions.B11 = enabled("B11", self.studioRevisions.B11);
-                    self.studioRevisions.B12 = enabled("B12", self.studioRevisions.B12);
+                    self.studioRevisions.patch(revisions);
                 }
                 $(if let Some(b) = v[stringify!($flag)].as_bool() {
                     self.$flag = b;
@@ -166,5 +178,48 @@ impl Configuration {
 
     pub fn retry(&mut self) {
         self.stamp = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn archive_revisions_are_sparse_and_independent() {
+        let old = Settings::default().patch(&json!({
+            "studioRevisions":{"B11":false,"B13":false,"X99":true}
+        }));
+        let baseline = serde_json::to_value(&old.studioRevisions).unwrap();
+        assert_eq!(baseline["B11"], false);
+        assert_eq!(baseline["B12"], true);
+        assert!(baseline.get("B13").is_none() && baseline.get("X99").is_none());
+        for n in 14..=20 {
+            let key = format!("B{n}");
+            assert_eq!(baseline[&key], true);
+            for disabled in [json!(false), Value::Null, json!("true"), json!(1)] {
+                let off = old
+                    .clone()
+                    .patch(&json!({"studioRevisions":{(&key):disabled}}));
+                let mut expected = baseline.clone();
+                expected[&key] = json!(false);
+                assert_eq!(
+                    serde_json::to_value(&off.studioRevisions).unwrap(),
+                    expected
+                );
+                let restored = off.patch(&json!({"studioRevisions":{(&key):true}}));
+                assert!(restored == old);
+            }
+        }
+        let bad = old.patch(&json!({"studioRevisions":null}));
+        let flags = serde_json::to_value(&bad.studioRevisions).unwrap();
+        assert!(
+            flags
+                .as_object()
+                .unwrap()
+                .values()
+                .all(|flag| flag == false)
+        );
     }
 }
