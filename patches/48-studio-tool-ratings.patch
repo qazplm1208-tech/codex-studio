@@ -1,0 +1,580 @@
+diff --git a/codex-rs/core/src/lib.rs b/codex-rs/core/src/lib.rs
+--- a/codex-rs/core/src/lib.rs
++++ b/codex-rs/core/src/lib.rs
+@@ -14,6 +14,7 @@
+ mod studio_style;
+ mod studio_hygiene;
+ mod studio_edits;
++mod studio_ratings;
+ mod studio_usage;
+ mod studio_diagnostics;
+ mod studio_budget;
+diff --git a/codex-rs/core/src/studio_compact.rs b/codex-rs/core/src/studio_compact.rs
+--- a/codex-rs/core/src/studio_compact.rs
++++ b/codex-rs/core/src/studio_compact.rs
+@@ -60,15 +60,17 @@
+ // 只加入当前进程的工具路由，不写进持久化的会话工具清单。
+ pub(crate) fn with_recall(
+     t: &TurnContext,
++    thread: codex_protocol::ThreadId,
+     tools: Arc<[DynamicToolSpec]>,
+-) -> Arc<[DynamicToolSpec]> {
++) -> (Arc<[DynamicToolSpec]>, Option<Arc<crate::studio_ratings::Ledger>>) {
+     let cfg = crate::studio_usage::options().unwrap_or(Value::Null);
+     let enabled = |key: &str| cfg.is_object() && cfg.get(key).is_none_or(|x| x == true);
+     let archive = active(t);
+     let extra = crate::studio_background::spec(t, &cfg);
+     let swarm = enabled("agentSwarm") && crate::studio_swarm::visible(t);
+-    if !archive && extra.is_none() && !swarm {
+-        return tools;
++    let ratings = crate::studio_ratings::prepare(t, thread, &cfg, &tools);
++    if !archive && extra.is_none() && !swarm && ratings.is_none() {
++        return (tools, None);
+     }
+     let taken = |name: &str| {
+         tools.iter().any(|s| match s {
+@@ -86,7 +88,8 @@
+         list.push(spec);
+     }
+     if !archive {
+-        return Arc::from(list);
++        if ratings.is_some() { list.push(crate::studio_ratings::spec()); }
++        return (Arc::from(list), ratings);
+     }
+     let read = !taken(crate::studio_read::NAME) && enabled("workspaceRead");
+     if !taken(NAME) {
+@@ -135,7 +138,8 @@
+     if read {
+         list.push(crate::studio_read::spec());
+     }
+-    Arc::from(list)
++    if ratings.is_some() { list.push(crate::studio_ratings::spec()); }
++    (Arc::from(list), ratings)
+ }
+
+ // 归档进程只在需要读取或投影时保留。计时器只释放自己创建的空闲实例。
+diff --git a/codex-rs/core/src/studio_usage.rs b/codex-rs/core/src/studio_usage.rs
+--- a/codex-rs/core/src/studio_usage.rs
++++ b/codex-rs/core/src/studio_usage.rs
+@@ -81,9 +81,13 @@
+     })
+ }
+
++pub(crate) fn config_path() -> Option<PathBuf> {
++    let exe = std::env::current_exe().ok()?;
++    Some(exe.parent()?.parent()?.parent()?.join("live-compact.json"))
++}
++
+ pub(crate) fn options() -> Option<Value> {
+-    let exe = std::env::current_exe().ok()?;
+-    let config = exe.parent()?.parent()?.parent()?.join("live-compact.json");
++    let config = config_path()?;
+     if !plain(&config) { return None; }
+     let mut options = String::new();
+     fs::File::open(config).ok()?.take(32769).read_to_string(&mut options).ok()?;
+diff --git a/codex-rs/core/src/session/mod.rs b/codex-rs/core/src/session/mod.rs
+--- a/codex-rs/core/src/session/mod.rs
++++ b/codex-rs/core/src/session/mod.rs
+@@ -4800,7 +4800,9 @@
+                 settings = Arc::new(inherited_settings);
+             }
+         }
+-        let dynamic_tools = crate::studio_compact::with_recall(&turn_context, self.dynamic_tools().await);
++        let (dynamic_tools, ratings) = crate::studio_compact::with_recall(
++            &turn_context, self.thread_id(), self.dynamic_tools().await,
++        );
+         let token_budget = token_budget::resolve_token_budget(
+             turn_context.configured_token_budget.as_ref(),
+             turn_context.use_model_token_budget_defaults,
+@@ -4859,6 +4861,8 @@
+             ));
+             extension_data.insert_arc(Arc::clone(&settings.model_info.model));
+             extension_data.insert(Arc::clone(&dynamic_tools));
++            // 只在本次采样确实附带评价工具时保留内存凭据，不进入模型输入或持久化会话。
++            if let Some(ratings) = ratings { extension_data.insert_arc(ratings); }
+             // Standalone and hosted search must use the same turn-scoped permission mode.
+             extension_data.insert(turn_context.config.web_search_mode.value());
+             if turn_context.config.use_search_mcp == Some(true) {
+diff --git a/codex-rs/core/src/tools/registry.rs b/codex-rs/core/src/tools/registry.rs
+--- a/codex-rs/core/src/tools/registry.rs
++++ b/codex-rs/core/src/tools/registry.rs
+@@ -1046,6 +1046,9 @@
+
+         let log_payload = tool_log_payload(&invocation.payload, &invocation.source);
+
++        let mut rating = crate::studio_ratings::Attempt::start(&invocation, || {
++            (tool.is_third_party_tool(), tool.mcp_server_name().is_some())
++        });
+         let handler_started_at = Instant::now();
+         let mut result = otel
+             .log_tool_result_with_tags(
+@@ -1056,7 +1059,10 @@
+                 &extra_trace_fields,
+                 || crate::studio_compact::semantics::observed(
+                     &mut studio_attempt,
+-                    handle_any_tool(registered_tool, invocation.clone(), call_state.as_deref()),
++                    crate::studio_ratings::observe(
++                        &mut rating,
++                        handle_any_tool(registered_tool, invocation.clone(), call_state.as_deref()),
++                    ),
+                 ),
+                 |result| {
+                     (
+@@ -1066,6 +1072,7 @@
+                 },
+             )
+             .await;
++        if let Some(attempt) = &mut rating { attempt.elapsed(handler_started_at.elapsed()); }
+         let success = match &result {
+             Ok(result) => result.result.success_for_logging(),
+             Err(_) => false,
+@@ -1153,6 +1160,9 @@
+                     }
+                 }
+                 tool.on_tool_result_accepted(&invocation, result.result.as_ref());
++                if no_override && let Some(attempt) = rating {
++                    attempt.finish(!success).await;
++                }
+                 if let Some(attempt) = studio_attempt {
+                     let delivered = success && no_override;
+                     attempt.finish(&invocation, delivered && !tool.is_third_party_tool()
+@@ -1167,6 +1177,9 @@
+                 Ok(result)
+             }
+             Err(err) => {
++                if matches!(&err, FunctionCallError::RespondToModel(_)) && let Some(attempt) = rating {
++                    attempt.finish(true).await;
++                }
+                 dispatch_trace.record_failed(&err);
+                 Err(err)
+             }
+diff --git a/codex-rs/core/src/tools/handlers/dynamic.rs b/codex-rs/core/src/tools/handlers/dynamic.rs
+--- a/codex-rs/core/src/tools/handlers/dynamic.rs
++++ b/codex-rs/core/src/tools/handlers/dynamic.rs
+@@ -126,6 +126,14 @@
+         &self,
+         invocation: ToolInvocation,
+     ) -> Result<Box<dyn crate::tools::context::ToolOutput>, FunctionCallError> {
++        if self.tool_name.namespace.is_none() && self.tool_name.name == crate::studio_ratings::NAME
++            && !crate::studio_ratings::collision(&invocation.session.dynamic_tools().await)
++        {
++            let result = crate::studio_ratings::submit(&invocation).await;
++            let ok = result.is_ok();
++            let message = result.unwrap_or_else(|e| e).to_owned();
++            return Ok(boxed_tool_output(FunctionToolOutput::from_text(message, Some(ok))));
++        }
+         // 代码模式的内层调用编号不是模型看到的编号，只接受原始单元有明确归属的读取。
+         let via_code = self.tool_name.name == crate::studio_read::NAME
+             && matches!(&invocation.source, crate::tools::context::ToolCallSource::CodeMode {..});
+@@ -159,6 +167,7 @@
+                 codex_protocol::dynamic_tools::DynamicToolSpec::Namespace(n)=>n.name==self.tool_name.name,
+             })
+         {
++            crate::studio_ratings::internal();
+             let result = crate::studio_swarm::execute(&session, &turn, &args);
+             let ok = result.is_ok();
+             return Ok(boxed_tool_output(FunctionToolOutput::from_text(result.unwrap_or_else(|e|e), Some(ok))));
+@@ -173,6 +182,7 @@
+                 codex_protocol::dynamic_tools::DynamicToolSpec::Namespace(n)=>n.name==self.tool_name.name,
+             })
+         {
++            crate::studio_ratings::internal();
+             let thread = session.thread_id().to_string();
+             if self.tool_name.name == "live_compact_context" && args["action"] == "checkpoint" {
+                 let (text, ok) = crate::studio_compact::checkpoint(&turn, &thread, &args)
+@@ -220,6 +230,7 @@
+             let env = crate::tools::handlers::selected_executor(&environments, &step_context.environments)?;
+             let policy = crate::studio_compact::read_delta::configured();
+             let mut observed = Vec::new();
++            crate::studio_ratings::internal();
+             let (text, ok, file) = crate::studio_read::read(
+                 env, &session.thread_id().to_string(), &args, policy.and_then(|p| p.range_min()),
+                 &mut observed,
+@@ -252,6 +263,7 @@
+                 FunctionCallError::RespondToModel("已取消归档请求。".to_string())
+             })?;
+             if let Some((text, success)) = local {
++                crate::studio_ratings::internal();
+                 return Ok(boxed_tool_output(FunctionToolOutput::from_text(text, Some(success))));
+             }
+         }
+diff --git a/codex-rs/core/src/tools/handlers/unified_exec/exec_command.rs b/codex-rs/core/src/tools/handlers/unified_exec/exec_command.rs
+--- a/codex-rs/core/src/tools/handlers/unified_exec/exec_command.rs
++++ b/codex-rs/core/src/tools/handlers/unified_exec/exec_command.rs
+@@ -306,6 +306,9 @@
+         };
+         match result {
+             Ok(mut response) => {
++                if response.exit_code.is_some_and(|code| code != 0) {
++                    crate::studio_ratings::failed_exit();
++                }
+                 let tags = [shell_snapshot_mode_tag(&session)];
+                 step_context.session_telemetry.counter(
+                     EXEC_COMMAND_INITIAL_OUTPUT_COLLECTION_TOTAL_METRIC,
+@@ -336,6 +339,7 @@
+                 output_omitted_bytes,
+                 ..
+             }) => {
++                crate::studio_ratings::failed_exit();
+                 let output_text = output.aggregated_output.text;
+                 let original_token_count =
+                     original_token_count.unwrap_or_else(|| approx_token_count(&output_text));
+diff --git a/codex-rs/core/src/tools/handlers/unified_exec/write_stdin.rs b/codex-rs/core/src/tools/handlers/unified_exec/write_stdin.rs
+--- a/codex-rs/core/src/tools/handlers/unified_exec/write_stdin.rs
++++ b/codex-rs/core/src/tools/handlers/unified_exec/write_stdin.rs
+@@ -149,7 +149,12 @@
+             )
+             .await;
+         let message = match result {
+-            Ok(response) => return Ok(boxed_tool_output(response)),
++            Ok(response) => {
++                if response.exit_code.is_some_and(|code| code != 0) {
++                    crate::studio_ratings::failed_exit();
++                }
++                return Ok(boxed_tool_output(response));
++            }
+             Err(UnifiedExecError::Cancelled) => {
+                 let secs = started.elapsed().as_secs_f32().max(0.1);
+                 return Ok(boxed_tool_output(AbortedToolOutput::user(secs)));
+diff --git a/codex-rs/core/src/studio_ratings.rs b/codex-rs/core/src/studio_ratings.rs
+new file mode 100644
+--- /dev/null
++++ b/codex-rs/core/src/studio_ratings.rs
+@@ -0,0 +1,337 @@
++//! 可选的本机工具评价。只有处理器实际完成后才能生成票据；模型不能提供调用编号、
++//! 线程、结果、耗时或自由文本。票据只在本轮内存中使用，不进入历史或工具输出。
++use crate::session::turn_context::TurnContext;
++use crate::tools::context::{ToolCallSource, ToolInvocation, ToolPayload};
++use codex_protocol::ThreadId;
++use codex_protocol::dynamic_tools::{DynamicToolFunctionSpec, DynamicToolNamespaceTool, DynamicToolSpec};
++use serde::Deserialize;
++use serde_json::{Value, json};
++use std::cell::Cell;
++use std::collections::HashMap;
++use std::path::PathBuf;
++use std::sync::atomic::{AtomicBool, Ordering};
++use std::sync::{Arc, Mutex};
++use std::time::{Duration, SystemTime};
++use tokio_util::sync::CancellationToken;
++
++#[allow(dead_code)]
++mod store {
++    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../../../crates/studio-rs/src/feedback/review_store.rs"));
++}
++
++pub(crate) const NAME: &str = "studio_rate_tool";
++
++pub(crate) fn spec() -> DynamicToolSpec {
++    DynamicToolSpec::Function(DynamicToolFunctionSpec {
++        name: NAME.to_owned(),
++        description: "可选：评本线程本轮该工具最近一次真实调用，1 差、5 好，issue 选表现、improve 选改进。只记本机统计。有改进价值时顺带评，优先在已有 exec 内，别专为评分多发一轮，不用每次评。".into(),
++        input_schema: json!({"type":"object","additionalProperties":false,
++            "required":["tool","score","issue","improve"],"properties":{
++                "tool":{"type":"string","enum":store::TOOLS},
++                "score":{"type":"integer","minimum":1,"maximum":5},
++                "issue":{"type":"string","enum":store::ISSUES},
++                "improve":{"type":"string","enum":store::IMPROVE}
++            }}),
++        output_schema: None,
++        defer_loading: false,
++    })
++}
++
++fn enabled(cfg: &Value) -> bool {
++    cfg.get("studioRevisions").and_then(Value::as_object).is_some_and(|r| {
++        r.get("B29").and_then(Value::as_bool) == Some(true)
++            && r.get("F03").is_none_or(|v| v == true)
++    })
++}
++
++pub(crate) fn collision(tools: &[DynamicToolSpec]) -> bool {
++    tools.iter().any(|tool| match tool {
++        DynamicToolSpec::Function(f) => f.name == NAME,
++        DynamicToolSpec::Namespace(n) => n.name == NAME || n.tools.iter()
++            .any(|entry| matches!(entry, DynamicToolNamespaceTool::Function(f) if f.name == NAME)),
++    })
++}
++
++#[derive(PartialEq, Eq)]
++struct Generation {
++    home: PathBuf,
++    settings: SystemTime,
++}
++
++impl Generation {
++    fn current() -> Option<Self> {
++        let home = PathBuf::from(std::env::var_os("CODEX_STUDIO_LC_HOME")?);
++        if !home.is_absolute() || !home.ends_with("live-compact") { return None; }
++        let path = crate::studio_usage::config_path()?;
++        let settings = std::fs::symlink_metadata(path).ok()?.modified().ok()?;
++        Some(Self { home, settings })
++    }
++}
++
++// 同名调用可能并行完成。先记完成次序；磁盘落锁顺序和写入失败都不能倒退到前一票。
++#[derive(Default)]
++struct Latest {
++    order: u64,
++    slots: HashMap<&'static str, (u64, Option<store::Ticket>)>,
++}
++
++impl Latest {
++    fn reserve(&mut self, tool: &'static str) -> Option<u64> {
++        self.order = self.order.checked_add(1)?;
++        self.slots.insert(tool, (self.order, None));
++        Some(self.order)
++    }
++
++    fn publish(&mut self, tool: &str, order: u64, value: store::Ticket) {
++        if let Some((latest, slot)) = self.slots.get_mut(tool) && *latest == order {
++            *slot = Some(value);
++        }
++    }
++
++    fn take(&mut self, tool: &str) -> Option<store::Ticket> {
++        self.slots.get_mut(tool)?.1.take()
++    }
++}
++
++pub(crate) struct Ledger {
++    owner: ThreadId,
++    turn: String,
++    generation: Generation,
++    active: AtomicBool,
++    latest: Mutex<Latest>,
++}
++
++impl Ledger {
++    fn belongs(&self, owner: ThreadId, turn: &str) -> bool {
++        self.owner == owner && self.turn == turn && self.active.load(Ordering::Acquire)
++    }
++
++    fn ready(&self, cancel: &CancellationToken) -> bool {
++        if cancel.is_cancelled() || !self.active.load(Ordering::Acquire) { return false; }
++        if !crate::studio_usage::options().as_ref().is_some_and(enabled)
++            || Generation::current().as_ref() != Some(&self.generation)
++        {
++            self.active.store(false, Ordering::Release);
++            return false;
++        }
++        !cancel.is_cancelled() && self.active.load(Ordering::Acquire)
++    }
++}
++
++// 复用本次构建工具清单时读取的设置。未开启时不附加工具、提示、票据或额外配置读取。
++pub(crate) fn prepare(
++    turn: &TurnContext, owner: ThreadId, cfg: &Value, tools: &[DynamicToolSpec],
++) -> Option<Arc<Ledger>> {
++    let next = (enabled(cfg) && crate::studio_swarm::visible(turn) && !collision(tools))
++        .then(Generation::current).flatten();
++    if let Some(previous) = turn.extension_data.get::<Ledger>() {
++        if previous.belongs(owner, &turn.sub_id) && next.as_ref() == Some(&previous.generation) {
++            return Some(previous);
++        }
++        previous.active.store(false, Ordering::Release);
++        turn.extension_data.remove::<Ledger>();
++    }
++    let ledger = Arc::new(Ledger {
++        owner, turn: turn.sub_id.clone(), generation: next?, active: AtomicBool::new(true),
++        latest: Mutex::default(),
++    });
++    turn.extension_data.insert_arc(Arc::clone(&ledger));
++    Some(ledger)
++}
++
++fn issued(invocation: &ToolInvocation) -> Option<Arc<Ledger>> {
++    let ledger = invocation.step_context.extension_data.get::<Ledger>()?;
++    if invocation.step_context.hook_rewrote_input
++        || !matches!(invocation.source, ToolCallSource::Direct | ToolCallSource::CodeMode { .. })
++        || !invocation.tool_name.is_default_namespace()
++        || !ledger.belongs(invocation.session.thread_id(), &invocation.turn.sub_id)
++        || !Arc::ptr_eq(&ledger, &invocation.turn.extension_data.get::<Ledger>()?)
++    {
++        return None;
++    }
++    Some(ledger)
++}
++
++fn known(name: &str, list: &'static [&'static str]) -> Option<&'static str> {
++    list.iter().copied().find(|v| *v == name)
++}
++
++// 内置动态工具也使用第三方分发器，必须由真正的 Studio 分支签认，不能凭同名采集。
++// 终端的通用日志成功只表示请求有返回，非零退出码由原处理器直接标记，不检查输出文本。
++#[derive(Default, Clone, Copy, PartialEq, Eq)]
++enum Signal {
++    #[default]
++    None,
++    Internal,
++    FailedExit,
++}
++tokio::task_local! { static RESULT: Cell<Signal>; }
++pub(crate) fn internal() {
++    let _ = RESULT.try_with(|v| v.set(Signal::Internal));
++}
++pub(crate) fn failed_exit() {
++    let _ = RESULT.try_with(|v| v.set(Signal::FailedExit));
++}
++
++pub(crate) struct Attempt {
++    ledger: Arc<Ledger>,
++    tool: &'static str,
++    dynamic: bool,
++    signal: Signal,
++    cancel: CancellationToken,
++    slow: bool,
++}
++
++impl Attempt {
++    pub(crate) fn start(invocation: &ToolInvocation, origin: impl FnOnce() -> (bool, bool)) -> Option<Self> {
++        let ledger = issued(invocation)?;
++        let (third_party, mcp) = origin();
++        if mcp { return None; }
++        let tool = known(&invocation.tool_name.name, store::TOOLS)?;
++        let dynamic = matches!(tool, "studio_read" | "live_compact_context" | "studio_background" | "studio_swarm");
++        if third_party != dynamic || !ledger.ready(&invocation.cancellation_token) { return None; }
++        Some(Self {
++            ledger, tool, dynamic, signal: Signal::None,
++            cancel: invocation.cancellation_token.clone(), slow: false,
++        })
++    }
++
++    pub(crate) fn elapsed(&mut self, elapsed: Duration) {
++        self.slow = elapsed >= Duration::from_secs(5);
++    }
++
++    pub(crate) async fn finish(self, failed: bool) {
++        if self.cancel.is_cancelled() || self.dynamic && self.signal != Signal::Internal { return; }
++        let Self { ledger, tool, cancel, slow, signal, .. } = self;
++        let Some(order) = ledger.latest.lock().ok().and_then(|mut b| b.reserve(tool)) else { return };
++        let failed = failed || signal == Signal::FailedExit;
++        // 本机统计失败或忙碌时丢弃本次计数，不改写原结果，不把存储错误送给模型。
++        let _ = tokio::task::spawn_blocking(move || {
++            if !ledger.ready(&cancel) { return; }
++            let ticket = store::record_if(&ledger.generation.home, tool, failed, slow, || ledger.ready(&cancel));
++            if let Some(ticket) = ticket && let Ok(mut latest) = ledger.latest.lock() {
++                latest.publish(tool, order, ticket);
++            }
++        }).await;
++    }
++}
++
++pub(crate) async fn observe<T>(
++    attempt: &mut Option<Attempt>, future: impl Future<Output = T>,
++) -> T {
++    let Some(attempt) = attempt.as_mut() else { return future.await };
++    if !attempt.dynamic && !matches!(attempt.tool, "exec_command" | "write_stdin") {
++        return future.await;
++    }
++    RESULT.scope(Cell::new(Signal::None), async move {
++        let result = future.await;
++        attempt.signal = RESULT.with(Cell::get);
++        result
++    }).await
++}
++
++#[derive(Deserialize)]
++#[serde(deny_unknown_fields)]
++struct Rating {
++    tool: String,
++    score: u8,
++    issue: String,
++    improve: String,
++}
++
++impl Rating {
++    fn parse(text: &str) -> Option<Self> {
++        if text.len() > 512 || !text.trim_start().starts_with('{') { return None; }
++        let row: Self = serde_json::from_str(text).ok()?;
++        known(&row.tool, store::TOOLS)?;
++        known(&row.issue, store::ISSUES)?;
++        known(&row.improve, store::IMPROVE)?;
++        (1..=5).contains(&row.score).then_some(row)
++    }
++}
++
++pub(crate) async fn submit(invocation: &ToolInvocation) -> Result<&'static str, &'static str> {
++    const INVALID: &str = "只接受指定工具、1 至 5 的整数评分、表现标签和改进标签。";
++    let ledger = issued(invocation).filter(|b| b.ready(&invocation.cancellation_token))
++        .ok_or("本轮未启用工具评价或设置已变化。")?;
++    let ToolPayload::Function { arguments } = &invocation.payload else { return Err(INVALID) };
++    let rating = Rating::parse(arguments).ok_or(INVALID)?;
++    let ticket = ledger.latest.lock().ok().and_then(|mut b| b.take(&rating.tool))
++        .ok_or("本线程本轮没有该工具可评价的新调用，或该次已评。")?;
++    let cancel = invocation.cancellation_token.clone();
++    let saved = tokio::task::spawn_blocking(move || {
++        ledger.ready(&cancel) && store::rate_if(
++            &ledger.generation.home, ticket, rating.score, &rating.issue, &rating.improve,
++            || ledger.ready(&cancel),
++        )
++    }).await.unwrap_or(false);
++    if saved { Ok("已记入本机统计，未提交。") } else { Err("本次评价未保存，无需重试。") }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn requires_explicit_opt_in_and_has_no_free_text_field() {
++        for cfg in [json!(null), json!({}), json!({"studioRevisions":{"F03":true}}),
++            json!({"studioRevisions":{"B29":"true"}}), json!({"studioRevisions":{"B29":1}}),
++            json!({"studioRevisions":{"B29":true,"F03":false}}),
++            json!({"studioRevisions":{"B29":true,"F03":null}})]
++        {
++            assert!(!enabled(&cfg));
++        }
++        assert!(enabled(&json!({"studioRevisions":{"B29":true}})));
++        assert!(enabled(&json!({"studioRevisions":{"B29":true,"F03":true}})));
++        let spec = spec();
++        assert!(collision(std::slice::from_ref(&spec)));
++        let DynamicToolSpec::Function(def) = spec else { panic!("应注册为单个函数") };
++        assert_eq!(def.name, NAME);
++        assert_eq!(def.input_schema["properties"].as_object().unwrap().len(), 4);
++        assert_eq!(def.input_schema["additionalProperties"], false);
++        assert!(!store::TOOLS.contains(&NAME));
++    }
++
++    #[test]
++    fn reject_fabricated_feedback_and_repeated_fields() {
++        let valid = json!({"tool":"studio_read","score":4,"issue":"incomplete","improve":"more_context"});
++        assert!(Rating::parse(&valid.to_string()).is_some());
++        for (key, value) in [("tool",json!(NAME)),("tool",json!("exec")),("tool",json!("mcp__sample")),
++            ("score",json!(0)),("score",json!(6)),("score",json!("4")),("score",json!(3.5)),
++            ("issue",json!("任意内容")),("improve",json!("原始输出")),("text",json!("正文")),
++            ("thread",json!("另一线程")),("id",json!("调用编号")),("failed",json!(true))]
++        {
++            let mut row = valid.clone();
++            row[key] = value;
++            assert!(Rating::parse(&row.to_string()).is_none(), "不接受额外字段或伪造值：{key}");
++        }
++        assert!(Rating::parse(r#"{"tool":"studio_read","score":4,"score":3,"issue":"useful","improve":"keep"}"#).is_none());
++        assert!(Rating::parse(r#"["studio_read",4,"useful","keep"]"#).is_none());
++    }
++
++    #[test]
++    fn only_latest_completed_call_can_be_claimed_once() {
++        let temp = tempfile::tempdir().unwrap();
++        let home = temp.path().join("live-compact");
++        std::fs::create_dir(&home).unwrap();
++        let tool = "studio_read";
++        let mut recent = Latest::default();
++        let first = recent.reserve(tool).unwrap();
++        let second = recent.reserve(tool).unwrap();
++        let create = || store::record_if(&home, tool, false, false, || true).unwrap();
++        recent.publish(tool, first, create());
++        assert!(recent.take(tool).is_none());
++        recent.publish(tool, second, create());
++        assert!(recent.take("exec_command").is_none());
++        let ticket = recent.take(tool).unwrap();
++        assert!(recent.take(tool).is_none());
++        assert!(store::rate_if(&home, ticket, 5, "useful", "keep", || true));
++        let rows = store::snapshot(&home).unwrap();
++        assert_eq!(rows[0].calls, 2);
++        assert_eq!(rows[0].rated(), 1);
++        let next = recent.reserve(tool).unwrap();
++        recent.publish(tool, next, create());
++        store::invalidate(&home).unwrap();
++        assert!(!store::rate_if(&home, recent.take(tool).unwrap(), 1, "slow", "faster", || true));
++    }
++}
