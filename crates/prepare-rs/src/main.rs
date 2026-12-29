@@ -66,6 +66,7 @@ const LAYOUT: &[Target] = &[
             "34-tool-semantics.patch",
             "35-compact-evidence.patch",
             "36-stage-bundled.patch",
+            "37-quiet-identity.patch",
         ],
     },
     Target {
@@ -105,6 +106,7 @@ const LAYOUT: &[Target] = &[
             "34-tool-semantics.patch",
             "35-compact-evidence.patch",
             "36-stage-bundled.patch",
+            "37-quiet-identity.patch",
         ],
     },
     Target {
@@ -437,6 +439,7 @@ mod tests {
             "34-tool-semantics.patch",
             "35-compact-evidence.patch",
             "36-stage-bundled.patch",
+            "37-quiet-identity.patch",
         ];
         for name in ["official", "custom"] {
             let target = LAYOUT.iter().find(|t| t.name == name).unwrap();
