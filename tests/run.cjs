@@ -39,7 +39,10 @@ function main(){
  test('background-profiles')
  test('archive-pressure')
  test('visible-overlap')
- if(args.includes('--stress'))test('read-pages-bench')
+ if(args.includes('--stress')){
+   test('read-pages-bench')
+   test('read-pages-long')
+ }
  for(const flags of [[],['--custom']]){
    test('overlap-wire',...flags)
    test('windows-read-encoding',...flags)

@@ -123,6 +123,7 @@ node --no-warnings tests/background-profiles.cjs
 node --no-warnings tests/archive-pressure.cjs
 node --no-warnings tests/visible-overlap.cjs
 node --no-warnings tests/read-pages-bench.cjs
+node --no-warnings tests/read-pages-long.cjs
 node --no-warnings tests/overlap-wire.cjs
 node --no-warnings tests/overlap-wire.cjs --custom
 node --no-warnings tests/windows-read-encoding.cjs
