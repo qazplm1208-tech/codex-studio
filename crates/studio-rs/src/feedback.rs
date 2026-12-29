@@ -1,6 +1,10 @@
 //! 仅允许原版侧栏发起的反馈操作。不能读取调用方指定的路径、地址、响应头或身份字段。
 mod content;
 mod export;
+// 采集端和读取端共用固定格式；宿主不编入任何模型可调用的评分入口。
+#[allow(dead_code)]
+mod review_store;
+mod reviews;
 mod storage;
 #[cfg(test)]
 mod tests;
@@ -29,6 +33,9 @@ const UNSENT: &str = "没有收到服务确认。保留查询码后，可手动�
 const PREVIEW: &str = "内容已变化或预览已过期，请重新核对。";
 const ISSUE: &str = "https://github.com/qazplm1208-tech/codex-studio/issues/";
 const AGE: Duration = Duration::from_secs(15 * 60);
+pub(crate) fn expire_tickets(ctx: &App) {
+    let _ = review_store::invalidate(&ctx.live());
+}
 static PREVIEWS: LazyLock<Mutex<HashMap<String, Instant>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 type Post<'a> = dyn Fn(Action, &[u8]) -> Res<(u16, Vec<u8>)> + 'a;
@@ -329,6 +336,7 @@ fn process(ctx: &App, a: &V, service: &str, post: &Post) -> Res<V> {
         return Err("反馈入口已关闭，可在分项回退中恢复。".into());
     }
     match op {
+        "reviews" | "reviewToggle" | "reviewDraft" | "clearReviews" => reviews::action(ctx, a),
         "status" => {
             fields(a, &[])?;
             let state = storage::read(ctx)?;

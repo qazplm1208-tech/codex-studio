@@ -130,8 +130,9 @@ fn permitted_feedback(args: &V) -> bool {
     };
     let accepted = args["accept"] == true;
     match args["action"].as_str() {
-        Some("status" | "draft") => map.len() == 1,
-        Some("clear") => accepted && fields(&["accept"]),
+        Some("status" | "draft" | "reviews" | "reviewDraft") => map.len() == 1,
+        Some("reviewToggle") => map.len() == 2 && args["enabled"].is_boolean(),
+        Some("clear" | "clearReviews") => accepted && fields(&["accept"]),
         Some("save" | "preview") => args["body"].is_string() && fields(&["kind", "title", "body"]),
         Some("send" | "export") => {
             accepted

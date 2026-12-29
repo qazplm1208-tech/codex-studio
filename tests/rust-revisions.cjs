@@ -35,7 +35,12 @@ assert.equal(effects.F06,'下次打开 Studio 页时生效。')
 assert.equal(defaults.B07,true)
 assert.equal(defaults.B09,true)
 assert.equal(defaults.B10,true)
-assert.equal(Object.keys(defaults).length,40)
+assert.equal(Object.keys(defaults).length,41)
+assert.equal(defaults.B29,false)
+assert.match(effects.B29,/F03/)
+assert.equal(list().items.find(x=>x.id==='B29').title,'AI 工具评价')
+assert.deepEqual(state(run(['on','B29'])),{...defaults,B29:true})
+assert.deepEqual(state(run(['off','B29'])),defaults)
 assert.equal(list().conditions,undefined,'页面专用条件不向外部命令行公开')
 const added={F07:'分项回退筛选',F08:'分项依赖提示',F09:'普通设置定位',
  B22:'后台网页临时目录回收',B23:'归档余量利用',B24:'连续阅读去重',B25:'中文读取乱码校正',B26:'工作区连续翻页去重',

@@ -479,13 +479,13 @@ if($Mode -eq 'smoke'){
     if($options.ExitCode){throw '安装后的分项列表不可读。'}
     $flags=Get-Content -LiteralPath $outPath -Raw -Encoding utf8|ConvertFrom-Json
     $expected=@('F01','F02','F03','F04','F05','F06','F07','F08','F09','F10','B01','B02','B03','B04','B05','B07','B09','B10','B11','B12','B13',
-        'B14','B15','B16','B17','B18','B19','B20','B21','B22','B23','B24','B25','B26','B27','B28','V01','V02','V03','N01')
+        'B14','B15','B16','B17','B18','B19','B20','B21','B22','B23','B24','B25','B26','B27','B28','B29','V01','V02','V03','N01')
     if(Compare-Object -ReferenceObject $expected -DifferenceObject @($flags.items.id)){throw '安装后分项列表与试用范围不符。'}
     foreach($entry in $flags.items){
-        $on=$entry.id -notin @('B04','B05','V01')
+        $on=$entry.id -notin @('B04','B05','B29','V01')
         if($entry.enabled -isnot [bool] -or $entry.enabled -ne $on -or $entry.defaultEnabled -ne $on){throw "默认值不符：$($entry.id)"}
     }
-    Write-Output "新安装默认原样、无图；$($expected.Count) 个分项已核对，B04、B05 与 V01 默认关闭。"
+    Write-Output "新安装默认原样、无图；$($expected.Count) 个分项已核对，B04、B05、B29 与 V01 默认关闭。"
     Write-Output '工作区阅读、子代理简报、压缩前缀保护、长间隔续接和 GitHub 更新提示默认开启。每 15 分钟只核对本机记录，订阅抽测关闭，额度保护线 10%。'
     $seal=[ordered]@{
         trial=$name
@@ -522,7 +522,7 @@ if($Mode -eq 'smoke'){
     $oldPrefs|Add-Member -Force -NotePropertyName performanceMode -NotePropertyValue 'light'
     $oldPrefs|Add-Member -Force -NotePropertyName studioRevisions -NotePropertyValue ([ordered]@{B01=$false;V03=$false;F05=$false;F06=$false;B07=$false;B09=$false;B10=$false;B11=$false;B12=$false;B13=$false;
         B14=$false;B15=$false;B16=$false;B17=$false;B18=$false;B19=$false;B20=$false;B21=$false;
-        B22=$false;B23=$false;B24=$false;B25=$false;B26=$false;B27=$false;B28=$false;
+        B22=$false;B23=$false;B24=$false;B25=$false;B26=$false;B27=$false;B28=$false;B29=$true;
         F07=$false;F08=$false;F09=$false;F10=$false;X99=@{data='future'}})
     $oldPrefs|Add-Member -Force -NotePropertyName studioGlass -NotePropertyValue ([ordered]@{transparency=63;blur=15})
     $oldPrefs|ConvertTo-Json -Depth 16|Set-Content -LiteralPath $settings -Encoding utf8NoBOM

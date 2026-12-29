@@ -190,6 +190,14 @@ const CATALOG: &[Entry] = &[
         description: "拦住能识别的越界写入、整库格式化、批量修复和覆盖还原命令。不会改系统权限，也不隔离任意脚本。",
         restart: false,
     },
+    #[cfg(feature = "storage")]
+    Entry {
+        id: "B29",
+        default_on: false,
+        title: "AI 工具评价",
+        description: "允许 AI 评价本轮实际用过的工具，可能增加少量工具调用。近 30 天只在本机统计次数、结果、耗时分组、分数和固定标签；可预览后手动提交。",
+        restart: false,
+    },
     Entry {
         id: "B03",
         default_on: true,
@@ -364,6 +372,7 @@ fn effect(item: &Entry) -> &'static str {
         "B26" => "需启用工作区阅读、去重和混合或入站归档模式。下次读取生效，与 B03、B24 独立。",
         "B27" => "下一次主任务开始时生效。限制范围只接受用户更改，关闭本项时 B28 暂停。",
         "B28" => "需开启 B27。下一次主任务开始时生效。",
+        "B29" => "需开启 F03。下次任务开始后可评；关闭即停止采集，已有统计可在反馈页清空。",
         _ => "下次打开相关页面时生效。",
     }
 }
@@ -428,6 +437,11 @@ pub(crate) fn change(ctx: &App, id: &str, on: bool) -> Res<V> {
         assign(all, id, on)
     })?;
     let all = parse_json(&bytes)?;
+    #[cfg(feature = "storage")]
+    if matches!(id, "B29" | "F03") {
+        // 已保存的关闭选择必须立即生效。历史统计不可用时，不能让关开关也失败。
+        crate::feedback::expire_tickets(ctx);
+    }
     let mut result = describe(ctx, &all)?;
     #[cfg(feature = "storage")]
     if matches!(id, "V02" | "V03" | "F04") {
@@ -543,11 +557,11 @@ mod tests {
         assert_eq!(update("F03", false)["feedbackEntry"], "");
         let shown = update("F03", true);
         assert_eq!(shown["feedbackEntry"], crate::page::feedback_entry(false));
-        assert_eq!(shown["items"].as_array().unwrap().len(), 40);
+        assert_eq!(shown["items"].as_array().unwrap().len(), 41);
         let html = controls();
         for id in [
             "B14", "B15", "B16", "B17", "B18", "B19", "B20", "B21", "B22", "B23", "B24",
-            "B25", "B26", "B27", "B28", "F07", "F08", "F09", "F10",
+            "B25", "B26", "B27", "B28", "B29", "F07", "F08", "F09", "F10",
         ] {
             assert_eq!(html.matches(&format!(r#"id="revision-{id}""#)).count(), 1);
             assert!(html.contains(&format!("{id} · {}", entry(id).unwrap().title)));

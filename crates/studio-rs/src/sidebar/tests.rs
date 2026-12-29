@@ -131,6 +131,10 @@ fn feedback_is_limited_to_the_named_private_operations() {
     };
     for sample in [
         json!({"action":"status"}),
+        json!({"action":"reviews"}),
+        json!({"action":"reviewDraft"}),
+        json!({"action":"reviewToggle","enabled":true}),
+        json!({"action":"clearReviews","accept":true}),
         json!({"action":"preview","kind":"feature","body":"本机合成反馈"}),
         json!({"action":"diagnostics","items":["version","performance","usage"]}),
         json!({"action":"export","body":"合成","digest":"演练","accept":true}),
@@ -139,6 +143,12 @@ fn feedback_is_limited_to_the_named_private_operations() {
     }
     for sample in [
         json!({"action":"send","body":"合成","digest":"演练"}),
+        json!({"action":"reviews","path":"随意"}),
+        json!({"action":"reviewToggle","enabled":"true"}),
+        json!({"action":"reviewDraft","send":true}),
+        json!({"action":"clearReviews","accept":false}),
+        json!({"action":"clearReviews","accept":true,"all":true}),
+        json!({"action":"rate","tool":"studio_read","score":1}),
         json!({"action":"export","body":"合成","digest":"演练","accept":true,"path":"untrusted"}),
         json!({"action":"preview","body":"合成","url":"untrusted"}),
         json!({"action":"diagnostics","items":["chat"]}),

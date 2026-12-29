@@ -1,5 +1,7 @@
 //! 使用临时目录与合成输入。普通测试没有网络，跨服务用例仅连接本次子进程的回环地址。
 use super::*;
+#[path = "review_tests.rs"]
+mod tool_reviews;
 use std::{cell::RefCell, fs, path::PathBuf};
 
 struct Lab {
