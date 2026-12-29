@@ -61,9 +61,10 @@ async function play(options,route){
  const service=http.createServer(async(req,res)=>{
   try{
    if(!req.url.endsWith('/responses')){res.writeHead(404);res.end();return}
-   if(options.ws)throw Error('WebSocket 断开后意外回退到 HTTP')
+   if(options.ws&&!options.acceptHttp)throw Error('WebSocket 断开后意外回退到 HTTP')
    const pieces=[];for await(const chunk of req)pieces.push(chunk)
    const body=Buffer.concat(pieces),payload=JSON.parse(req.headers['content-encoding']==='zstd'?zlib.zstdDecompressSync(body):body)
+   if(options.ws&&!options.acceptHttp(payload))throw Error('主会话不应回退到 HTTP')
    await dispatch(payload,res,req.headers)
   }catch(e){problem??=e;res.writeHead(500);res.end()}
  })
