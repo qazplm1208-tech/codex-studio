@@ -69,6 +69,7 @@ const LAYOUT: &[Target] = &[
             "37-quiet-identity.patch",
             "38-workspace-hygiene.patch",
             "39-windows-read-encoding.patch",
+            "40-workspace-overlap.patch",
         ],
     },
     Target {
@@ -111,6 +112,7 @@ const LAYOUT: &[Target] = &[
             "37-quiet-identity.patch",
             "38-workspace-hygiene.patch",
             "39-windows-read-encoding.patch",
+            "40-workspace-overlap.patch",
         ],
     },
     Target {
@@ -446,6 +448,7 @@ mod tests {
             "37-quiet-identity.patch",
             "38-workspace-hygiene.patch",
             "39-windows-read-encoding.patch",
+            "40-workspace-overlap.patch",
         ];
         for name in ["official", "custom"] {
             let target = LAYOUT.iter().find(|t| t.name == name).unwrap();
