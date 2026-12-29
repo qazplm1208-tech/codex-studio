@@ -2,6 +2,8 @@
 //! 仅挂载编译时确定的页面，界面消息只允许走参数检查过的本机操作，不转发任意协议命令。
 mod pipe;
 mod protocol;
+#[cfg(feature = "storage")]
+mod thread_review;
 use crate::{App, Res, V, VERSION, flag, id, json, operations, performance, start_child};
 use std::{
     collections::BTreeMap,
@@ -109,6 +111,10 @@ fn script(
             "__STUDIO_APPEARANCE__",
             include_str!("../../resources/sidebar-appearance.js"),
         )
+        .replace(
+            "/* STUDIO_THREAD_REVIEW */",
+            include_str!("../../resources/sidebar-thread-review.js"),
+        )
         .replace("__STUDIO_PAYLOAD__", &payload.to_string())
 }
 
@@ -182,6 +188,10 @@ fn decode(text: &str) -> Option<Request> {
     if req.name == "studio_feedback" {
         return (cfg!(feature = "storage") && permitted_feedback(&req.args)).then_some(req);
     }
+    #[cfg(feature = "storage")]
+    if req.name == "studio_thread_review" {
+        return thread_review::permitted(&req.args).then_some(req);
+    }
     if req.name == "studio_glass" {
         return (cfg!(feature = "storage")
             && req.args.as_object()?.len() == 2
@@ -238,11 +248,13 @@ enum Scope {
     ReturnEdit,
     EntryEdit,
     Feedback,
+    ThreadReview,
 }
 impl Request {
     fn scope(&self) -> Scope {
         match self.name.as_str() {
             "studio_feedback" => Scope::Feedback,
+            "studio_thread_review" => Scope::ThreadReview,
             "studio_glass" => Scope::GlassEdit,
             "studio_revision"
                 if matches!(self.args["id"].as_str(), Some("V02" | "V03" | "F04")) =>
@@ -285,6 +297,10 @@ fn sidebar_flags<const N: usize>(ctx: &App, ids: [&str; N]) -> [bool; N] {
     })
 }
 fn dispatch(ctx: &App, req: &Request) -> Res<V> {
+    #[cfg(feature = "storage")]
+    if req.name == "studio_thread_review" {
+        return thread_review::dispatch(ctx, &req.args);
+    }
     if req.name != "studio_view" {
         return operations::sidebar_call(ctx, &req.name, &req.args);
     }

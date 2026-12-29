@@ -396,6 +396,9 @@ pub mod operations;
 pub mod page;
 pub mod performance;
 pub mod revisions;
+#[cfg(feature = "storage")]
+#[allow(dead_code)]
+mod review_gate;
 pub mod routes;
 pub mod sidebar;
 pub mod update_bridge;

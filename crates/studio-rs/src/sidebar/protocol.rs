@@ -382,7 +382,9 @@ impl<W: Write> Controller<W> {
             scope,
         };
         // 其他窗口的选图框可能保持打开很久，不应阻塞当前窗口只读的背景恢复。
-        let queue = if req.name == "studio_view" || scope == Scope::AppearanceRead {
+        let queue = if req.name == "studio_view" || scope == Scope::AppearanceRead
+            || scope == Scope::ThreadReview && req.args["action"] == "status"
+        {
             &self.views
         } else {
             &self.actions
