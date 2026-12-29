@@ -361,6 +361,16 @@ fn shared_service_fixes_the_product_and_rejects_cross_product_receipts() {
 #[test]
 #[ignore = "仅当提供本机独立 Worker 演练脚本后，启动内存服务并连接其自动分配的回环端口。"]
 fn local_worker_roundtrip() {
+    run_worker_roundtrip(false);
+}
+
+#[test]
+#[ignore = "只使用指定的内存版反馈站，在独立回环端口验证工具评价的手工提交与凭码查询。"]
+fn local_worker_review_roundtrip() {
+    run_worker_roundtrip(true);
+}
+
+fn run_worker_roundtrip(with_reviews: bool) {
     use std::{
         io::{BufRead, BufReader, Read, Write},
         net::{Ipv4Addr, SocketAddr, TcpStream},
@@ -449,7 +459,31 @@ fn local_worker_roundtrip() {
             .unwrap();
         Ok((status, raw[pivot + 4..].to_vec()))
     };
-    let result = lab.mock(lab.prepare("synthetic.invalid"), &post).unwrap();
+    let letter = if with_reviews {
+        let home=lab.ctx.live();
+        fs::create_dir_all(&home).unwrap();
+        lab.local(json!({"action":"reviewToggle","enabled":true})).unwrap();
+        lab.local(json!({"action":"save","body":"不要加入工具稿的合成普通反馈"})).unwrap();
+        for name in review_store::TOOLS {
+            let t=review_store::record_if(&home,name,false,false,||true).unwrap();
+            assert!(review_store::rate_if(&home,t,2,"incomplete","more_context",||true));
+        }
+        let mut draft=lab.local(json!({"action":"reviewDraft"})).unwrap();
+        assert!(!draft.to_string().contains("合成普通反馈"));
+        draft["action"]=json!("preview");
+        let preview=lab.mock(draft.clone(),&post).unwrap();
+        assert_eq!(preview["blocked"],false);
+        assert_eq!(preview["body"],draft["body"]);
+        assert!(storage::read(&lab.ctx).unwrap().receipts.is_empty());
+        draft["action"]=json!("send");
+        draft["digest"]=preview["digest"].clone();
+        assert!(lab.mock(draft.clone(),&post).is_err());
+        draft["accept"]=json!(true);
+        draft
+    } else {
+        lab.prepare("synthetic.invalid")
+    };
+    let result = lab.mock(letter, &post).unwrap();
     assert_eq!(result["sent"], true);
     assert_eq!(result["product"], PRODUCT);
     let code = string(&result["code"]);

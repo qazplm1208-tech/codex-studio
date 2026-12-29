@@ -77,7 +77,10 @@ async function disabled(){
      assert.ok(!fs.existsSync(folder(d)),'默认关或临时会话不应建目录')
      if(n===1){
        assert.ok(!JSON.stringify(p).includes(rate),'关闭时仍注册了可选工具')
-       if(value===undefined||value===false)fingerprints.push(sha(JSON.stringify([p.tools,p.instructions])))
+       if(value===undefined||value===false){
+         const extra=(p.input||[]).filter(i=>i.type==='additional_tools').map(i=>i.tools)
+         fingerprints.push(sha(JSON.stringify([p.tools,extra,p.instructions])))
+       }
        // 临时会话本身不提供归档读取，用实际可用的终端只读操作作反例。
        return invoke(ephemeral?exec("Write-Output '"+marker+"'"):item)
      }
