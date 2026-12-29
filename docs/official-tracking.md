@@ -2,6 +2,14 @@
 
 当前规则见 [AGENTS.md](../AGENTS.md)。按发行版本记录已检查的官方组件，而非只看当前机器安装的版本。
 
+## 2026-12-29 晚 · 0.177.4-c23 本机迭代
+
+23:04（台北时间）核对 [Windows 原包直链](https://persistent.oaistatic.com/codex-app-prod/ChatGPT-x64.msix)：855,219,759 字节，ETag `"0x8DF653DF71B933A"`，与 c22 已核验的 26.1218.14179.0 一致。[Codex 更新日志](https://developers.openai.com/codex/changelog/)列出的 0.180.0 属于 CLI；[ChatGPT 更新说明](https://help.openai.com/en/articles/6825453-chatgpt-release-notes)中没有新增 Windows 原版入口。固定 0.177.4 引擎，使用官方窗口，不换用商店包。
+
+[Live Compact 1.4.0 正式发布](https://github.com/Tranquillitatis-Lab/dsh-live-compact/releases/tag/v1.4.0)，标签与主分支均为 `c7f71d33fa604d651d3b52ddf7d8bd2c5eabd1ee`。相对 1.3.5 的 26 次提交、102 个文件与 c22 封包前复核的一致。核对发布说明、源码、回归样本及 MIT、Apache-2.0 归属说明，未发现新的许可变更。更新已读基线，不把上游版本当成本机实现版本。
+
+升级重点是已见原文可核对、提前保护近期工作、区分可用窗口和名义长度。Studio 不按代理地址推断模型免费，不照搬其他宿主的预留公式，不从会话文件恢复外部授权，也不在运行中加载第三方脚本。本轮每个功能仍需在本机的协议与回读用例中验证。
+
 ## 2026-12-29 · 0.177.4-c22 本机候选
 
 18:56（台北时间）核对 [Windows x64 原包](https://persistent.oaistatic.com/codex-app-prod/ChatGPT-x64.msix)：855,219,759 字节、ETag `"0x8DF653DF71B933A"`，与 c21 已验的 26.1218.14179.0 相同。[Codex 更新日志](https://developers.openai.com/codex/changelog/)中的 0.180.0 是 CLI 更新。[ChatGPT 更新说明](https://help.openai.com/en/articles/6825453-chatgpt-release-notes)里的声音生成按账号开放，Dot 会议功能的说明针对 macOS。未发现要替换的 Windows 原版窗口。继续使用 0.177.4 引擎，Dot 和 Skydive 沿用官方入口；不以离线回环推断账号权限。

@@ -4,7 +4,7 @@ const repo = 'Tranquillitatis-Lab/dsh-live-compact'
 const web = 'https://github.com/' + repo
 const api = 'https://api.github.com/repos/' + repo + '/'
 const original = { tag: 'v1.2.1', sha: 'fe2bd6676b541db822afed442366a5a32c9e7d0f' }
-const reviewed = { tag: 'v1.3.5', sha: 'fef1c7b4549197cb38e5c0106a7253a212c5d2ac' }
+const reviewed = { tag: 'v1.4.0', sha: 'c7f71d33fa604d651d3b52ddf7d8bd2c5eabd1ee' }
 
 async function query(path) {
   const reply = await fetch(api + path, {

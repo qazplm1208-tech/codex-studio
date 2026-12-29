@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 // 这是本机 Rust 策略的版本。上游只按功能适配，不把复核过的标签当作安装版本。
-pub const STRATEGY_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "-c22-rust");
-pub const UPSTREAM_REVIEWED: &str = "1.3.5";
+pub const STRATEGY_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "-c23-rust");
+pub const UPSTREAM_REVIEWED: &str = "1.4.0";
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
