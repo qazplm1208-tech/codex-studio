@@ -129,7 +129,7 @@
   const appearance = (
     __STUDIO_APPEARANCE__
   )({
-    css:pack.backgroundCss, get:$, dark:isDark, filterRevisions,
+    css:pack.backgroundCss, get:$, dark:isDark, filterRevisions:updateRevisionState,
     syncRevision:(id,enabled)=>rememberSetting('revision-'+id,enabled),
     send:action=>call('studio_appearance',{action}),
     storeGlass:args=>call('studio_glass',args),
@@ -478,7 +478,7 @@
             $('revision-query').value=keepFilter.query
             $('revision-changed').checked=keepFilter.changed
           }
-          if (data.revisions) filterRevisions()
+          if (data.revisions) updateRevisionState()
         }
         let target = key ? $(key) : null
         // 设置齿轮重建后，F02 关闭时也把焦点留在原按钮，便于再按 Enter 定位。
@@ -566,9 +566,77 @@
     const button=part.querySelector('button#feedback-entry')
     if (button) $('actions').prepend(button)
   }
-  function filterRevisions() {
+  // 模板只声明依赖关系。用本页最后确认的值判断，不能把排队中的操作或另一项的整份回执当作结果。
+  function revisionHint(slot,enabled) {
+    if (!enabled && slot.hidden) return
+    const id=slot.closest('[data-revision]').dataset.revision, control=$('revision-'+id)
+    if (!control) return
+    const rule=JSON.parse(slot.dataset.dependencies)
+    const off=key=>$(key)?.defaultChecked===false
+    const keys=rule.keys.filter(off)
+    let paths=rule.paths?.map(path=>path.filter(off)) || []
+    if (paths.some(path=>!path.length)) paths=[]
+    let blocked=rule.blocked || ''
+    if (rule.usageRecorded===false && $('usageStats')?.defaultChecked && !saves.patches.has('usageStats')) {
+      blocked+='当前配置未确认记录用量。'
+    }
+    const visible=enabled && control.defaultChecked && (blocked || keys.length || paths.length) &&
+      (!rule.appearance || ($('appearance-settings')?.hidden===false && !$('revision-V01')?.disabled))
+    const signature=visible ? JSON.stringify([blocked,keys,paths]) : ''
+    // 其他开关保存或主题同步时，保留原定位按钮及其键盘焦点。
+    if ((slot.dataset.state || '')===signature) return
+    slot.dataset.state=signature
+    slot.hidden=!visible
+    slot.replaceChildren()
+    control.setAttribute('aria-describedby','revision-tip-'+id+(visible?' '+slot.id:''))
+    if (!visible) return
+    function links(items,separator) {
+      items.forEach((key,index)=>{
+        const input=$(key), button=document.createElement('button')
+        const label=input.getAttribute('aria-label')
+        const code=key.startsWith('revision-') ? key.slice(9) : ''
+        button.type='button'
+        button.className='link'
+        button.dataset.dependency=key
+        // 窄窗不挤占右侧开关；悬停和读屏仍给出完整设置名。
+        button.textContent=code || (key==='subagentTools'?'子代理工具':label)
+        button.setAttribute('aria-label','定位 '+(code?code+' · ':'')+label)
+        button.title=button.getAttribute('aria-label')+'，不更改开关'
+        if (index) slot.append(separator)
+        slot.append(button)
+      })
+    }
+    if (!rule.appearance) slot.append(rule.status || '已开启，暂未生效。')
+    if (blocked) slot.append(blocked)
+    if (keys.length) {
+      slot.append(rule.appearance?'定位：':'定位未开启项：')
+      links(keys,'、')
+      slot.append('。')
+    }
+    if (paths.length) {
+      slot.append('至少需要一条阶段路径：')
+      paths.forEach((path,index)=>{
+        if (index) slot.append(' 或 ')
+        links(path,' + ')
+      })
+      slot.append('。')
+    }
+  }
+  function updateRevisionState() {
+    const gate=$('revision-F08'), list=$('revision-list')
+    if (gate && list) {
+      const focus=root.activeElement
+      const pin=focus?.type==='checkbox' ? focus.getBoundingClientRect().top : null
+      if (!gate.defaultChecked) delete list.dataset.located
+      for (const slot of list.querySelectorAll('[data-dependencies]')) revisionHint(slot,gate.defaultChecked)
+      if (pin!==null) root.querySelector('.shell').scrollTop+=focus.getBoundingClientRect().top-pin
+    }
+    filterRevisions()
+  }
+  function filterRevisions(resetLocation=false) {
     const bar=$('revision-filter'), gate=$('revision-F07')
     if (!bar || !gate) return
+    const list=$('revision-list')
     const query=$('revision-query'), changed=$('revision-changed'), count=$('revision-count')
     // defaultChecked 是最后一次确认的值；出厂值另由每行的 data-default 提供。
     const enabled=gate.defaultChecked || (saves.pending.has(gate.id) && !bar.hidden)
@@ -576,6 +644,7 @@
     if (gear) gear.title=enabled ? 'Studio 设置（按 Enter 定位分项筛选）' : 'Studio 设置（按 Enter 定位 F07 恢复开关）'
     const focus=root.activeElement
     const pin=!enabled && !bar.hidden && focus===gate ? gate.getBoundingClientRect().top : null
+    if (resetLocation || !enabled) delete list.dataset.located
     if (!enabled) {
       query.value=''
       changed.checked=false
@@ -584,26 +653,31 @@
     bar.hidden=count.hidden=!enabled
     $('revision-clear').disabled=!query.value && !changed.checked
     const words=query.value.normalize('NFKC').toLowerCase().split(/\s+/).filter(Boolean)
-    let shown=0, total=0, lostFocus=false
-    for (const row of $('revision-list').querySelectorAll('[data-revision]')) {
+    let shown=0, total=0, lostFocus=false, extra=''
+    for (const row of list.querySelectorAll('[data-revision]')) {
       const id=row.dataset.revision, input=$('revision-'+id)
       // V01 在列表中只有快捷入口；外观不可用时，筛选也不能将它重新显示。
       const available=id!=='V01' || $('appearance-settings')?.hidden===false
       const value=row.dataset.default
       const modified=input && (value==='true' || value==='false') && String(input.defaultChecked)!==value
       const alias=id==='V01' ? input?.getAttribute('aria-label') || '' : ''
-      const text=words.length && (row.textContent+' '+alias).normalize('NFKC').toLowerCase()
+      // 不把新增的依赖提示和临时定位链接混入原来的搜索词。
+      const tip=words.length && $('revision-tip-'+id)
+      const label=tip && input ? id+' · '+input.getAttribute('aria-label')+tip.textContent : row.textContent
+      const text=words.length && (label+' '+alias).normalize('NFKC').toLowerCase()
       // 完整编号只查编号本身，避免把说明里提到的依赖项也列出来。
       const match=words.every(word=>/^[a-z]\d+$/.test(word) ? id.toLowerCase().startsWith(word) : text.includes(word))
       const show=available && match && (!changed.checked || modified)
+      const located=available && list.dataset.located===id
       if (available) total++
       if (show) shown++
+      else if (located) extra=' · 另显示 '+id
       else if (row.contains(focus)) lostFocus=true
-      row.hidden=!show
+      row.hidden=!show && !located
     }
     const summary=!shown ? (changed.checked && !words.length ? '没有非默认项' : '没有匹配项') :
       changed.checked || words.length ? shown+' / '+total+' 项' : '共 '+total+' 项'
-    if (count.textContent!==summary) count.textContent=summary
+    if (count.textContent!==summary+extra) count.textContent=summary+extra
     // 还原默认值后不把键盘焦点转交给相邻开关；关闭筛选自身时保持该开关在原位置。
     if (lostFocus && enabled) query.focus()
     if (!enabled && bar.contains(focus)) gate.focus()
@@ -614,7 +688,7 @@
     if (!query || $('revision-filter').hidden || (!query.value && !changed.checked)) return false
     query.value=''
     changed.checked=false
-    filterRevisions()
+    filterRevisions(true)
     query.focus()
     return true
   }
@@ -625,17 +699,37 @@
         e.target!==$('actions')?.querySelector('button.iconbtn.current')) return false
     const bar=$('revision-filter')
     if (!bar) return false
-    const next=$(bar.hidden ? 'revision-F07' : 'revision-query')
+    if (!focusSetting($(bar.hidden ? 'revision-F07' : 'revision-query'),!bar.hidden)) return false
+    e.preventDefault();e.stopPropagation()
+    return true
+  }
+  function focusSetting(next,select=false) {
     if (!next || next.disabled || !main.contains(next) || next.closest('[hidden],[inert]')) return false
     next.focus({preventScroll:true})
     if (root.activeElement!==next) return false
-    e.preventDefault();e.stopPropagation()
-    if (!bar.hidden) next.select()
+    if (select) next.select()
     // 焦点仍在开关上时，滚轮也可能已将它移出视口。只滚动 Studio，避开固定导航。
     const shell=root.querySelector('.shell'), rect=next.getBoundingClientRect()
     const top=shell.querySelector('header').getBoundingClientRect().bottom, bottom=shell.getBoundingClientRect().bottom
     if (rect.top<top+4 || rect.bottom>bottom-4) shell.scrollTop+=(rect.top+rect.bottom-top-bottom)/2
     return true
+  }
+  function locateDependency(button) {
+    if (!$('revision-F08')?.defaultChecked || locked || reading || suspended || $('confirm')?.open ||
+        !main.contains(button) || button.closest('[hidden],[inert]')) return
+    const slot=button.closest('[data-dependencies]')
+    if (!slot) return
+    const target=$(button.dataset.dependency)
+    if (!target || !main.contains(target) || target.type!=='checkbox' || target.disabled || target.defaultChecked) return
+    const rule=JSON.parse(slot.dataset.dependencies)
+    if (!rule.keys.includes(target.id) && !rule.paths?.some(path=>path.includes(target.id))) return
+    if (target.id==='revision-V01') return appearance.locate()
+    // 不清空原筛选，也不把另显的依赖算作命中。重新输入、清除或关闭提示时取消另显。
+    const list=$('revision-list'), row=target.closest('[data-revision]')
+    if (row?.hidden) list.dataset.located=row.dataset.revision
+    else if (row?.dataset.revision!==list.dataset.located) delete list.dataset.located
+    filterRevisions()
+    focusSetting(target)
   }
   function reflectSetting(id,saved,wanted=saved,previous) {
     const input=$(id)
@@ -644,7 +738,6 @@
     else input.removeAttribute('aria-busy')
     if (id.startsWith('revision-')) {
       syncRevision(id.slice(9),saved,wanted)
-      if (!saves.pending.has(id)) filterRevisions()
     } else if (input.type==='checkbox') {
       input.defaultChecked=saved
       input.checked=wanted
@@ -657,12 +750,18 @@
       for (const option of input.options) option.defaultSelected=option.value===saved
       input.value=wanted
     }
+    if (input.type==='checkbox' && !saves.pending.has(id)) updateRevisionState()
   }
   function rememberSetting(id,saved,entry,previous) {
     const next=saves.pending.get(id)
     if (next) next.saved=saved
     saves.patches.set(id,{version:++saves.version,saved,entry})
-    if (active() && route==='settings') reflectSetting(id,saved,next?.wanted,previous)
+    if (active() && route==='settings') {
+      reflectSetting(id,saved,next?.wanted,previous)
+      if (saved && id.startsWith('revision-') && $('revision-needs-'+id.slice(9))?.hidden===false) {
+        return id.slice(9)+' 已保存为开启，依赖条件尚未满足。'
+      }
+    }
   }
   function receivePreference(id,enabled) {
     if (id==='F05') returnPreference(enabled)
@@ -725,7 +824,7 @@
         if (active() && route==='settings') reflectSetting(id,change.saved,change.saved,wanted)
       }
     } else {
-      rememberSetting(id,wanted,result.feedbackEntry,wanted)
+      notice=rememberSetting(id,wanted,result.feedbackEntry,wanted)
       if (revision==='F02') {
         enhanced=wanted
         if (!enhanced) {tabPlaces.clear();listPlace=null}
@@ -1103,6 +1202,7 @@
     root.addEventListener('click',e=>{
       e.stopPropagation()
       if (!e.isTrusted) return
+      if (route==='settings' && e.target.dataset.dependency) return locateDependency(e.target)
       if (route==='settings' && e.target.id==='revision-clear') return clearRevisionFilter()
       if(e.target.id==='glass-reset'){appearance.adjust(e.target);void appearance.saveGlass();return}
       const feedbackButton=e.target.closest?.('button[data-feedback]')
@@ -1113,7 +1213,7 @@
     },{signal})
     root.addEventListener('input',e=>{
       if (!e.isTrusted) return
-      if (route==='settings' && ['revision-query','revision-changed'].includes(e.target.id)) return filterRevisions()
+      if (route==='settings' && ['revision-query','revision-changed'].includes(e.target.id)) return filterRevisions(true)
       if(e.target.hasAttribute('data-glass-tune')){appearance.adjust(e.target);return}
       if (route==='feedback'){feedback.input(e.target);return}
       if (['swarm-size','swarm-nested'].includes(e.target.id)) updateOrder()

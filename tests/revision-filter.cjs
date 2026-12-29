@@ -12,7 +12,7 @@ function segment(from,to) {
   return source.slice(start,end)
 }
 const program=new vm.Script([
-  ...['syncRevision','value','filterRevisions','clearRevisionFilter','focusRevisionFilter','reflectSetting','rememberSetting',
+  ...['syncRevision','value','updateRevisionState','filterRevisions','clearRevisionFilter','focusRevisionFilter','focusSetting','reflectSetting','rememberSetting',
     'drainSettings','writeSetting','editSetting','act','render'].map(name=>{
       const start=source.indexOf('function '+name+'(')
       const prefix=source.slice(start-6,start)==='async '?'async ':''

@@ -393,15 +393,75 @@ pub fn updates(ctx: &App, s: &V, refresh: &mut i32) -> Res<String> {
 }
 /// 仅由原版窗口的私有设置页调用，未向其他宿主注册新动作。
 pub(crate) fn revision_controls(ctx: &App) -> String {
-    let data = match crate::revisions::list(ctx) {
+    let data = match crate::revisions::page_data(ctx) {
         Ok(v) => v,
         Err(error) => return note(&format!("暂时无法读取迭代开关：{error}"), true),
     };
     render_revisions(&data)
 }
+// 只列配置上可以确定的阻断条件，不根据尚无样本、未触发或当前会话状态推断开关失效。
+// 页面能修改的条件按控件编号引用，保存成功后由同一页重新判断，不在这里缓存开关值。
+fn revision_dependencies(id: &str, conditions: &V) -> Option<V> {
+    let keys: &[&str] = match id {
+        "B03" | "B26" => &["workspaceRead", "deduplicate"],
+        "B05" | "B11" | "B18" => &["taskMemory"],
+        "B12" => &["taskMemory", "subagentTools"],
+        "B14" => &["usageStats", "cacheDiagnostics", "taskMemory"],
+        "B15" | "B16" | "B19" => &[],
+        "B20" => &[
+            "revision-B14",
+            "usageStats",
+            "cacheDiagnostics",
+            "routeMonitor",
+            "taskMemory",
+        ],
+        "B23" | "B25" => &["revision-B17"],
+        "B24" => &["revision-B17", "deduplicate"],
+        "N01" => return Some(json!({"keys":["revision-F03"]})),
+        // 原外观区域负责区分无图、图片不可用和深色主题，这里只补上定位入口。
+        "V02" | "F04" => return Some(json!({"keys":["revision-V01"],"appearance":true})),
+        "V03" => return Some(json!({"keys":["revision-V01","revision-V02"],"appearance":true})),
+        _ => return None,
+    };
+    let mut rule = json!({"keys":keys});
+    let phase = matches!(id, "B14" | "B18" | "B20");
+    if phase {
+        // 主会话与子代理是备选路径。B12 已开但子代理工具关闭时，只缺后者。
+        rule["paths"] = json!([["revision-B11"], ["revision-B12", "subagentTools"]]);
+    }
+    if id == "B12" {
+        rule["status"] = json!("已开启，阶段记录暂停。");
+    } else if id == "B14" {
+        rule["status"] = json!("已开启，暂停新增观测。");
+    }
+    let checkpoint = phase || matches!(id, "B11" | "B12");
+    let mut note = String::new();
+    if conditions["archive"] == false {
+        note += "归档已关闭。";
+    } else if matches!(id, "B03" | "B05" | "B26") && conditions["explicitMode"] == false {
+        note += "配置中未指定有效的归档模式。";
+    } else if (checkpoint || matches!(id, "B03" | "B23" | "B24" | "B26"))
+        && conditions["ingress"] == false
+    {
+        note += "当前归档模式不支持入站精简。";
+    }
+    if checkpoint && conditions["midTurn"] == false {
+        note += "轮内精简已关闭。";
+    }
+    if !note.is_empty() {
+        rule["blocked"] = json!(note);
+    } else if keys.is_empty() {
+        return None;
+    }
+    if keys.contains(&"usageStats") && conditions["usageRecorded"] == false {
+        rule["usageRecorded"] = json!(false);
+    }
+    Some(rule)
+}
 fn render_revisions(data: &V) -> String {
     let mut appearance = String::new();
     let items = array(&data["items"]);
+    let dependencies = items.iter().any(|item| item["id"] == "F08");
     let mut body = String::from(r#"<div class="card inset settings" id="revision-list">"#);
     // 控件只在原版设置页本地生效，不绑定宿主操作。旧前端没有筛选逻辑时仍展示完整列表。
     let count = if items.iter().any(|item| item["id"] == "F07") {
@@ -499,14 +559,82 @@ fn render_revisions(data: &V) -> String {
         }
         let checked = if enabled { "checked" } else { "" };
         let binding = bind(&action);
+        let dependency = if dependencies
+            && let Some(rule) = revision_dependencies(&id, &data["conditions"])
+        {
+            format!(
+                r#"<p class="caption" id="revision-needs-{id}" data-dependencies="{}" hidden></p>"#,
+                esc(&rule.to_string())
+            )
+        } else {
+            String::new()
+        };
         let _ = write!(
             body,
-            r#"<div class="row" {row}><div><h3><label for="revision-{id}">{id} · {title}</label></h3><p id="revision-tip-{id}">{desc}{when}</p></div><label class="switch"><input id="revision-{id}" type="checkbox" role="switch" aria-label="{title}" aria-describedby="revision-tip-{id}" {binding} {checked}></label></div>"#
+            r#"<div class="row" {row}><div><h3><label for="revision-{id}">{id} · {title}</label></h3><p id="revision-tip-{id}">{desc}{when}</p>{dependency}</div><label class="switch"><input id="revision-{id}" type="checkbox" role="switch" aria-label="{title}" aria-describedby="revision-tip-{id}" {binding} {checked}></label></div>"#
         );
     }
     body += "</div>";
     let _ = write!(body, r#"<p class="help">{}</p>"#, text(&data["recovery"]));
     appearance + &group("分项回退", &body, count)
+}
+#[cfg(test)]
+#[test]
+fn revision_dependencies_distinguish_archive_ingress_and_optional_phase_paths() {
+    let enabled = json!({"archive":true,"ingress":true,"explicitMode":true,
+                         "midTurn":true,"usageRecorded":true});
+    let rule = |id| revision_dependencies(id, &enabled).unwrap();
+    assert_eq!(rule("B23")["keys"], json!(["revision-B17"]));
+    assert_eq!(rule("B24")["keys"], json!(["revision-B17", "deduplicate"]));
+    assert_eq!(rule("B25")["keys"], json!(["revision-B17"]));
+    assert_eq!(rule("B26")["keys"], json!(["workspaceRead", "deduplicate"]));
+    assert_eq!(rule("B03"), rule("B26"));
+    assert_eq!(rule("B12")["keys"], json!(["taskMemory", "subagentTools"]));
+    assert_eq!(
+        rule("B20")["keys"],
+        json!(["revision-B14","usageStats","cacheDiagnostics","routeMonitor","taskMemory"])
+    );
+    for id in ["B14", "B18", "B20"] {
+        assert_eq!(
+            rule(id)["paths"],
+            json!([["revision-B11"], ["revision-B12", "subagentTools"]])
+        );
+    }
+    assert_eq!(rule("V03")["keys"], json!(["revision-V01", "revision-V02"]));
+    assert_eq!(rule("F04")["keys"], json!(["revision-V01"]));
+    for id in ["F07", "F08", "B17", "X99"] {
+        assert!(revision_dependencies(id, &enabled).is_none());
+    }
+    let classic = json!({"archive":true,"ingress":false,"explicitMode":true});
+    for id in ["B23", "B24", "B26"] {
+        assert!(revision_dependencies(id, &classic).unwrap()["blocked"].is_string());
+    }
+    assert!(revision_dependencies("B25", &classic).unwrap()["blocked"].is_null());
+    let legacy = json!({"explicitMode":false,"ingress":true,"archive":true});
+    for id in ["B03", "B05", "B26"] {
+        assert!(revision_dependencies(id, &legacy).unwrap()["blocked"].is_string());
+    }
+    assert!(revision_dependencies("B24", &legacy).unwrap()["blocked"].is_null());
+    let disabled = json!({"archive":false,"ingress":false,"midTurn":false,"usageRecorded":false});
+    let phase = revision_dependencies("B14", &disabled).unwrap();
+    assert_eq!(phase["blocked"], "归档已关闭。轮内精简已关闭。");
+    assert_eq!(phase["usageRecorded"], false);
+    assert!(revision_dependencies("B19", &disabled).unwrap()["blocked"].is_string());
+    let unknown = json!({"archive":"off","ingress":0,"midTurn":null});
+    assert!(revision_dependencies("B20", &unknown).unwrap()["blocked"].is_null());
+}
+#[cfg(test)]
+#[test]
+fn revision_dependencies_are_hidden_local_metadata_and_absent_in_legacy_templates() {
+    let mut data = json!({"items":[{"id":"B24","enabled":true,"title":"去重"}]});
+    assert!(!render_revisions(&data).contains("data-dependencies="));
+    data["items"].as_array_mut().unwrap().push(json!({"id":"F08","enabled":false}));
+    let html = render_revisions(&data);
+    let rule = html.split_once(r#"id="revision-needs-B24""#).unwrap().1;
+    let rule = rule.split_once("</p>").unwrap().0;
+    assert!(rule.contains("data-dependencies=") && rule.contains("hidden"));
+    assert!(rule.contains("&quot;revision-B17&quot;"));
+    assert!(!rule.contains("data-bind="));
 }
 #[cfg(test)]
 #[test]
