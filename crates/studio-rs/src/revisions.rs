@@ -199,6 +199,13 @@ const CATALOG: &[Entry] = &[
         restart: false,
     },
     Entry {
+        id: "B30",
+        default_on: true,
+        title: "工具列表增量更新",
+        description: "仅用于兼容通道的 Studio 主会话。首次或上下文丢失时发送完整工具列表，之后只发变化。原版已开启或你已明确关闭时，以原配置为准。关闭本项恢复原版机制。",
+        restart: false,
+    },
+    Entry {
         id: "B03",
         default_on: true,
         title: "工作区原页复用",
@@ -373,6 +380,7 @@ fn effect(item: &Entry) -> &'static str {
         "B27" => "下一次主任务开始时生效。限制范围只接受用户更改，关闭本项时 B28 暂停。",
         "B28" => "需开启 B27。下一次主任务开始时生效。",
         "B29" => "需开启 F03。下次任务开始后可评；关闭即停止采集，已有统计可在反馈页清空。",
+        "B30" => "下次模型请求构建工具列表时生效。不改变可用工具和权限。",
         _ => "下次打开相关页面时生效。",
     }
 }
@@ -557,15 +565,21 @@ mod tests {
         assert_eq!(update("F03", false)["feedbackEntry"], "");
         let shown = update("F03", true);
         assert_eq!(shown["feedbackEntry"], crate::page::feedback_entry(false));
-        assert_eq!(shown["items"].as_array().unwrap().len(), 41);
+        assert_eq!(shown["items"].as_array().unwrap().len(), 42);
         let html = controls();
         for id in [
             "B14", "B15", "B16", "B17", "B18", "B19", "B20", "B21", "B22", "B23", "B24",
-            "B25", "B26", "B27", "B28", "B29", "F07", "F08", "F09", "F10",
+            "B25", "B26", "B27", "B28", "B29", "B30", "F07", "F08", "F09", "F10",
         ] {
             assert_eq!(html.matches(&format!(r#"id="revision-{id}""#)).count(), 1);
             assert!(html.contains(&format!("{id} · {}", entry(id).unwrap().title)));
         }
+        let before = settings::original(&app).unwrap();
+        update("B30", false);
+        assert_eq!(settings::original(&app).unwrap()[FIELD]["B30"], false);
+        assert!(!enabled(&app, "B29"));
+        update("B30", true);
+        assert_eq!(settings::original(&app).unwrap(), before);
         update("B14", false);
         assert!(enabled(&app, "B20"));
         assert!(!enabled(&app, "B14"));
