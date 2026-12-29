@@ -17,23 +17,37 @@ diff --git a/codex-rs/core/src/context/world_state/top_level_tools.rs b/codex-rs
              exec_definitions: None,
          })
      }
-@@ -206,13 +208,10 @@
+@@ -202,18 +204,22 @@
+                 Some((namespace, exec, definitions))
+             })
+         });
+-        let manages_exec = exec_catalog.is_some();
++        let studio_shell = exec_catalog
++            .filter(|_| self.studio_exec_updates)
++            .and_then(|(_, declaration, definitions)| Self::studio_exec_shell(declaration, definitions));
++        // 不能逐项确认时整表比较，既不发布存疑的细项，也不重复发送相同声明。
++        let granular = self.incremental_exec_tools
++            && (!self.studio_exec_updates || exec_catalog.is_none() || studio_shell.is_some());
++        let manages_exec = granular && exec_catalog.is_some();
          let mut updates = self.render_declaration_updates(previous, manages_exec);
          self.append_removed_tools(previous, &mut updates);
-         let snapshot = if self.incremental_exec_tools {
+-        let snapshot = if self.incremental_exec_tools {
 -            let exec_helpers = exec_catalog.map(|(_, _, definitions)| {
 -                WorldStateHash::from_json(&Value::String(definitions.helper_signatures.clone()))
 -            });
 -            let exec = self.append_exec_updates(
++        let snapshot = if granular {
 +            let (exec, exec_helpers) = self.append_exec_updates(
                  previous,
                  previous_exec,
 -                previous_exec_helpers == exec_helpers.as_ref(),
 +                previous_exec_helpers,
                  exec_catalog,
++                studio_shell,
                  &mut updates,
              );
-@@ -381,18 +380,43 @@
+             TopLevelToolsSnapshot::WithExec {
+@@ -381,18 +387,45 @@
          }
      }
 
@@ -44,8 +58,9 @@ diff --git a/codex-rs/core/src/context/world_state/top_level_tools.rs b/codex-rs
 +        definitions: &ExecDefinitions,
 +    ) -> Option<WorldStateHash> {
 +        let mut prefix = declaration.get("description")?.as_str()?;
++        let mut keys = BTreeSet::new();
 +        for entry in definitions.entries.iter().rev() {
-+            if entry.key.is_empty() || entry.description.is_empty() {
++            if entry.key.is_empty() || entry.description.is_empty() || !keys.insert(&entry.key) {
 +                return None;
 +            }
 +            prefix = prefix.strip_suffix(entry.description.as_str())?;
@@ -69,6 +84,7 @@ diff --git a/codex-rs/core/src/context/world_state/top_level_tools.rs b/codex-rs
 -        helper_signatures_unchanged: bool,
 +        previous_exec_helpers: Option<&WorldStateHash>,
          exec_catalog: Option<(&Value, &Value, &ExecDefinitions)>,
++        studio_shell: Option<WorldStateHash>,
          updates: &mut Vec<WorldStateUpdate>,
 -    ) -> BTreeMap<String, WorldStateHash> {
 +    ) -> (BTreeMap<String, WorldStateHash>, Option<WorldStateHash>) {
@@ -79,18 +95,17 @@ diff --git a/codex-rs/core/src/context/world_state/top_level_tools.rs b/codex-rs
          if let Some((namespace, declaration, definitions)) = exec_catalog {
              let entries = &definitions.entries;
              exec = entries
-@@ -404,6 +428,43 @@
+@@ -404,6 +437,40 @@
                      )
                  })
                  .collect();
-+            let helper_signatures_unchanged = if self.studio_exec_updates {
++            let helper_signatures_unchanged = if let Some(shell) = studio_shell {
 +                // 仍只落原生摘要。用同一份外壳校验上次完整声明和逐项摘要是否成套；
-+                // 无基线、键冲突或外壳变动都回到原生整表发送。
-+                let shell = Self::studio_exec_shell(declaration, definitions);
++                // 无基线或外壳变动都回到原生整表发送。
 +                let stamp = |tools: &BTreeMap<String, WorldStateHash>,
 +                             items: &BTreeMap<String, WorldStateHash>| {
 +                    let value = serde_json::to_string(&(
-+                        shell.as_ref()?,
++                        &shell,
 +                        tools.get(DEFAULT_FUNCTION_NAMESPACE)?,
 +                        tools.get("functions.exec")?,
 +                        items,
@@ -98,9 +113,7 @@ diff --git a/codex-rs/core/src/context/world_state/top_level_tools.rs b/codex-rs
 +                    .ok()?;
 +                    Some(WorldStateHash::from_text(&value))
 +                };
-+                if exec.len() == entries.len() {
-+                    exec_helpers = stamp(&self.hashes, &exec);
-+                }
++                exec_helpers = stamp(&self.hashes, &exec);
 +                exec_helpers.is_some()
 +                    && previous_exec_helpers.is_some()
 +                    && previous.zip(previous_exec).is_some_and(|(tools, items)| {
@@ -123,7 +136,7 @@ diff --git a/codex-rs/core/src/context/world_state/top_level_tools.rs b/codex-rs
              if let Some(previous_exec) = previous_exec
                  && helper_signatures_unchanged
              {
-@@ -446,7 +507,7 @@
+@@ -446,7 +513,7 @@
                  if previous_exec.is_none()
                      && previous_tools.get("functions.exec") == self.hashes.get("functions.exec")
                  {
@@ -132,7 +145,7 @@ diff --git a/codex-rs/core/src/context/world_state/top_level_tools.rs b/codex-rs
                  }
                  if previous_exec.is_some() {
                      record_changed_tool_metrics(
-@@ -493,7 +554,7 @@
+@@ -493,7 +560,7 @@
          } else if let Some(previous) = previous_exec {
              exec = previous.clone();
          }
@@ -144,7 +157,7 @@ diff --git a/codex-rs/core/src/context/world_state/top_level_tools.rs b/codex-rs
 diff --git a/codex-rs/core/src/context/world_state/top_level_tools_tests.rs b/codex-rs/core/src/context/world_state/top_level_tools_tests.rs
 --- a/codex-rs/core/src/context/world_state/top_level_tools_tests.rs
 +++ b/codex-rs/core/src/context/world_state/top_level_tools_tests.rs
-@@ -773,6 +773,70 @@
+@@ -773,6 +773,85 @@
  }
 
  #[test]
@@ -204,6 +217,21 @@ diff --git a/codex-rs/core/src/context/world_state/top_level_tools_tests.rs b/co
 +        assert!(merge_world_state_updates(updates).contains(&item(state.definitions.clone())));
 +        assert!(state.render_diff(Known(&restored.unwrap())).1.is_empty());
 +    }
++    // 末尾不符或同键多份时，变更、稳定和再次变更都只走上游的整表比较。
++    let duplicate = build("说明", "语法", &[("a", "甲"), ("a", "乙")]);
++    let mut mismatch = build("说明", "语法", &[("a", "丙")]);
++    mismatch.exec_definitions = now.exec_definitions.clone();
++    let mut prior = next.clone();
++    for state in [&duplicate, &mismatch, &duplicate] {
++        let (snapshot, updates) = state.render_diff(Known(&prior));
++        let whole = TopLevelToolsState::new(Default::default(), state.definitions.clone(), None).unwrap();
++        let expected = merge_world_state_updates(whole.render_diff(Known(&prior)).1);
++        assert!(expected.contains(&item(state.definitions.clone())));
++        assert_eq!(merge_world_state_updates(updates), expected);
++        prior = snapshot.unwrap();
++        assert!(matches!(prior, TopLevelToolsSnapshot::ToolsOnly(_)));
++        assert!(state.render_diff(Known(&prior)).1.is_empty());
++    }
 +    // 关闭再开启时，已存在完全相同的整表可直接沿用。
 +    let off = TopLevelToolsState::new(Default::default(), now.definitions.clone(), None).unwrap();
 +    let (ordinary, updates) = off.render_diff(Known(&next));
@@ -254,7 +282,7 @@ diff --git a/codex-rs/core/src/session/world_state.rs b/codex-rs/core/src/sessio
 diff --git a/codex-rs/core/src/studio_compact.rs b/codex-rs/core/src/studio_compact.rs
 --- a/codex-rs/core/src/studio_compact.rs
 +++ b/codex-rs/core/src/studio_compact.rs
-@@ -57,13 +57,20 @@
+@@ -57,13 +57,25 @@
          && std::env::var_os("CODEX_STUDIO_LIVE_COMPACT").as_deref()==Some(std::ffi::OsStr::new("1"))
  }
 
@@ -269,7 +297,12 @@ diff --git a/codex-rs/core/src/studio_compact.rs b/codex-rs/core/src/studio_comp
 +    step: &codex_extension_api::ExtensionData,
  ) -> (Arc<[DynamicToolSpec]>, Option<Arc<crate::studio_ratings::Ledger>>, Option<crate::studio_edits::proposal::Offer>) {
      let cfg = crate::studio_usage::options().unwrap_or(Value::Null);
-+    if crate::studio_swarm::enabled() && crate::studio_usage::revision(&cfg, "B30") {
++    if crate::studio_swarm::enabled()
++        && crate::studio_usage::revision(&cfg, "B30")
++        && matches!(t.session_source, SessionSource::VSCode | SessionSource::Cli | SessionSource::Exec)
++        && !t.config.ephemeral && !t.root_capabilities_restricted && t.parent_thread_id.is_none()
++        && !crate::guardian::is_basic_session_source(&t.session_source)
++    {
 +        step.insert(IncrementalExec);
 +    }
      let enabled = |key: &str| cfg.is_object() && cfg.get(key).is_none_or(|x| x == true);
