@@ -277,6 +277,14 @@ const CATALOG: &[Entry] = &[
         description: "已打开的功能受其他设置限制时，说明原因并可定位相关开关。不会代你更改设置。",
         restart: false,
     },
+    #[cfg(feature = "storage")]
+    Entry {
+        id: "F09",
+        default_on: true,
+        title: "普通设置定位",
+        description: "在分项回退搜索框中查找设置名称，直接跳到原来的控件。定位不保存或更改设置。",
+        restart: false,
+    },
 ];
 
 fn entry(id: &str) -> Res<&'static Entry> {
@@ -309,8 +317,8 @@ fn effect(item: &Entry) -> &'static str {
         _ if item.restart => "完全退出并重新打开 Studio 后生效。",
         "V01" | "V02" | "V03" | "F04" => "仅用于浅色窗口。",
         "F05" | "F06" => "下次打开 Studio 页时生效。",
-        "F07" => "当前窗口保存后立即生效，其他窗口下次打开设置时生效。",
-        "F08" => "当前窗口保存后立即生效，其他窗口下次打开设置时生效。",
+        "F07" | "F08" => "当前窗口保存后立即生效，其他窗口下次打开设置时生效。",
+        "F09" => "需开启 F07。当前窗口保存后立即生效，其他窗口下次打开设置时生效。",
         "B03" => "从下一次读取生效，已发送的内容不改写。",
         "B04" => "下一次压缩、新会话或重新打开会话后生效。",
         "B05" => "下一次任务生效。",
@@ -510,11 +518,11 @@ mod tests {
         assert_eq!(update("F03", false)["feedbackEntry"], "");
         let shown = update("F03", true);
         assert_eq!(shown["feedbackEntry"], crate::page::feedback_entry(false));
-        assert_eq!(shown["items"].as_array().unwrap().len(), 36);
+        assert_eq!(shown["items"].as_array().unwrap().len(), 37);
         let html = controls();
         for id in [
             "B14", "B15", "B16", "B17", "B18", "B19", "B20", "B21", "B22", "B23", "B24",
-            "B25", "B26", "F07", "F08",
+            "B25", "B26", "F07", "F08", "F09",
         ] {
             assert_eq!(html.matches(&format!(r#"id="revision-{id}""#)).count(), 1);
             assert!(html.contains(&format!("{id} · {}", entry(id).unwrap().title)));
@@ -539,7 +547,7 @@ mod tests {
             json!({"id":"F01","enabled":true,"key":1}),
             json!({"id":"F01","enabled":1}),
             json!({"id":"../F01","enabled":true}),
-            json!({"id":"F09","enabled":false}),
+            json!({"id":"F99","enabled":false}),
         ] {
             assert!(sidebar(&app, &args).is_err());
         }
