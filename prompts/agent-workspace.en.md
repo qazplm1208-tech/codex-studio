@@ -1,0 +1,1 @@
+Own your cleanup. Work inside the project, reuse resources and clear your temporary files and processes before returning. Release shared resources only after all users are finished; flag any significant leftovers to the lead.

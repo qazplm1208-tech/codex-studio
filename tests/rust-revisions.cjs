@@ -35,7 +35,16 @@ assert.equal(effects.F06,'下次打开 Studio 页时生效。')
 assert.equal(defaults.B07,true)
 assert.equal(defaults.B09,true)
 assert.equal(defaults.B10,true)
-assert.equal(Object.keys(defaults).length,28)
+assert.equal(Object.keys(defaults).length,29)
+const cleanup=list().items.find(item=>item.id==='B21')
+assert.equal(cleanup.title,'项目内工作与收尾')
+assert.equal(cleanup.defaultEnabled,true)
+assert.equal(cleanup.restart,true)
+assert.equal(defaults.B21,true)
+assert.match(effects.B21,/完全退出/)
+assert.deepEqual(state(run(['off','B21'])),{...defaults,B21:false})
+assert.deepEqual(state(run(['on','B21'])),defaults)
+assert.deepEqual(pref(),initial)
 const phases={B14:'压缩收益观察',B15:'精确回读与去重',B16:'证据保真预览',B17:'工具读写识别',
  B18:'无效整理退避与前缀保护',B19:'原生压缩前证据回查',B20:'反馈调节整理策略'}
 for(const {id,title,defaultEnabled,restart} of list().items.filter(x=>Object.hasOwn(phases,x.id))){

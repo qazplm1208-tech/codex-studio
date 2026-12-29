@@ -135,6 +135,13 @@ const CATALOG: &[Entry] = &[
         restart: false,
     },
     Entry {
+        id: "B21",
+        default_on: true,
+        title: "项目内工作与收尾",
+        description: "要求主代理和子代理把文件优先放在项目内，复用已有资源，及时清理本次临时产物。不扫描或清理其他目录。",
+        restart: true,
+    },
+    Entry {
         id: "B03",
         default_on: true,
         title: "工作区原页复用",
@@ -403,9 +410,9 @@ mod tests {
         assert_eq!(update("F03", false)["feedbackEntry"], "");
         let shown = update("F03", true);
         assert_eq!(shown["feedbackEntry"], crate::page::feedback_entry(false));
-        assert_eq!(shown["items"].as_array().unwrap().len(), 28);
+        assert_eq!(shown["items"].as_array().unwrap().len(), 29);
         let html = controls();
-        for id in ["B14", "B15", "B16", "B17", "B18", "B19", "B20"] {
+        for id in ["B14", "B15", "B16", "B17", "B18", "B19", "B20", "B21"] {
             assert_eq!(html.matches(&format!(r#"id="revision-{id}""#)).count(), 1);
             assert!(html.contains(&format!("{id} · {}", entry(id).unwrap().title)));
         }
@@ -413,6 +420,11 @@ mod tests {
         assert!(enabled(&app, "B20"));
         assert!(!enabled(&app, "B14"));
         update("B14", true);
+        assert!(enabled(&app, "B21"));
+        update("B21", false);
+        assert!(!enabled(&app, "B21"));
+        assert!(enabled(&app, "B20"));
+        update("B21", true);
         assert!(!enabled(&app, "F01"));
         assert!(enabled(&app, "F03"));
     }

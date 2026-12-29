@@ -1,0 +1,132 @@
+diff --git a/codex-rs/core/src/lib.rs b/codex-rs/core/src/lib.rs
+--- a/codex-rs/core/src/lib.rs
++++ b/codex-rs/core/src/lib.rs
+@@ -12,6 +12,7 @@
+ mod studio_efficiency;
+ mod studio_read;
+ mod studio_style;
++mod studio_hygiene;
+ mod studio_usage;
+ mod studio_diagnostics;
+ mod studio_budget;
+diff --git a/codex-rs/core/src/client.rs b/codex-rs/core/src/client.rs
+--- a/codex-rs/core/src/client.rs
++++ b/codex-rs/core/src/client.rs
+@@ -1322,6 +1322,8 @@
+             prefix.push(instructions);
+         }
+         input.splice(0..0, prefix);
++        // 所有传输、重试和原生压缩只在最终发送副本中共用一份工作区规则。
++        crate::studio_hygiene::apply(&mut input, &self.state.session_source, responses_metadata);
+         if !model_info.use_responses_lite {
+             // Only RLite accepts per-content attribution until the Responses API schema expands.
+             for item in &mut input {
+diff --git a/codex-rs/core/src/session/multi_agents.rs b/codex-rs/core/src/session/multi_agents.rs
+--- a/codex-rs/core/src/session/multi_agents.rs
++++ b/codex-rs/core/src/session/multi_agents.rs
+@@ -34,7 +34,18 @@
+         turn_context.config.features.enabled(Feature::ConfigTools),
+     );
+     match &turn_context.session_source {
+-        SessionSource::SubAgent(SubAgentSource::ThreadSpawn { .. }) => snapshot.subagent,
++        SessionSource::SubAgent(SubAgentSource::ThreadSpawn { .. }) => {
++            let mut role = snapshot.subagent;
++            // 独立派生也能收到收尾约束。只补内置角色，不替换显式角色或手写开发者指令。
++            if let Some(MultiAgentRoleInstructions::Composed { base, .. }) = &mut role
++                && turn_context.config.multi_agent_v2.subagent_developer_instructions.is_none()
++                && crate::studio_hygiene::enabled()
++            {
++                base.push_str("\n\n");
++                base.push_str(crate::studio_hygiene::WORKER.trim_end());
++            }
++            role
++        }
+         SessionSource::Cli
+         | SessionSource::VSCode
+         | SessionSource::Exec
+diff --git a/codex-rs/core/templates/studio_workspace.md b/codex-rs/core/templates/studio_workspace.md
+new file mode 100644
+--- /dev/null
++++ b/codex-rs/core/templates/studio_workspace.md
+@@ -0,0 +1,9 @@
++## Workspace hygiene
++
++Keep task files inside the current project. Prefer local dependencies and one dedicated, untracked scratch directory; avoid cluttering the project root, global installs and persistent system changes. Write elsewhere only at the user's direction or when technically necessary. Isolate, track and clean up those exceptions.
++
++Check disk and memory before large jobs. Reuse verified downloads, builds and read-only assets instead of duplicating them across attempts or agents. Share only when safe; use hard links only for immutable files.
++
++Plan cleanup before creating resources. Use scoped cleanup or finally for failures, retries and cancellation. Each agent must promptly remove its own disposable files, abandoned downloads, test copies and temporary processes after each stage. The lead agent checks the whole task before delivery.
++
++Within existing permissions, clean up confirmed, reproducible scratch from this task without asking. Verify resolved paths, ownership, dependencies and active use; never follow links or infer disposability from names, age or size. Preserve user data, chats, settings, source, deliverables, essential evidence, useful caches and rollback points. Never sweep unrelated locations. Leave uncertain items alone. Report only significant leftovers, blockers or decisions.
+diff --git a/codex-rs/core/templates/studio_worker_workspace.md b/codex-rs/core/templates/studio_worker_workspace.md
+new file mode 100644
+--- /dev/null
++++ b/codex-rs/core/templates/studio_worker_workspace.md
+@@ -0,0 +1 @@
++Own your cleanup. Work inside the project, reuse resources and clear your temporary files and processes before returning. Release shared resources only after all users are finished; flag any significant leftovers to the lead.
+diff --git a/codex-rs/core/src/studio_hygiene.rs b/codex-rs/core/src/studio_hygiene.rs
+new file mode 100644
+--- /dev/null
++++ b/codex-rs/core/src/studio_hygiene.rs
+@@ -0,0 +1,61 @@
++//! 工作区规则只由本机 Studio 服务提供。新旧会话共用同一静态片段，
++//! 不改写用户配置、原始历史或自定义模型模板，不从聊天中提取待删除路径。
++use crate::context::BaseInstructionsFragment;
++use crate::context::ContextualUserFragment;
++use crate::context::DeveloperInstructions;
++use crate::responses_metadata::CodexResponsesMetadata;
++use crate::responses_metadata::CodexResponsesRequestKind;
++use codex_protocol::models::ResponseItem;
++use codex_protocol::protocol::SessionSource;
++use codex_protocol::protocol::SubAgentSource;
++use std::sync::LazyLock;
++
++// 服务启动后的首次读取固定到进程退出。避免同一会话的预热、增量和压缩请求因开关变化分叉。
++pub(crate) fn enabled() -> bool {
++    static ACTIVE: LazyLock<bool> = LazyLock::new(|| {
++        std::env::var_os("CODEX_STUDIO_LIVE_COMPACT").as_deref()
++            == Some(std::ffi::OsStr::new("1"))
++            && crate::studio_usage::options()
++                .is_some_and(|v| crate::studio_usage::revision(&v, "B21"))
++    });
++    *ACTIVE
++}
++
++pub(crate) const MAIN: &str = include_str!("../templates/studio_workspace.md");
++pub(crate) const WORKER: &str = include_str!("../templates/studio_worker_workspace.md");
++
++pub(crate) fn apply(
++    input: &mut Vec<ResponseItem>,
++    source: &SessionSource,
++    request: &CodexResponsesMetadata,
++) {
++    if !enabled()
++        || !matches!(
++            source,
++            SessionSource::VSCode
++                | SessionSource::Cli
++                | SessionSource::Exec
++                | SessionSource::Mcp
++                | SessionSource::SubAgent(SubAgentSource::ThreadSpawn { .. })
++        )
++        || crate::guardian::is_basic_session_source(source)
++        || request.guardian_replay_tool.is_some()
++        || request.guardian_recorded_items
++        || matches!(request.request_kind, Some(CodexResponsesRequestKind::Memory))
++    {
++        return;
++    }
++
++    // 这里只看引擎标注的基础段，用户粘贴相同文字不能阻止或重复触发此规则。
++    // 先保留原生工具表、基础指令的位置；后面的工具与回复配对不动。
++    let tools = input
++        .iter()
++        .take_while(|i| matches!(i, ResponseItem::AdditionalTools { .. }))
++        .count();
++    let after_base = input
++        .get(tools)
++        .is_some_and(|i| BaseInstructionsFragment::text_from_item(i).is_some());
++    let pos = tools + usize::from(after_base);
++    let message = ContextualUserFragment::into(DeveloperInstructions::new(MAIN.trim_end()));
++    input.insert(pos, message);
++}
