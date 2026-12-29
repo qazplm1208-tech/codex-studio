@@ -273,7 +273,7 @@ fn verify(root: &Path, gui: &Path, tmp: &Path, legacy: bool) -> Value {
 fn paired_offline() {
     let override_root = env::var_os("STUDIO_BENCH_PLUGIN").map(PathBuf::from);
     let old = base("LC_PREVIOUS_ROOT", "0.177.4-c7");
-    let new = base("LC_RUN_ROOT", "0.177.4-c21");
+    let new = base("LC_RUN_ROOT", "0.177.4-c22");
     let dir = tempfile::tempdir().unwrap();
     let time = now();
     let rounds = env::var("STUDIO_BENCH_ROUNDS")
@@ -312,7 +312,7 @@ fn paired_offline() {
 fn summary_offline() {
     use std::io::Read;
     let old = base("STUDIO_C8_ROOT", "0.177.4-c8");
-    let new = base("LC_RUN_ROOT", "0.177.4-c21");
+    let new = base("LC_RUN_ROOT", "0.177.4-c22");
     let fixture_dir = tempfile::tempdir().unwrap();
     let tmp = fixture_dir.path();
     fixture(tmp, now());
