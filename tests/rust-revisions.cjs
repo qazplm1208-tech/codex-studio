@@ -35,8 +35,8 @@ assert.equal(effects.F06,'下次打开 Studio 页时生效。')
 assert.equal(defaults.B07,true)
 assert.equal(defaults.B09,true)
 assert.equal(defaults.B10,true)
-assert.equal(Object.keys(defaults).length,32)
-const added={F07:'分项回退筛选',B22:'后台网页临时目录回收',B23:'归档余量利用'}
+assert.equal(Object.keys(defaults).length,33)
+const added={F07:'分项回退筛选',B22:'后台网页临时目录回收',B23:'归档余量利用',B24:'连续阅读去重'}
 for(const [id,title] of Object.entries(added)){
  const item=list().items.find(x=>x.id===id)
  assert.equal(item.title,title)
@@ -49,6 +49,7 @@ for(const [id,title] of Object.entries(added)){
 assert.match(effects.F07,/立即生效/)
 assert.match(effects.B22,/下次打开独立后台网页/)
 assert.match(effects.B23,/下次归档/)
+assert.match(effects.B24,/下次读取/)
 const cleanup=list().items.find(item=>item.id==='B21')
 assert.equal(cleanup.title,'项目内工作与收尾')
 assert.equal(cleanup.defaultEnabled,true)

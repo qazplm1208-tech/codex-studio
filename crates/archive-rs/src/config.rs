@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 // 这是本机 Rust 策略的版本。上游只按功能适配，不把复核过的标签当作安装版本。
-pub const STRATEGY_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "-c20-rust");
+pub const STRATEGY_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "-c22-rust");
 pub const UPSTREAM_REVIEWED: &str = "1.3.5";
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
@@ -39,7 +39,7 @@ macro_rules! revisions {
     };
 }
 
-revisions!(B11, B12, B14, B15, B16, B17, B18, B19, B20, B23);
+revisions!(B11, B12, B14, B15, B16, B17, B18, B19, B20, B23, B24);
 
 macro_rules! settings {
     ($($flag:ident=$bool:literal,)* ; $($key:ident=$value:literal[$min:literal,$max:literal],)*) => {
@@ -203,7 +203,7 @@ mod tests {
         assert_eq!(baseline["B12"], true);
         assert!(baseline.get("B13").is_none() && baseline.get("X99").is_none());
         assert!(baseline.get("B21").is_none() && baseline.get("B22").is_none());
-        for n in (14..=20).chain([23]) {
+        for n in (14..=20).chain([23, 24]) {
             let key = format!("B{n}");
             assert_eq!(baseline[&key], true);
             for disabled in [json!(false), Value::Null, json!("true"), json!(1)] {

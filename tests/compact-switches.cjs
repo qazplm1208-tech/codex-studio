@@ -29,7 +29,7 @@ async function run() {
     else active.add(id)
     const settings = (await status()).options.studioRevisions
     assert.equal(settings.B11,false)
-    for (const key of ['B14','B15','B16','B17','B18','B19','B20','B23']) {
+    for (const key of ['B14','B15','B16','B17','B18','B19','B20','B23','B24']) {
       assert.equal(settings[key],!active.has(key),'常驻归档未正确热切换 '+key)
     }
     const stored = JSON.parse(fs.readFileSync(ctx.prefs,'utf8')).studioRevisions
@@ -40,8 +40,8 @@ async function run() {
     const initial = await status()
     assert.equal('v'+initial.version.upstreamReviewed,reviewed.tag)
     assert.equal(initial.version.active,initial.version.bundled)
-    for (const id of ['B14','B15','B16','B17','B18','B19','B20','B23']) await toggle(id,false)
-    for (const id of ['B19','B15','B20','B17','B23','B18','B16','B14']) await toggle(id,true)
+    for (const id of ['B14','B15','B16','B17','B18','B19','B20','B23','B24']) await toggle(id,false)
+    for (const id of ['B19','B15','B20','B24','B17','B23','B18','B16','B14']) await toggle(id,true)
     const query = 'QA_Needle_Marker_007'
     const prefix = '明文回读合成行🪐'.repeat(3050)
     const raw = '合成首行\n'+prefix+query+' 值=0.0100 ms\n末行'
@@ -85,7 +85,7 @@ async function run() {
     assert.equal((await invoke({action:'read',target:proof},{agent:true})).success,false)
     assert.deepEqual((await tool({action:'read',target:proof,query})).hit,normal.hit)
     assert.deepEqual(JSON.parse(fs.readFileSync(ctx.prefs,'utf8')),original)
-    console.log('通过：七项热切换、旧偏好、跨开关和重开回查、同一来源计一次、线程隔离。')
+    console.log('通过：九项热切换、旧偏好、跨开关和重开回查、同一来源计一次、线程隔离。')
   } finally {
     await host.stop()
   }
