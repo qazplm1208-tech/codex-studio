@@ -2,6 +2,12 @@
 
 当前规则见 [AGENTS.md](../AGENTS.md)。按发行版本记录已检查的官方组件，而非只看当前机器安装的版本。
 
+## 2026-12-30 · 0.177.4-c24 本机候选
+
+台北时间 06:09 初查、06:53 封装前复查，[Windows x64 原包](https://persistent.oaistatic.com/codex-app-prod/ChatGPT-x64.msix)仍为 855,219,759 字节，ETag 为 `"0x8DF653DF71B933A"`。本机原件签名有效，SHA-256 与 c23 核对值一致；继续使用官方窗口 26.1218.14179.0 和固定引擎 0.177.4。[Codex 更新日志](https://developers.openai.com/codex/changelog/)的 CLI 更新与 [ChatGPT 更新说明](https://help.openai.com/en/articles/6825453-chatgpt-release-notes)的账号分批功能，不作为替换 Windows 组件的依据。保留 Dot、Skydive 和原有插件路径。
+
+两次核对 [Live Compact 正式版与主分支](https://github.com/Tranquillitatis-Lab/dsh-live-compact/releases)，仍与已审的 [1.4.0](https://github.com/Tranquillitatis-Lab/dsh-live-compact/commit/c7f71d33fa604d651d3b52ddf7d8bd2c5eabd1ee) 相同。此次只补足引擎的工具清单增量更新，沿用原归档格式。独立更新器查到的 GitHub 公开正式版仍是 c18。
+
 ## 2026-12-29 至 12-30 · 0.177.4-c23 本机候选
 
 23:04（台北时间）核对 [Windows 原包直链](https://persistent.oaistatic.com/codex-app-prod/ChatGPT-x64.msix)：855,219,759 字节，ETag `"0x8DF653DF71B933A"`，与 c22 已核验的 26.1218.14179.0 一致。[Codex 更新日志](https://developers.openai.com/codex/changelog/)列出的 0.180.0 属于 CLI；[ChatGPT 更新说明](https://help.openai.com/en/articles/6825453-chatgpt-release-notes)中没有新增 Windows 原版入口。固定 0.177.4 引擎，使用官方窗口，不换用商店包。
