@@ -78,7 +78,7 @@
   const glassRevision=(name,args)=>name==='studio_revision' && ['V02','V03','F04'].includes(args.id)
   const call = (name, args, saving = false) => new Promise((resolve, reject) => {
     const appearanceAction = name==='studio_appearance' || name==='studio_glass' || glassRevision(name,args)
-    const windowAction=appearanceAction || (name==='studio_revision' && ['F05','F06'].includes(args.id))
+    const windowAction=appearanceAction || name==='studio_thread_review' || (name==='studio_revision' && ['F05','F06'].includes(args.id))
     if (windowAction && (!attached || !appearanceReady || suspended)) return reject(Error('请在原版主窗口中设置。'))
     if (saving && (!attached || suspended)) return reject(Error('Studio 窗口已关闭。'))
     const persistent = windowAction || saving
@@ -87,7 +87,7 @@
     const timer = setTimeout(() => {
       held.delete(id)
       reject(saving ? uncertainSave() : Error('本机操作超时，请重试。'))
-    }, name === 'studio_view' || (name === 'studio_appearance' && args.action === 'state') ? 60000 : 1200000)
+    }, name === 'studio_view' || name==='studio_thread_review' || (name === 'studio_appearance' && args.action === 'state') ? 60000 : 1200000)
     held.set(id, {resolve, reject, timer, persistent, windowAction, saving})
     try { emit(JSON.stringify({id, name, args})) }
     catch (_) { clearTimeout(timer); held.delete(id); reject(Error('本机连接已关闭，请重新打开 Studio。')) }
@@ -334,12 +334,12 @@
     },{once:true})
     check()
   }
-  function ask([title, message, label]) {
+  function ask([title, message, label], find=$) {
     return new Promise(resolve => {
-      const d = $('confirm')
-      $('confirm-title').textContent = title
-      $('confirm-detail').textContent = message
-      $('allow').textContent = label || '确认'
+      const d = find('confirm')
+      find('confirm-title').textContent = title
+      find('confirm-detail').textContent = message
+      find('allow').textContent = label || '确认'
       let done = false
       const finish = ok => {
         if (done) return
@@ -348,12 +348,39 @@
         resolve(ok)
       }
       cancelDialog = () => finish(false)
-      $('deny').onclick = e => { if (e.isTrusted) finish(false) }
-      $('allow').onclick = e => { if (e.isTrusted) finish(true) }
+      find('deny').onclick = e => { if (e.isTrusted) finish(false) }
+      find('allow').onclick = e => { if (e.isTrusted) finish(true) }
       d.oncancel = e => { e.preventDefault(); finish(false) }
       d.onclose = () => { if (!d.open) finish(false) }
       d.showModal()
     })
+  }
+  // 右键菜单可在没有打开 Studio 页面时使用。只临时挂载原确认控件，不切换当前会话。
+  async function confirmThreadProtection(menu,details,signal) {
+    if (cancelDialog || signal.aborted) return false
+    const wrap=document.createElement('span'), template=document.createElement('template')
+    wrap.style.cssText='position:absolute;width:0;height:0;overflow:visible'
+    wrap.dataset.theme=isDark()?'dark':'light'
+    wrap.style.colorScheme=wrap.dataset.theme
+    const inner=wrap.attachShadow({mode:'closed'}), sheet=new CSSStyleSheet()
+    sheet.replaceSync(pack.css)
+    inner.adoptedStyleSheets=[sheet]
+    template.innerHTML=pack.html
+    inner.append(template.content.querySelector('#confirm'))
+    // 原菜单会吞掉 Tab。只在确认框的两个按钮间切换，不让按住 Enter 的重复信号代替确认。
+    inner.addEventListener('keydown',e=>{
+      if (!e.isTrusted || e.isComposing || e.altKey || e.ctrlKey || e.metaKey) return
+      e.stopPropagation()
+      if (e.key==='Tab') {
+        e.preventDefault()
+        inner.getElementById(inner.activeElement?.id==='deny'?'allow':'deny').focus()
+      } else if (e.repeat && (e.key==='Enter' || e.key===' ')) e.preventDefault()
+    })
+    menu.append(wrap)
+    const result=ask(details,key=>inner.getElementById(key)), cancel=cancelDialog
+    signal.addEventListener('abort',cancel,{once:true})
+    try {return await result}
+    finally {signal.removeEventListener('abort',cancel);wrap.remove()}
   }
   // 页面结构来源固定为本机模板，外部值在生成时已按文本转义；这里再次限制可嵌入节点。
   function layout(dest, html) {
@@ -1400,7 +1427,8 @@
       else if (paused && route && !locked)void render(route,state,true)
     },{signal})
     document.addEventListener('keydown',e=>{
-      if(!e.isTrusted || e.isComposing || (route==='settings' && e.keyCode===229) || $('confirm')?.open)return
+      if(!e.isTrusted || e.isComposing || (route==='settings' && e.keyCode===229) || $('confirm')?.open ||
+          e.target?.closest?.('[data-studio-thread-menu]'))return
       if(e.key==='Escape' && route==='settings' && root.activeElement?.closest('#revision-list') &&
          $('revision-filter')?.hidden===false && (e.repeat || clearRevisionFilter())){
         e.preventDefault();e.stopImmediatePropagation();return
@@ -1500,6 +1528,13 @@
   else document.addEventListener('DOMContentLoaded',mount,{once:true})
   document.addEventListener('pointerdown',replyMenu,{capture:true,passive:true})
   document.addEventListener('keydown',replyMenu,{capture:true,passive:true})
+  /* STUDIO_THREAD_REVIEW */
+  if (typeof installThreadProtection==='function') installThreadProtection({
+    ready:()=>attached && appearanceReady && !suspended && !document.hidden &&
+      document.documentElement.dataset.codexWindowType==='electron',
+    request:args=>call('studio_thread_review',args),
+    confirm:confirmThreadProtection,cancel:()=>cancelDialog?.()
+  })
   window.addEventListener('pagehide',()=>{
     suspended=true; appearanceReady=false;returnPlace=undefined;returnEnabled=false;returnEpoch++
     if (saves.pending.size) saves.errors.set('interrupted','离开窗口时有设置尚未确认，请重新核对。')
