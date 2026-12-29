@@ -110,6 +110,21 @@ assert.ok(!ui().includes('id="usage-spikes"'))
 revision('F10',true)
 assert.equal(ui(),html)
 
+// 原排行保留旧零值；大额占比把可判定的分母写在同一处，展开原响应仍可辨别门槛两侧。
+const mixed=[sample(41,99999,{first:true}),sample(42,50001,{first:true}),sample(43,50000),sample(44,50000),
+  sample(45,300000,null,{cacheReported:undefined,cached:0})]
+app.save(mixed,date)
+assert.equal(query().总计.未命中输入,550000)
+const mixedPage=section(ui())
+assert.match(mixedPage,/仅看有明确读数的 4 条响应：2 条单次未命中超过 50,000 Token/)
+assert.match(mixedPage,/150,000 \/ 250,000 Token（<strong>60%<\/strong>）/)
+assert.ok(mixedPage.includes('查看全部响应排行（含旧记录）'))
+assert.ok(mixedPage.includes('<td>首次观测或重开</td><td>2</td><td>150,000</td>'))
+const allRows=ui({detail:'uncached'},'home')
+for(const exact of ['300,000','50,001','50,000']) {
+  assert.ok(allRows.includes('<dt>未命中输入</dt><dd>'+exact+'</dd>'),'原排行展开应显示准确数值：'+exact)
+}
+
 // 临界值、无读数、可判定但全命中、只有明确零值，不能互相替代。
 for(const [rows,expected,tip] of [
   [[missing,legacy],[], '没有可确认的缓存读数'],

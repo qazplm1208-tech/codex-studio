@@ -52,7 +52,7 @@ pub(super) fn spikes(s: &V, data: &V) -> String {
         let action = bind(&go("home", target(s, "uncached")));
         let _ = write!(
             out,
-            r#"<button type="button" class="link" id="spike-responses" {action}>按未命中量查看响应</button>"#
+            r#"<button type="button" class="link line" aria-label="查看全部响应排行（含旧记录）" title="按未命中量从高到低，展开单条响应可查看准确数值" id="spike-responses" {action}>查看全部响应排行<span>（含旧记录）</span></button>"#
         );
     }
     out += "</div>";
@@ -69,8 +69,8 @@ pub(super) fn spikes(s: &V, data: &V) -> String {
         };
         let _ = write!(
             out,
-            "<p>{} 条有读数的响应中，{} 条单次未命中超过 {} Token，合计 {} Token，占已知未命中的 <strong>{share}</strong>。</p>{}",
-            num(&json!(known)), num(&json!(count)), num(&json!(limit)), num(&json!(missed)), bar(ratio)
+            "<p>仅看有明确读数的 {} 条响应：{} 条单次未命中超过 {} Token。大额未命中 / 已知未命中：{} / {} Token（<strong>{share}</strong>）。</p>{}",
+            num(&json!(known)), num(&json!(count)), num(&json!(limit)), num(&json!(missed)), num(&json!(total)), bar(ratio)
         );
     }
     if millis(&data["旧版零值响应"]) > 0 {
