@@ -1,0 +1,39 @@
+diff --git a/codex-rs/core/src/studio_edits/progress.rs b/codex-rs/core/src/studio_edits/progress.rs
+--- a/codex-rs/core/src/studio_edits/progress.rs
++++ b/codex-rs/core/src/studio_edits/progress.rs
+@@ -62,6 +62,23 @@
+     Some(actor)
+ }
+
++// 每步构造工具表前，with_recall 已按会话开关绑定或释放审查角色。
++// 仅在该主轮第一次需要兜底时查看已合并的内存配置；显式空表也表示关闭。
++pub(crate) fn default_plan(turn: &TurnContext) -> bool {
++    if turn.config.ephemeral || turn.root_capabilities_restricted || !super::root_turn(turn) {
++        return false;
++    }
++    let Some(holder) = turn.extension_data.get::<Holder>() else { return false };
++    let active = holder.0.lock().is_ok_and(|slot| slot.as_ref().is_some_and(|actor|
++        actor.turn == turn.sub_id && actor.mode.active() && !actor.stop.is_cancelled()));
++    if !active { return false; }
++    struct PlanUnset(bool);
++    turn.extension_data.get_or_init(|| {
++        let config = turn.config.config_layer_stack.effective_config();
++        PlanUnset(config.get("tools").and_then(|tools| tools.get("update_plan")).is_none())
++    }).0
++}
++
+ fn current(session: &Session, turn: &TurnContext) -> Option<Arc<Actor>> {
+     let holder = turn.extension_data.get::<Holder>()?;
+     let actor = holder.0.lock().ok()?.clone()?;
+diff --git a/codex-rs/core/src/tools/spec_plan.rs b/codex-rs/core/src/tools/spec_plan.rs
+--- a/codex-rs/core/src/tools/spec_plan.rs
++++ b/codex-rs/core/src/tools/spec_plan.rs
+@@ -1512,7 +1512,7 @@
+     let environment_mode = tool_environment_mode(context.environments);
+     let model_messages = ResolvedModelMessages::from_model(context.model_info);
+
+-    if turn_context.config.update_plan_enabled {
++    if turn_context.config.update_plan_enabled || crate::studio_edits::progress::default_plan(turn_context) {
+         registry.add(PlanHandler {
+             checkpoint: crate::studio_compact::checkpoint_enabled(turn_context),
+         });
