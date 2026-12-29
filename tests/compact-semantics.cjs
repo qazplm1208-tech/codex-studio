@@ -223,22 +223,26 @@ async function cold(variant){
   },(p,n)=>{
     if(!newProcess&&n===1)return read()
     if(!newProcess&&n===2)return {name:'read_file',args:{path:'report.txt'}}
-    const fields=p.input.filter(v=>v.type==='function_call_output').map(v=>typeof v.output==='string'?v.output:v.output.map(t=>t.text).join('\n'))
-    assert.equal(fields.length,2)
+    if(!newProcess&&n===3)return run(cmd)
+    const fields=p.input.filter(v=>['function_call_output','custom_tool_call_output'].includes(v.type)).map(v=>typeof v.output==='string'?v.output:v.output.map(t=>t.text).join('\n'))
+    assert.equal(fields.length,3)
     saved.push(fields)
   })
-  assert.equal(sample.received,6)
+  assert.equal(sample.received,7)
   assert.equal(saved.length,4)
   positive(saved[0][0],'首轮可信调用')
   protectedText(saved[0][1],'未验证的同名动态来源')
-  console.log('B17 两个独立进程的原调用/同名动态结果字节：',variant,JSON.stringify(saved.map(row=>row.map(v=>Buffer.byteLength(v)))))
+  positive(saved[0][2],'首轮已核对嵌套读取')
+  console.log('B17 两个独立进程的原调用/同名动态/嵌套读取字节：',variant,JSON.stringify(saved.map(row=>row.map(v=>Buffer.byteLength(v)))))
   for(const row of saved.slice(1))assert.deepEqual(row,saved[0],'冷重开必须精确延续已核实预览，不能收缩未知来源')
   const rows=sample.ctl.list(sample.thread)
-  assert.equal(rows.length,1,'重开不能建立新的归档原件')
-  const ref=known(saved[0][0])
-  assert.equal(rows[0].ref,ref,'同一预览的原件编号发生了变化')
-  const result=sample.ctl.tool(sample.thread,{action:'read',target:ref,query:marker})
-  assert.ok(result.text.includes(marker)||result.hit?.text.includes(marker),'冷重开不能清洗或覆盖原始正文')
+  assert.equal(rows.length,2,'重开不能建立新的归档原件')
+  for(const index of [0,2]){
+    const ref=known(saved[0][index])
+    assert.ok(rows.some(r=>r.ref===ref),'同一预览的原件编号发生了变化')
+    const result=sample.ctl.tool(sample.thread,{action:'read',target:ref,query:marker})
+    assert.ok(result.text.includes(marker)||result.hit?.text.includes(marker),'冷重开不能清洗或覆盖原始正文')
+  }
 }
 
 async function main(){
