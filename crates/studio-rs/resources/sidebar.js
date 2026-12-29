@@ -718,13 +718,15 @@
       }
     }
     if (reset || !candidates.length) $('setting-return')?.remove()
+    if (reset || candidates.length<=3) delete box.dataset.expanded
     if (!candidates.length) {
       box.hidden=true
       box.replaceChildren()
       return
     }
     candidates.sort((a,b)=>a.rank-b.rank)
-    const top=candidates.slice(0,3)
+    const expanded=box.dataset.expanded==='true'
+    const top=expanded ? candidates : candidates.slice(0,3)
     const direct=top.length===1 || (top[0].rank<2 && top[0].rank!==top[1].rank)
     const signature=[direct,candidates.length,...top.map(item=>item.id)].join(':')
     if (!box.hidden && box.dataset.options===signature) return
@@ -742,7 +744,26 @@
       button.setAttribute('aria-label','定位 '+item.group+' · '+item.name)
       box.append(button)
     }
-    if (candidates.length>top.length) box.append('另有 '+(candidates.length-top.length)+' 项，可继续输入')
+    if (candidates.length>3) {
+      const more=document.createElement('button')
+      more.id='setting-more'
+      more.type='button'
+      more.className='link'
+      more.textContent=expanded?'收起':'显示其余 '+(candidates.length-3)+' 项'
+      more.title='在搜索框按 ↓ 定位此按钮'
+      more.setAttribute('aria-expanded',String(expanded))
+      box.append(more)
+    }
+  }
+  function toggleSettingLocations(button) {
+    const box=$('setting-locations')
+    if (!box || box.hidden || !box.contains(button) || !$('revision-F09')?.defaultChecked ||
+        locked || reading || suspended || $('confirm')?.open) return
+    const expand=box.dataset.expanded!=='true'
+    box.dataset.expanded=String(expand)
+    filterRevisions()
+    // 展开后直接接着前三项往下走；收起后仍停在同一动作上。
+    focusSetting(expand ? box.querySelectorAll('button[data-setting-target]')[3] : $('setting-more'))
   }
   function locateSetting(button) {
     const box=$('setting-locations')
@@ -771,7 +792,9 @@
         locked || reading || suspended || document.hidden || $('confirm')?.open || root.activeElement!==e.target) return false
     const bar=$('revision-filter'), box=$('setting-locations')
     if (!bar) return false
-    if (e.target===$('revision-query') && box?.hidden===false) {
+    if (e.key==='ArrowDown') {
+      if (e.target!==$('revision-query') || box?.hidden!==false || !focusSetting($('setting-more'))) return false
+    } else if (e.target===$('revision-query') && box?.hidden===false) {
       const first=box.querySelector('button[data-setting-target]')
       if (!first || !(box.dataset.direct==='true' ? locateSetting(first) : focusSetting(first))) return false
     } else if (e.target!==$('actions')?.querySelector('button.iconbtn.current') ||
@@ -1284,6 +1307,7 @@
     root.addEventListener('click',e=>{
       e.stopPropagation()
       if (!e.isTrusted) return
+      if (route==='settings' && e.target.id==='setting-more') return toggleSettingLocations(e.target)
       if (route==='settings' && e.target.dataset.settingTarget) return locateSetting(e.target)
       if (route==='settings' && e.target===$('setting-return')) {
         const from=$(e.target.dataset.settingFrom)
@@ -1336,14 +1360,15 @@
     root.addEventListener('keydown',e=>{
       if (!e.isTrusted || e.isComposing || (route==='settings' && e.keyCode===229)) return
       if (route==='settings' && e.key==='Enter' && e.repeat && $('setting-locations')?.hidden===false &&
-          (e.target.id==='revision-query' || e.target.dataset.settingTarget || e.target.id===$('setting-return')?.dataset.settingFrom)) {
+          (e.target.id==='revision-query' || e.target.id==='setting-more' || e.target.dataset.settingTarget ||
+           e.target.id===$('setting-return')?.dataset.settingFrom)) {
         e.preventDefault();e.stopPropagation();return
       }
       if (route==='settings' && e.key==='Tab' && e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey &&
           e.target.type==='number' && e.target.id===$('setting-return')?.dataset.settingFrom && focusSetting($('setting-return'))) {
         e.preventDefault();e.stopPropagation();return
       }
-      if (route==='settings' && e.key==='Enter' && focusRevisionFilter(e)) return
+      if (route==='settings' && (e.key==='Enter' || e.key==='ArrowDown') && focusRevisionFilter(e)) return
       if(route==='feedback' && e.key==='Enter' && e.target.id==='feedback-code'){
         e.preventDefault();e.stopPropagation()
         if(!e.repeat)void feedback.perform($('feedback-query'))

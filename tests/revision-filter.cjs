@@ -13,7 +13,7 @@ function segment(from,to) {
 }
 const program=new vm.Script([
   ...['syncRevision','value','updateRevisionState','filterRevisions','clearRevisionFilter','focusRevisionFilter','focusSetting','reflectSetting','rememberSetting',
-    'settingLocations','locateSetting','drainSettings','writeSetting','editSetting','act','render'].map(name=>{
+    'settingLocations','toggleSettingLocations','locateSetting','drainSettings','writeSetting','editSetting','act','render'].map(name=>{
       const start=source.indexOf('function '+name+'(')
       const prefix=source.slice(start-6,start)==='async '?'async ':''
       return prefix+segment('function '+name+'(','\n  }')+'\n  }'
@@ -335,10 +335,10 @@ function ordinaryView(duplicate=false) {
   let back
   const box=f.element('setting-locations',{hidden:true,
     replaceChildren(...parts){items.splice(0,items.length,...parts)},append(item){items.push(item)},
-    contains:item=>items.includes(item),querySelector:()=>buttons()[0]})
+    contains:item=>items.includes(item),querySelector:()=>buttons()[0],querySelectorAll:()=>buttons()})
   const buttons=()=>items.filter(item=>item.dataset?.settingTarget)
   const keys=()=>buttons().map(item=>item.dataset.settingTarget)
-  c.$=id=>id==='setting-return'?back:f.$(id)
+  c.$=id=>id==='setting-return'?back:id==='setting-more'?items.find(item=>item.id===id):f.$(id)
   c.main.contains=node=>c.$(node.id)===node || items.includes(node)
   c.main.querySelectorAll=selector=>{
     assert.equal(selector,'label[data-setting-alias]')
@@ -473,4 +473,60 @@ test('F09 可单独回退，F07 关闭时也不保留普通设置位置',async()
   assert.equal(f.query.value,'')
   assert.equal(f.$('revision-F09').checked,true)
   assert.deepEqual(f.calls.map(c=>c.args.id),['F09','F09','F07'])
+})
+
+test('F09 命中超过三项按 ↓ 找到展开按钮，12 个位置均可往返，收起后不留隐藏候选',()=>{
+  const {f,c,keys,buttons,press,back}=ordinaryView()
+  f.search('缓存与工具结果')
+  const more=()=>c.$('setting-more')
+  assert.equal(more().textContent,'显示其余 9 项')
+  for(const bad of [{isComposing:true},{keyCode:229},{shiftKey:true},{ctrlKey:true},{altKey:true},{repeat:true}]){
+    assert.equal(press({key:'ArrowDown',...bad}),false)
+    assert.equal(f.root.activeElement,f.query)
+  }
+  assert.equal(press({key:'ArrowDown'}),true)
+  assert.equal(f.root.activeElement,more())
+  assert.equal(press({repeat:true}),true)
+  assert.equal(keys().length,3)
+  f.fire('click',more())
+  assert.equal(f.root.activeElement,buttons()[3])
+  assert.equal(press({repeat:true}),true)
+  assert.equal(more().textContent,'收起')
+  assert.equal(new Set(keys()).size,12)
+  for(const [index,key] of keys().entries()){
+    f.fire('click',buttons()[index])
+    assert.equal(f.root.activeElement,f.$(key))
+    f.fire('click',back())
+    assert.equal(f.root.activeElement,f.query)
+    assert.equal(keys().length,12)
+  }
+  press({key:'ArrowDown'})
+  f.fire('click',more())
+  assert.equal(f.root.activeElement,more())
+  assert.equal(keys().length,3)
+  f.fire('click',more())
+  f.esc()
+  assert.equal(keys().length,0)
+  assert.equal(more(),undefined)
+  assert.equal(f.calls.length,0)
+})
+
+test('F09 展开后改词、切换非默认或按编号搜索都会还原；三项以内不接管方向键',()=>{
+  const {f,c,keys,press}=ordinaryView(), more=()=>c.$('setting-more')
+  f.search('用量统计')
+  assert.equal(more().textContent,'显示其余 1 项')
+  f.fire('click',more());assert.equal(keys().length,4)
+  f.search('路由与速度')
+  assert.equal(keys().length,3)
+  assert.equal(more().textContent,'显示其余 6 项')
+  f.fire('click',more());f.only(true)
+  assert.equal(more(),undefined)
+  f.only(false);assert.equal(keys().length,3)
+  for(const word of ['更新和备份','去重','B14','无此匹配']){
+    f.search(word)
+    assert.equal(more(),undefined)
+    assert.equal(press({key:'ArrowDown'}),false)
+    assert.equal(f.root.activeElement,f.query)
+  }
+  assert.equal(f.calls.length,0)
 })
