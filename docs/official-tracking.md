@@ -4,7 +4,19 @@
 
 ## 2026-12-29 · 0.177.4-c20 本机候选
 
-07:08（台北时间）核对 [Windows x64 原包](https://persistent.oaistatic.com/codex-app-prod/ChatGPT-x64.msix)：855,231,348 字节、ETag `"0x8DF614B1C6697CB"`，与 c19 已验签的 26.1218.6710.0 一致。[Codex 更新日志](https://developers.openai.com/codex/changelog/)中的 0.180.0 是 CLI 版本，[ChatGPT 更新说明](https://help.openai.com/en/articles/6825453-chatgpt-release-notes)里的声音生成与 Dot 会议由官方按账号开放。这次不更换固定引擎、官方窗口、Dot 和 Skydive。账号能力不属于本机合成数据的验收范围。
+07:08（台北时间）核对 [Windows x64 原包](https://persistent.oaistatic.com/codex-app-prod/ChatGPT-x64.msix)：855,231,348 字节、ETag `"0x8DF614B1C6697CB"`，与 c19 已验签的 26.1218.6710.0 一致。[Codex 更新日志](https://developers.openai.com/codex/changelog/)中的 0.180.0 是 CLI 版本，[ChatGPT 更新说明](https://help.openai.com/en/articles/6825453-chatgpt-release-notes)里的声音生成与 Dot 会议由官方按账号开放。初查时原包未变。账号能力不属于本机合成数据的验收范围。
+
+**08:29 复核时官方原包已换版。** c20 改按下表验收，不沿用上一次原包的结果。固定引擎仍为 0.177.4，默认窗口仍由官方提供。
+
+| 官方 x64 安装源 | 复核结果 |
+| --- | --- |
+| 应用标识与版本 | OpenAI.Codex，26.1218.14179.0 |
+| 修改时间与文件标记 | 2026-12-28 23:54:52 UTC，`"0x8DF653DF71B933A"` |
+| 字节数与 SHA-256 | 855,219,759，`616b57398349bc3585363302bf6033517cb80a796fa4b2ee545b9415c12f2fd4` |
+| 来源验证 | 原包、ChatGPT.exe 和 Skydive.exe 的 Windows 签名有效。核对 3,526 个文件、32,851 个数据块。 |
+| 内置网页 | 组件版本 26.1218.102019，节点 28,991,280 字节，SHA-256 `1746c6eb93fce7b777249ad3085890ec73d55d5c9ca4b7dcf0e23759ad6edda0` |
+
+原包文件清单中 3,360 项内容不变，166 项发生变化，无新增或移除路径。窗口资源中语言包未变，部分变动涉及置顶顺序、编辑标签、需关注状态和工作树相关字段，这些入口列入复测。新旧两版的五个内置插件清单仅版本字段变化；内置网页的节点文件长度相同但内容摘要不同。不能仅凭长度复用旧验收或把任意新旧组件拼成可用组合。没有从更新说明或资源差异确认需要另行新增或取消的独立窗口入口。
 
 同时复核了 [DSH Live Compact v1.3.5](https://github.com/Tranquillitatis-Lab/dsh-live-compact/releases/tag/v1.3.5)。相对[初始移植版本 v1.2.1](https://github.com/Tranquillitatis-Lab/dsh-live-compact/compare/v1.2.1...v1.3.5)，差异为 69 次提交、120 个文件；[正式版之后的提交](https://github.com/Tranquillitatis-Lab/dsh-live-compact/compare/fef1c7b4549197cb38e5c0106a7253a212c5d2ac...4f818bae75e5a69435904fe2431507a7aa6a8213)只涉及文档和基准图。
 
