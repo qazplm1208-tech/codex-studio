@@ -488,7 +488,7 @@ diff --git a/codex-rs/core/src/studio_usage.rs b/codex-rs/core/src/studio_usage.
      let thread = session.thread_id().to_string();
      let mut event = json!({
 -        "v":1, "at":Local::now().timestamp_millis(), "build":"0.177.4-c11",
-+        "v":1, "at":Local::now().timestamp_millis(), "build":option_env!("STUDIO_BUILD_VERSION").unwrap_or("0.177.4-c23"),
++        "v":1, "at":Local::now().timestamp_millis(), "build":option_env!("STUDIO_BUILD_VERSION").unwrap_or("0.177.4-c24"),
          "client": if cfg!(windows) && std::env::current_exe().ok().and_then(|p|p.file_stem().map(|v|v=="codex-studio-native")) == Some(true) {"official"} else {"custom"},
          "thread":key("thread",&thread), "turn":key("turn",&turn.sub_id), "root":key("root",&turn.root_turn_id()),
          "response":key("response",response), "role":role, "kind":kind, "model":display_model,

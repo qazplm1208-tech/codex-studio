@@ -31,7 +31,7 @@ async function main(){
   assert.equal(mode,'v12')
   const entries=inspect(engine,backup)
   assert.equal(entries.length,2)
-  const newest=entries.find(x=>x.version==='0.177.4-c23')
+  const newest=entries.find(x=>x.version==='0.177.4-c24')
   assert.ok(newest&&inspect(engine,backup,newest.id,'verify').count>=3)
   const res=inspect(engine,backup,newest.id,'export')
   assert.equal(fs.readFileSync(path.join(res.target,'home/config.toml'),'utf8'),'新测试配置')
