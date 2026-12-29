@@ -74,6 +74,7 @@ const LAYOUT: &[Target] = &[
             "42-studio-command-boundary.patch",
             "43-studio-boundary-fixes.patch",
             "44-studio-local-rename.patch",
+            "45-studio-guard-io.patch",
         ],
     },
     Target {
@@ -121,6 +122,7 @@ const LAYOUT: &[Target] = &[
             "42-studio-command-boundary.patch",
             "43-studio-boundary-fixes.patch",
             "44-studio-local-rename.patch",
+            "45-studio-guard-io.patch",
         ],
     },
     Target {
@@ -461,6 +463,7 @@ mod tests {
             "42-studio-command-boundary.patch",
             "43-studio-boundary-fixes.patch",
             "44-studio-local-rename.patch",
+            "45-studio-guard-io.patch",
         ];
         for name in ["official", "custom"] {
             let target = LAYOUT.iter().find(|t| t.name == name).unwrap();
