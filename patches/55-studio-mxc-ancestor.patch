@@ -1,0 +1,408 @@
+diff --git a/codex-rs/core/src/studio_edits.rs b/codex-rs/core/src/studio_edits.rs
+--- a/codex-rs/core/src/studio_edits.rs
++++ b/codex-rs/core/src/studio_edits.rs
+@@ -323,7 +323,7 @@
+         repository::inspect(attempt, &req.file_paths, &state.root).await.map_err(|_| {
+             let name = req.file_paths.first().and_then(|p| state.path(p).ok()).map(|(_, name)| name)
+                 .unwrap_or_else(|| "本次目标".to_owned());
+-            ToolError::Rejected(blocked(&name, "无法可靠核对 Git 索引与 HEAD，未将异常当作干净工作区"))
++            ToolError::Rejected(blocked(&name, repository::UNVERIFIED))
+         })?
+     };
+     let mut pending = HashMap::new();
+@@ -567,7 +567,7 @@
+     missing_directory(fs.as_ref(),Some(&sandbox),&state.root,&uri).await?;
+     if let Some(attempt) = attempt {
+         let versions = repository::inspect(attempt,std::slice::from_ref(&uri),&state.root).await
+-            .map_err(|_| denied("无法核实新目录对应的 Git 记录"))?;
++            .map_err(|_| denied(repository::UNVERIFIED))?;
+         if versions.get(&uri).is_some_and(Revision::was_present) {
+             return Err(denied("目录位置原有 Git 文件，不能替换已删除的文件"));
+         }
+@@ -641,7 +641,7 @@
+         return Err(denied("读取后已有外部变化，请先重读并保留原有内容"));
+     }
+     let versions = repository::inspect(attempt, std::slice::from_ref(&uri), &state.root)
+-        .await.map_err(|_| denied("无法核实 Git 版本"))?;
++        .await.map_err(|_| denied(repository::UNVERIFIED))?;
+     let revision = versions.get(&uri);
+     let dirty = if let Some(known) = state.written.get(&key)
+         .filter(|w| w.hash == Some(hash) && w.revision.as_ref() == revision)
+diff --git a/codex-rs/core/src/studio_edits/repository.rs b/codex-rs/core/src/studio_edits/repository.rs
+--- a/codex-rs/core/src/studio_edits/repository.rs
++++ b/codex-rs/core/src/studio_edits/repository.rs
+@@ -13,6 +13,12 @@
+ use std::path::{Path, PathBuf};
+ use std::time::Duration;
+
++#[cfg(windows)]
++#[path="repository_mxc.rs"]
++mod mxc;
++
++pub(super) const UNVERIFIED: &str = "无法在当前权限内核对 Git 索引与 HEAD，未将异常当作干净工作区；若项目位于仓库子目录，请从仓库根目录打开";
++
+ #[derive(Clone, PartialEq, Eq, Debug)]
+ pub(super) struct Revision {
+     source: Source,
+@@ -24,6 +30,21 @@
+ struct Source {
+     cwd: PathBuf,
+     root: PathBuf,
++    #[cfg(windows)]
++    pin: Option<std::sync::Arc<mxc::Pin>>,
++}
++
++impl Source {
++    fn new(root: PathBuf, cwd: PathBuf) -> Self {
++        Self { root, cwd, #[cfg(windows)] pin: None }
++    }
++
++    fn uses_root_paths(&self) -> bool {
++        #[cfg(windows)]
++        { self.pin.is_some() }
++        #[cfg(not(windows))]
++        { false }
++    }
+ }
+
+ #[derive(Clone, PartialEq, Eq, Debug)]
+@@ -50,7 +71,7 @@
+ }
+
+ // 不把无法探测、损坏或重定向的 .git 当作不存在。普通 worktree 的 .git 是文件，
+-// 仍由原权限下的 Git 自己解析；这里既不打开其正文，也不指定绕过仓库校验的 --git-dir。
++// 仍由原权限下的 Git 自己解析；发现阶段不能借显式指定元数据目录跳过所有权核对。
+ fn repository_root(start: &Path) -> Result<Option<PathBuf>, ()> {
+     fn plain(metadata: &std::fs::Metadata) -> bool {
+         #[cfg(windows)]
+@@ -128,6 +149,8 @@
+         "-c".into(), format!("core.hooksPath={null}"), "-c".into(), "protocol.allow=never".into(),
+         "-c".into(), "safe.bareRepository=explicit".into(), "-c".into(), "submodule.recurse=false".into(),
+     ];
++    #[cfg(windows)]
++    if let Some(pin) = &source.pin { pin.bind(source,&mut args)?; }
+     args.extend(argv.iter().map(|s| (*s).to_owned()));
+     let command = SandboxCommand {
+         program: executable.into_os_string(), args, env,
+@@ -140,6 +163,8 @@
+     };
+     let request = attempt.env_for(command, options, attempt.network_proxy, None).await.map_err(|_| ())?;
+     let output = crate::sandboxing::execute_env(request, None).await.map_err(|_| ())?;
++    #[cfg(windows)]
++    if let Some(pin) = &source.pin { pin.verify(source)?; }
+     if output.timed_out || output.stdout.truncated_after_lines.is_some()
+         || output.stderr.truncated_after_lines.is_some()
+         // 原执行器可能仅截字节，未标注截断行数。原件另有真实字节数和对象编号核验。
+@@ -277,7 +302,7 @@
+ async fn tracked_project(
+     attempt: &SandboxAttempt<'_>, source: &Source, head: &str,
+ ) -> Result<bool, ()> {
+-    let Source { cwd, root } = source;
++    let Source { cwd, root, .. } = source;
+     if cwd == root { return Ok(true); }
+     let project = cwd.strip_prefix(root).map_err(|_| ())?
+         .to_str().ok_or(())?.replace('\\', "/");
+@@ -291,9 +316,10 @@
+             return Ok(true);
+         }
+     }
+-    let result = probe(attempt, source, &["ls-files", "--cached", "--format=x", "-z", "--", "."]).await?;
++    let target = if source.uses_root_paths() { project.as_str() } else { "." };
++    let result = probe(attempt, source, &["ls-files", "--cached", "--format=x", "-z", "--", target]).await?;
+     let index = if old_format(&result) {
+-        run(attempt, source, &["ls-files", "--cached", "-z", "--", "."]).await?
++        run(attempt, source, &["ls-files", "--cached", "-z", "--", target]).await?
+     } else { success(result)? };
+     Ok(!index.is_empty())
+ }
+@@ -326,8 +352,14 @@
+         groups.entry((root,cwd)).or_default().push((name, spec, path.clone()));
+     }
+     let mut records = HashMap::new();
+-    for ((root, cwd), group) in groups {
+-        let source = Source { root, cwd };
++    for ((root, cwd), mut group) in groups {
++        let source = Source::new(root,cwd);
++        #[cfg(windows)]
++        let source = mxc::select(attempt,source).await?;
++        if source.uses_root_paths() {
++            // 子项目仍是唯一的进程工作目录。显式入口按仓根解释路径，必须带上完整前缀。
++            for (name, spec, _) in &mut group { spec.clone_from(name); }
++        }
+         // 单批由 ls-tree 自行解析 HEAD。多批仍先核对固定提交，不能混用前后两个提交。
+         let mut head = if group.iter().map(|(_, spec, _)| spec.len() + 3).sum::<usize>() > 12_000 {
+             resolve_head(attempt, &source).await?
+@@ -423,7 +455,7 @@
+         let dir = std::env::temp_dir();
+         let path = PathUri::from_host_native_path(dir.join("空 格.rs")).unwrap();
+         let paths = HashMap::from([("空 格.rs".to_owned(), path.clone())]);
+-        let source = Source { cwd: dir.clone(), root: dir };
++        let source = Source::new(dir.clone(),dir);
+         let mut rows = HashMap::from([(path.clone(), Revision { source, head: None, index: None })]);
+         let file = "100644 ce013625030ba8dba906f756967f9e9ca394464a 0\t空 格.rs\0";
+         for bad in [file.trim_end_matches('\0').to_owned(), file.replace(" 0\t"," 2\t"),
+@@ -439,7 +471,7 @@
+     fn index_and_tree_keep_both_versions_and_reject_malformed_lengths() {
+         let dir = std::env::temp_dir();
+         let path = PathUri::from_host_native_path(dir.join("空 格.rs")).unwrap();
+-        let source = Source { cwd: dir.clone(), root: dir };
++        let source = Source::new(dir.clone(),dir);
+         let paths = HashMap::from([("空 格.rs".to_owned(), path.clone())]);
+         let mut rows = HashMap::from([(path.clone(), Revision { source, head: None, index: None })]);
+         let id = "ce013625030ba8dba906f756967f9e9ca394464a";
+diff --git a/codex-rs/core/src/studio_edits/repository_mxc.rs b/codex-rs/core/src/studio_edits/repository_mxc.rs
+new file mode 100644
+--- /dev/null
++++ b/codex-rs/core/src/studio_edits/repository_mxc.rs
+@@ -0,0 +1,251 @@
++//! Windows Mxc 可能允许读取上级仓库的元数据，却不允许把上级目录用作进程工作目录。
++//! 仅当普通 Git 已发现并信任这一份仓库，且后续切换目录明确失败时才固定元数据路径。
++//! 不注入受信任目录，不提升权限，所有 Git 调用仍在同一沙盒和同一个子项目 cwd 内。
++use super::{ExecToolCallOutput, SandboxAttempt, Source, probe, run, success};
++use codex_sandboxing::SandboxType;
++use sha2::{Digest, Sha256};
++use std::io::ErrorKind;
++use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
++use std::path::{Component, Path, PathBuf, Prefix};
++use std::sync::Arc;
++use windows_sys::Win32::Storage::FileSystem::*;
++
++#[derive(Debug, PartialEq, Eq)]
++pub(super) struct Pin {
++    git: PathBuf,
++    common: PathBuf,
++    signature: [u8; 32],
++}
++
++// 仅核对文件对象身份和属性；控制文件正文仍只由沙盒中的 Git 读取。
++fn object(path: &Path, digest: &mut Sha256) -> Result<Option<bool>, ()> {
++    let file = match std::fs::OpenOptions::new()
++        .access_mode(FILE_READ_ATTRIBUTES)
++        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
++        .open(path)
++    {
++        Ok(file) => file,
++        Err(e) if e.kind() == ErrorKind::NotFound => { digest.update([0]); return Ok(None); }
++        Err(_) => return Err(()),
++    };
++    let mut information = BY_HANDLE_FILE_INFORMATION::default();
++    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut information) } == 0
++        || information.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
++        || information.nFileIndexHigh == 0 && information.nFileIndexLow == 0
++    {
++        return Err(());
++    }
++    let dir = information.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0;
++    digest.update([if dir { 1 } else { 2 }]);
++    for n in [information.dwVolumeSerialNumber, information.nFileIndexHigh, information.nFileIndexLow] {
++        digest.update(n.to_le_bytes());
++    }
++    if !dir {
++        if information.nNumberOfLinks != 1 { return Err(()); }
++        for n in [information.ftLastWriteTime.dwHighDateTime, information.ftLastWriteTime.dwLowDateTime,
++            information.nFileSizeHigh, information.nFileSizeLow]
++        {
++            digest.update(n.to_le_bytes());
++        }
++    }
++    Ok(Some(dir))
++}
++
++fn directory(path: &Path, digest: &mut Sha256) -> Result<(), ()> {
++    let mut parts = path.components();
++    let Some(Component::Prefix(prefix)) = parts.next() else { return Err(()) };
++    let (Prefix::Disk(drive) | Prefix::VerbatimDisk(drive)) = prefix.kind() else { return Err(()) };
++    if !path.is_absolute() || parts.any(|p| !matches!(p, Component::RootDir | Component::Normal(_))) {
++        return Err(());
++    }
++    let volume = [drive as u16, b':' as u16, b'\\' as u16, 0];
++    // DRIVE_FIXED：不触碰网络映射盘、UNC 和设备路径。
++    if unsafe { GetDriveTypeW(volume.as_ptr()) } != 3 { return Err(()); }
++    for entry in path.ancestors().collect::<Vec<_>>().into_iter().rev() {
++        if object(entry,digest)? != Some(true) { return Err(()); }
++    }
++    Ok(())
++}
++
++fn origin(source: &Source) -> Result<([u8; 32], bool), ()> {
++    if source.cwd == source.root || !source.cwd.starts_with(&source.root) { return Err(()); }
++    let mut digest = Sha256::new();
++    directory(&source.cwd, &mut digest)?;
++    let ordinary = object(&source.root.join(".git"), &mut digest)?.ok_or(())?;
++    Ok((digest.finalize().into(), ordinary))
++}
++
++fn snapshot(source: &Source, git: &Path, common: &Path) -> Result<[u8;32], ()> {
++    let (start, ordinary) = origin(source)?;
++    let mut digest = Sha256::new();
++    digest.update(start);
++    directory(git,&mut digest)?;
++    if ordinary {
++        if git != source.root.join(".git") || common != git { return Err(()); }
++    } else {
++        if git.parent() != Some(common.join("worktrees").as_path()) || !common.ends_with(".git") {
++            return Err(());
++        }
++        for name in ["commondir","gitdir"] {
++            if object(&git.join(name),&mut digest)? != Some(false) { return Err(()); }
++        }
++    }
++    for name in ["objects","refs"] {
++        if object(&common.join(name),&mut digest)? != Some(true) { return Err(()); }
++    }
++    for path in [git.join("HEAD"),common.join("config")] {
++        if object(&path,&mut digest)? != Some(false) { return Err(()); }
++    }
++    for name in ["index","config.worktree"] {
++        if object(&git.join(name),&mut digest)? == Some(true) { return Err(()); }
++    }
++    Ok(digest.finalize().into())
++}
++
++impl Pin {
++    pub(super) fn verify(&self, source: &Source) -> Result<(), ()> {
++        if snapshot(source,&self.git,&self.common)? == self.signature { Ok(()) } else { Err(()) }
++    }
++
++    pub(super) fn bind(&self, source: &Source, args: &mut Vec<String>) -> Result<(), ()> {
++        self.verify(source)?;
++        args.push(format!("--git-dir={}",self.git.to_str().ok_or(())?));
++        args.push(format!("--work-tree={}",source.cwd.to_str().ok_or(())?));
++        Ok(())
++    }
++}
++
++fn windows_git(version: &str) -> bool {
++    let Some((number,build)) = version.trim_end().strip_prefix("git version ")
++        .and_then(|s| s.split_once(".windows.")) else { return false };
++    let mut parts = number.split('.');
++    let (Some("2"), Some(minor), Some(patch), None) = (parts.next(),parts.next(),parts.next(),parts.next())
++        else { return false };
++    let (Ok(minor),Ok(patch),Ok(_)) = (minor.parse::<u32>(), patch.parse::<u32>(),build.parse::<u32>())
++        else { return false };
++    (minor,patch) >= (45,1)
++}
++
++fn change_failed(result: &ExecToolCallOutput, root: &Path) -> bool {
++    let Some(name) = root.to_str() else { return false };
++    let name = name.strip_prefix(r"\\?\").unwrap_or(name).replace('\\',"/");
++    let error = result.stderr.text.strip_suffix('\n').unwrap_or(&result.stderr.text);
++    !result.timed_out && result.stdout.truncated_after_lines.is_none() && result.stderr.truncated_after_lines.is_none()
++        && result.exit_code == 128 && result.stdout.text.is_empty() && !name.chars().any(char::is_control)
++        && error.strip_suffix('\r').unwrap_or(error) == format!("fatal: cannot change to '{name}'")
++}
++
++fn exact(raw: &str, expected: &Path) -> bool {
++    let Some(expected) = expected.to_str() else { return false };
++    !raw.chars().any(char::is_control) && Path::new(raw) == Path::new(expected.strip_prefix(r"\\?\").unwrap_or(expected))
++}
++
++pub(super) async fn select(attempt: &SandboxAttempt<'_>, mut source: Source) -> Result<Source, ()> {
++    if !attempt.sandbox_requested || attempt.windows_sandbox_type != SandboxType::WindowsMxc
++        || source.cwd == source.root
++    {
++        return Ok(source);
++    }
++    let (identity, ordinary) = origin(&source)?;
++    // 已核 Git for Windows 2.45.1 与 2.56.0 的 setup.c：先由 ensure_valid_ownership 确认，
++    // 然后才在 GIT_DIR_DISCOVERED 分支执行 chdir。其他错误一律不能进入显式元数据路径。
++    let (discovery,version) = tokio::join!(
++        probe(attempt,&source,&["rev-parse","--show-toplevel"]),
++        run(attempt,&source,&["--version"]),
++    );
++    let discovery = discovery?;
++    if !change_failed(&discovery,&source.root) {
++        let root = success(discovery)?;
++        if !exact(root.trim_end_matches(['\r','\n']), &source.root) { return Err(()); }
++        return Ok(source);
++    }
++    if !windows_git(&version?) || origin(&source)?.0 != identity { return Err(()); }
++    let marker = source.root.join(".git");
++    let (git,common) = if ordinary {
++        (marker.clone(),marker)
++    } else {
++        let found = run(attempt,&source,&["rev-parse","--resolve-git-dir",marker.to_str().ok_or(())?]).await?;
++        let path = found.trim_end_matches(['\r','\n']);
++        if path.chars().any(char::is_control) { return Err(()); }
++        let git = PathBuf::from(path);
++        let common = git.parent().and_then(Path::parent).ok_or(())?.to_owned();
++        (git,common)
++    };
++    let signature = snapshot(&source,&git,&common)?;
++    if origin(&source)?.0 != identity { return Err(()); }
++    source.pin = Some(Arc::new(Pin { git,common,signature }));
++    let (paths,config) = tokio::join!(
++        run(attempt,&source,&["rev-parse","--path-format=absolute","--absolute-git-dir",
++            "--git-common-dir","--show-toplevel","--is-bare-repository"]),
++        run(attempt,&source,&["config","--get-regexp",r"^core\.(bare|worktree)$"]),
++    );
++    let paths = paths?;
++    let pin = source.pin.as_ref().ok_or(())?;
++    let mut lines = paths.lines();
++    if !exact(lines.next().ok_or(())?,&pin.git) || !exact(lines.next().ok_or(())?,&pin.common)
++        || !exact(lines.next().ok_or(())?,&source.cwd) || lines.next() != Some("false") || lines.next().is_some()
++        || config?.lines().collect::<Vec<_>>() != ["core.bare false"]
++    {
++        return Err(());
++    }
++    Ok(source)
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn only_the_exact_post_discovery_error_is_eligible() {
++        let folder = Path::new(r"C:\相对目录\父 仓库");
++        let mut result = ExecToolCallOutput { exit_code: 128, ..Default::default() };
++        for bad in [
++            "fatal: detected dubious ownership in repository at 'C:/相对目录/父 仓库'\n",
++            "fatal: cannot change to 'C:/相对目录/其他仓库'\n",
++            "fatal: cannot change to 'C:/相对目录/父 仓库'\npermission denied\n",
++            "fatal: not a git repository", "warning: cannot change to 'C:/相对目录/父 仓库'",
++        ] {
++            result.stderr.text = bad.into();
++            assert!(!change_failed(&result,folder));
++        }
++        result.stderr.text = "fatal: cannot change to 'C:/相对目录/父 仓库'\r\n".into();
++        assert!(change_failed(&result,folder));
++        result.stdout.text = "partial".into();
++        assert!(!change_failed(&result,folder));
++        result.stdout.text.clear();
++        result.exit_code = 1;
++        assert!(!change_failed(&result,folder));
++        result.exit_code = 128;
++        result.timed_out = true;
++        assert!(!change_failed(&result,folder));
++        assert!(windows_git("git version 2.56.0.windows.1\n"));
++        assert!(windows_git("git version 2.45.1.windows.1\n"));
++        for bad in ["git version 2.30.1.windows.1", "git version 2.56.0", "2.56.0.windows.1",
++            "git version 2.45.1.windows.1\nwarning"] {
++            assert!(!windows_git(bad));
++        }
++    }
++
++    #[test]
++    fn marker_replacement_and_shared_control_files_are_not_a_clean_project() {
++        use std::fs;
++        let temp = tempfile::tempdir().unwrap();
++        let repo = temp.path().join("root");
++        let git = repo.join(".git");
++        let source = Source::new(repo.clone(),repo.join("child"));
++        for folder in [git.join("objects"),git.join("refs"),source.cwd.clone()] {
++            fs::create_dir_all(folder).unwrap();
++        }
++        fs::write(git.join("HEAD"),"ref: refs/heads/main\n").unwrap();
++        fs::write(git.join("config"),"[core]\n\tbare = false\n").unwrap();
++        let signature = snapshot(&source,&git,&git).unwrap();
++        let pin = Pin { git:git.clone(), common:git.clone(), signature };
++        pin.verify(&source).unwrap();
++        fs::write(git.join("index"),"已更改").unwrap();
++        assert!(pin.verify(&source).is_err());
++        fs::hard_link(git.join("index"),temp.path().join("alias")).unwrap();
++        assert!(snapshot(&source,&git,&git).is_err());
++        let other = Source::new(repo.clone(),repo.parent().unwrap().join("sibling"));
++        assert!(origin(&other).is_err());
++    }
++}
