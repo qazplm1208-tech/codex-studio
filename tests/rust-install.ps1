@@ -258,7 +258,22 @@ function Invoke-RustTrialProcess([string]$Executable,[string[]]$ProcessArguments
     $stdout=$prefix+'.out.log'
     $stderr=$prefix+'.err.log'
     if((Test-Path -LiteralPath $stdout) -or (Test-Path -LiteralPath $stderr)){throw '本次日志文件已存在，拒绝覆盖。'}
-    $p=Start-Process -FilePath $Executable -ArgumentList $ProcessArguments -WindowStyle Hidden -WorkingDirectory $trial -Environment $envTrial -Wait -PassThru -RedirectStandardOutput $stdout -RedirectStandardError $stderr
+    $processEnv=$envTrial
+    # 旧安装器不支持长路径下的 Chromium 临时资料。仅搭建旧版基线时传入同一目录的系统短名。
+    # 新版安装、交互升级与回退仍使用原长路径，不能用试验脚本替新版绕开长路径验收。
+    if($Mode -eq 'rollback' -and $Tag -ceq "install-$previousVersion" -and $local.Length+59 -gt 185){
+        Confirm-RustPlainPath $local
+        $aliasPath=(New-Object -ComObject Scripting.FileSystemObject).GetFolder($local).ShortPath
+        if($aliasPath -and $aliasPath.Length -lt $local.Length){
+            $actual=Get-Item -LiteralPath $aliasPath -Force
+            if(!$actual.PSIsContainer -or $actual.FullName -cne $local){throw '旧安装器隔离目录的短名与原始位置不一致。'}
+            Confirm-RustPlainPath $actual.FullName
+            $processEnv=$envTrial.Clone()
+            $processEnv.LOCALAPPDATA=$aliasPath
+            Write-Host "仅旧安装器使用已核实的同目录短名：$($local.Length) → $($aliasPath.Length) 个字符。"
+        }
+    }
+    $p=Start-Process -FilePath $Executable -ArgumentList $ProcessArguments -WindowStyle Hidden -WorkingDirectory $trial -Environment $processEnv -Wait -PassThru -RedirectStandardOutput $stdout -RedirectStandardError $stderr
     Write-Host "[$Tag] 退出码 $($p.ExitCode)，日志：$stdout 、$stderr"
     foreach($entry in @(@('标准输出',$stdout),@('标准错误',$stderr))){
         Confirm-RustPlainPath $entry[1]
