@@ -30,6 +30,7 @@ function main(){
  if(engine)test('route-problems')
  if(!full){console.log('独立运行时全部通过。'+(engine?'':'未提供原生服务，离线出题器留给集成验收。'));return}
  if(!engine)throw Error('请先装配完整的隔离样本。')
+ test('quiet-identity')
  test('compact-switches')
  for(const flag of ['--official','--custom'])test('compact-semantics',flag)
  if(args.includes('--with-c19')||env.STUDIO_C19_ROOT){

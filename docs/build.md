@@ -138,6 +138,12 @@ node --no-warnings tests/compact-chain.cjs --custom
 - `compact-chain` 用超过 300 万字节的实际入站请求连续触发三次原生压缩，每次核对全部既有输入项和指令，最后逐一回查三份旧证据。完整模式加 `--stress` 会同时执行两端。相同前缀是一项本机可验条件，不等同于服务端实际命中。
 - 可选：设置 `STUDIO_C19_ROOT` 指向已核验的 c19 独立试用目录后运行 `node --no-warnings tests/archive-c19.cjs`。两版只复制归档程序，在临时数据库交替读写，逐字核对三份原件，并比较超长行首命中的页数和实际回执字节。完整验收会在提供此路径时一并执行。
 
+### 官方窗口换版时复核内置网页
+
+先用 `OfficialDesktop.exe inspect` 与隔离试装核验两版官方原包。将 `STUDIO_IAB_OLD_APP` 和 `STUDIO_IAB_NEW_APP` 分别指向含有 `studio-version.json` 的旧、新隔离安装的 `app` 目录，再将 `STUDIO_IAB_ENGINE_TARGET` 指向包含两套服务依赖的 Cargo 构建目录，如 `build\target\release`。保持本次构建所用的 `CARGO_HOME`。用 `node --no-warnings tests/quiet-identity.cjs` 比较原版、备用两端的已核验组合和错配拒绝行为。显式指定的输入缺失时验证失败。只跑源码身份测试不能替代两份实际组件的核对。
+
+身份验证不执行节点、接管浏览器或使用个人登录。真实账号的内置网页工具是否由官方服务加载，仍取决于账号和客户端环境。
+
 ### c19 阶段交接和命令等待
 
 使用上文的临时 `LC_RUN_ROOT`。测试以本机合成服务代替模型，运行的是本次构建的真实引擎和归档程序。不要指向日常聊天目录。
