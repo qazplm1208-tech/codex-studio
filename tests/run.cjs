@@ -60,6 +60,8 @@ function main(){
  for(const variant of [[],['--custom']]){
    // 复用 stage-economics 的同一批响应，逐项核对实际计量和原版界面的缓存卡片。
    test('phase-to-report',...variant)
+   test('stage-bundled',...variant)
+   if(args.includes('--stress'))test('compact-chain',...variant)
    test('wait-wire',...variant,...(args.includes('--stress')?['--stress']:[]))
    test('cache-step',...variant)
    test('cache-step','--ws',...variant)

@@ -124,12 +124,18 @@ node --no-warnings tests/compact-switches.cjs
 node --no-warnings tests/compact-semantics.cjs
 node --no-warnings tests/phase-to-report.cjs
 node --no-warnings tests/phase-to-report.cjs --custom
+node --no-warnings tests/stage-bundled.cjs
+node --no-warnings tests/stage-bundled.cjs --custom
+node --no-warnings tests/compact-chain.cjs
+node --no-warnings tests/compact-chain.cjs --custom
 ```
 
 - `compact-upstream` 只测固定元数据。实际核对运行 `node scripts/check-compact.cjs`，从初始移植提交回看加 `--since-port`。不要把网络失败当成无差异。
 - `compact-switches` 让独立的设置进程与常驻归档进程共用一份临时配置，交错开关 B14–B20，再重启归档，核对原件、证据别名与旧偏好。
 - `compact-semantics` 比较真实读取、同名动态工具、混合与失败操作，验证原生压缩完成和取消两条路径。旧版动态 `read_file` 夹具只验证兼容路径；不能用同名工具替代 B17 的实际执行验证。
 - `phase-to-report` 运行 `stage-economics` 的本地回环。把原生服务同一批响应的实际计量行交给 StudioRuntime，逐项核对估算、配对与缓存页。模型用量由回环确定，能验证计量逻辑，不能推算订阅账单。
+- `stage-bundled` 在相同输入和用量读数下，比较单发交接、计划附带交接、代码模式同批真实读取与失败操作。只有执行证据足够时，才不重复估入一次完整的请求成本。
+- `compact-chain` 用超过 300 万字节的实际入站请求连续触发三次原生压缩，每次核对全部既有输入项和指令，最后逐一回查三份旧证据。完整模式加 `--stress` 会同时执行两端。相同前缀是一项本机可验条件，不等同于服务端实际命中。
 - 可选：设置 `STUDIO_C19_ROOT` 指向已核验的 c19 独立试用目录后运行 `node --no-warnings tests/archive-c19.cjs`。两版只复制归档程序，在临时数据库交替读写，逐字核对三份原件，并比较超长行首命中的页数和实际回执字节。完整验收会在提供此路径时一并执行。
 
 ### c19 阶段交接和命令等待
