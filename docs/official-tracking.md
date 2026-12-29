@@ -22,6 +22,8 @@
 
 20:58 完成设置页键盘操作复测前的封装复核。Windows 原包、两份官方更新说明和上游正式标签仍相同。主分支比初查增加[一次并发回收与 Windows 元数据发布顺序的调整](https://github.com/Tranquillitatis-Lab/dsh-live-compact/commit/c7f71d33fa604d651d3b52ddf7d8bd2c5eabd1ee)，累计 26 次提交。复核了 `raw.js`、`shadow.js` 和四份测试，许可未变。Studio 的归档正文和元数据在同一个 SQLite 事务内核验和提交，不通过两份影子文件发布，也不扫描退役会话目录。因而未移植其目录扫描、参与者标记及重试代码。
 
+21:17 经完整窗口实操后，最终改用已激活的设置齿轮 Enter 定位，保留原版聊天命令键。再次核对 Windows 官方源、更新说明、上游正式版和主分支；原包标记、公开入口与 20:58 的清单一致。新版未修改原版窗口资源。
+
 ## 2026-12-29 · 0.177.4-c21 本机候选
 
 17:22 初查、18:17（台北时间）封包前复核 [Windows 官方安装源](https://persistent.oaistatic.com/codex-app-prod/ChatGPT-x64.msix)：855,219,759 字节、ETag `"0x8DF653DF71B933A"`，与 c20 已验签的 26.1218.14179.0 一致。[Codex 更新日志](https://developers.openai.com/codex/changelog/)与 [ChatGPT 更新说明](https://help.openai.com/en/articles/6825453-chatgpt-release-notes)未显示需要另行适配的 Windows 窗口入口。仍使用官方完整界面及原有 Dot、Skydive 通道，不改变依赖登录的服务能力。固定引擎仍为 0.177.4。

@@ -259,7 +259,7 @@ const CATALOG: &[Entry] = &[
         id: "F07",
         default_on: true,
         title: "分项回退筛选",
-        description: "按编号或关键词筛选，也可只看非默认项。在设置页按 / 定位搜索框，关闭后按 / 定位本开关。",
+        description: "按编号或关键词筛选，也可只看非默认项。设置页打开后，在齿轮按钮上按 Enter 定位搜索框；关闭后定位本开关。",
         restart: false,
     },
 ];
