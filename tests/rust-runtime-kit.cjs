@@ -105,11 +105,22 @@ class Runtime{
    const child=cp.spawn(this.exe,['mcp'],{env:this.env,cwd:this.root,windowsHide:true,stdio:['pipe','pipe','pipe']})
    const exit=new Promise((ok,fail)=>{child.once('error',fail);child.once('exit',ok)})
    let response='',bad=''
-   child.stdout.on('data',v=>{response+=v});child.stderr.on('data',v=>{bad+=v})
+   const ready=new Promise(ok=>child.stdout.on('data',v=>{
+     response+=v
+     if(response.includes('\n'))ok()
+   }))
+   child.stderr.on('data',v=>{bad+=v})
    child.stdin.on('error',()=>{})
    child.stdin.write(JSON.stringify({jsonrpc:'2.0',id:1,method:'initialize',params:{protocolVersion:'2025-11-25'}})+'\n')
    let timer
    try{
+    // 从初始化成功开始计时。繁忙机器上进程创建和加载本身可能已超过首个检查窗口。
+    await Promise.race([exit,ready,new Promise((_,fail)=>{
+      timer=setTimeout(()=>fail(Error('时钟服务初始化超时')),20000)
+    })])
+    clearTimeout(timer)
+    assert.equal(child.exitCode,null,'时钟服务初始化前已退出')
+    assert.equal(JSON.parse(response).result.serverInfo.name,'codex-studio')
     await Promise.race([exit,new Promise(ok=>{timer=setTimeout(ok,timeoutMs)})])
     assert.equal(child.exitCode,null,'时钟服务提前退出')
     child.stdin.end()
