@@ -15,10 +15,10 @@ function main(){
  const args=process.argv.slice(2),full=args.includes('--integration')
  assert.ok(Number(process.versions.node.split('.')[0])>=24,'外部协议测试请使用 Node 24 或更高版本')
  const files=fs.readdirSync(__dirname).filter(x=>x.endsWith('.cjs')).map(x=>'tests/'+x)
- for(const f of ['host','sidebar','sidebar-appearance','sidebar-feedback'])files.push('crates/studio-rs/resources/'+f+'.js')
+ for(const f of ['host','sidebar','sidebar-appearance','sidebar-feedback','sidebar-thread-review'])files.push('crates/studio-rs/resources/'+f+'.js')
  files.push('crates/studio-rs/src/background/snapshot.js')
  for(const f of files)check(process.execPath,['--check',f])
- check(process.execPath,['--test','tests/sidebar-navigation.cjs','tests/sidebar-appearance.cjs','tests/sidebar-feedback.cjs','tests/sidebar-settings.cjs','tests/revision-filter.cjs','tests/revision-dependencies.cjs','tests/compact-upstream.cjs','tests/trial-scope-test.cjs'])
+ check(process.execPath,['--test','tests/sidebar-navigation.cjs','tests/sidebar-appearance.cjs','tests/sidebar-feedback.cjs','tests/sidebar-thread-review.cjs','tests/sidebar-settings.cjs','tests/revision-filter.cjs','tests/revision-dependencies.cjs','tests/compact-upstream.cjs','tests/trial-scope-test.cjs'])
  const config=path.resolve(process.env.LC_RUN_ROOT||path.join(root,'dist/Codex-0.177.4'))
  const runtime=path.resolve(process.env.LC_RUNTIME_EXE||path.join(config,'desktop/resources/app/StudioRuntime.exe'))
  if(!fs.existsSync(runtime))throw Error('请提供 LC_RUNTIME_EXE 或安装到隔离的 LC_RUN_ROOT')
@@ -28,6 +28,7 @@ function main(){
  const test=(name,...flags)=>check(process.execPath,['--no-warnings','tests/'+name+'.cjs',...flags],env)
  test('workspace-contract')
  test('usage-spikes')
+ test('review-usage')
  for(const name of ['style-contract','studio-test','sidebar-computer','usage-test','usage-coverage','usage-page-equivalence','usage-cache-screen','usage-phase','resume-preview','history-index-test','cache-health','economy-usage','route-state','quota-guard','memory-governor'])test(name)
  // 离线出题器编译在原生服务里，不在独立的 StudioRuntime.exe 中。集成模式必须实跑。
  const engine=fs.existsSync(path.join(config,'engine/bin/codex-studio-native.exe'))
@@ -49,6 +50,19 @@ function main(){
    test('windows-read-encoding',...flags)
    for(const format of [[],['--code']]){
      test('workspace-overlap',...flags,...format)
+     test('thread-review',...flags,...format)
+     test('thread-review-scope',...flags,...format)
+     test('thread-review-operations',...flags,...format)
+     test('thread-review-coexist',...flags,...format)
+     test('thread-review-ws',...flags,...format)
+     test('thread-review-steering',...flags,...format)
+     test('thread-review-progress',...flags,...format)
+     if(args.includes('--stress')){
+       test('thread-review-bounds',...flags,...format)
+       test('thread-review-lifecycle',...flags,...format)
+       test('thread-review-workspace',...flags,...format)
+       test('thread-review-subproject',...flags,...format)
+     }
      if(args.includes('--stress'))test('workspace-overlap-bench',...flags,...format)
    }
    test('edit-guard',...flags)
@@ -61,7 +75,14 @@ function main(){
    test('edit-guard-isolate',...flags)
    test('edit-scope-language',...flags)
    test('edit-guard-rename',...flags)
+   test('edit-guard-format',...flags)
    test('edit-commands',...flags)
+   test('edit-command-accuracy',...flags)
+   test('thread-review-hold',...flags)
+   if(args.includes('--review-timeouts')){
+     test('thread-review-timeout',...flags)
+     test('thread-review-timeout','--agent',...flags)
+   }
    test('tool-reviews',...flags,...(args.includes('--stress')?['--stress']:[]))
    test('tool-reviews','--code',...flags)
    if(args.includes('--stress'))test('edit-guard-bench',...flags)
