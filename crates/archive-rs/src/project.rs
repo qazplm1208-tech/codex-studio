@@ -14,6 +14,9 @@ use crate::vault::{Vault, Write};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet, VecDeque};
 
+#[cfg(test)]
+mod visible_tests;
+
 #[derive(Default)]
 struct Session {
     seen: HashSet<String>,
@@ -28,6 +31,10 @@ pub struct Projector {
     pub bank: Bank,
     sessions: VecDeque<(String, Session)>,
     date: String,
+}
+
+fn signed_reads(q: &Request, settings: &Settings) -> bool {
+    q.wire == 2 && !q.agent && settings.studioRevisions.B17
 }
 
 fn documents(
@@ -53,15 +60,7 @@ fn documents(
             .filter(|_| !w.inline);
         let captured = (w.inline || capture.is_some()) && (!q.agent || w.group == q.group);
         // 将原调用及来源绑定到预览自身的加密 AAD。只在严格模式的实际成功读取上签发。
-        let key = if q.wire == 2
-            && !q.agent
-            && settings.studioRevisions.B17
-            && w.verified
-            && w.read
-            && !w.failed
-            && !w.inherited
-            && crate::util::valid_sig(&w.source)
-        {
+        let key = if signed_reads(q, settings) && w.verified_read() {
             db.semantic_key(thread, &w, &segment.digest)
         } else {
             Doc::new_key(thread, &w.id, &segment.digest)
@@ -119,13 +118,14 @@ fn documents(
 }
 
 fn repeats(
+    q: &Request,
     docs: &[Doc],
     settings: &Settings,
     floor: usize,
     planned: &mut HashSet<usize>,
 ) -> Vec<Candidate> {
     let mut changes = Vec::new();
-    for value in duplicates(docs, settings) {
+    for value in duplicates(docs, settings, signed_reads(q, settings)) {
         if value.seq < floor {
             continue;
         }
@@ -152,9 +152,7 @@ fn fit_ingress(
 ) -> bool {
     if room == 0
         || !cfg.studioRevisions.B23
-        || !cfg.studioRevisions.B17
-        || q.wire != 2
-        || q.agent
+        || !signed_reads(q, cfg)
         || changes.len() < 2
     {
         return false;
@@ -171,11 +169,7 @@ fn fit_ingress(
             && !d.protected
             && d.w.group == q.group
             && d.w.round == q.round
-            && d.w.read
-            && d.w.verified
-            && !d.w.failed
-            && !d.w.inherited
-            && crate::util::valid_sig(&d.w.source)
+            && d.w.verified_read()
     }) {
         return false;
     }
@@ -385,7 +379,7 @@ impl Projector {
                 .assess(q, &docs, total, window, state.reads, recall)
             && !defer;
         let mut planned = HashSet::new();
-        let mut changes = repeats(&docs, cfg, floor, &mut planned);
+        let mut changes = repeats(q, &docs, cfg, floor, &mut planned);
         let local = local(q);
         let mut eligible = Vec::new();
         let mut decision_count = 0;

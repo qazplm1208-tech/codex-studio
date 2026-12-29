@@ -107,6 +107,16 @@ pub struct Wire {
     pub text: Option<String>,
 }
 
+impl Wire {
+    pub fn verified_read(&self) -> bool {
+        self.verified
+            && self.read
+            && !self.failed
+            && !self.inherited
+            && crate::util::valid_sig(&self.source)
+    }
+}
+
 pub struct Previous {
     pub name: String,
     pub kind: String,

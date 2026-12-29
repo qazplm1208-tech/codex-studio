@@ -336,7 +336,7 @@ fn repeat(doc: &Doc, prior: &Doc) -> Option<Candidate> {
     (text.len() * 100 <= doc.w.bytes * 72).then(|| Candidate::new(doc, "repeat", text))
 }
 
-pub fn duplicates(docs: &[Doc], cfg: &Settings) -> Vec<Candidate> {
+pub fn duplicates(docs: &[Doc], cfg: &Settings, signed_reads: bool) -> Vec<Candidate> {
     if !cfg.deduplicate || !cfg.ingress() {
         return Vec::new();
     }
@@ -374,6 +374,12 @@ pub fn duplicates(docs: &[Doc], cfg: &Settings) -> Vec<Candidate> {
     let mut exact = HashMap::new();
     let mut latest = HashMap::new();
     let mut lines = Index::new(&choices);
+    let tail_floor = if signed_reads && cfg.studioRevisions.B24 {
+        index::tail_floor(&choices)
+    } else {
+        usize::MAX
+    };
+    let mut extra = index::Work::default();
     let mut result = Vec::new();
     for doc in choices {
         let key = (doc.w.name.as_str(), doc.segment.digest.as_str());
@@ -402,7 +408,9 @@ pub fn duplicates(docs: &[Doc], cfg: &Settings) -> Vec<Candidate> {
                     }
                 })
                 .or_else(|| lines.overlap(doc))
-                .or_else(|| inline::compact(doc));
+                .or_else(|| inline::compact(doc))
+                // 原有投影优先。新候选不能改写旧匹配，也不占用普通行的八个位置。
+                .or_else(|| lines.visible_overlap(doc, &mut extra));
             if let Some(value) = candidate {
                 result.push(value);
                 continue;
@@ -422,6 +430,8 @@ pub fn duplicates(docs: &[Doc], cfg: &Settings) -> Vec<Candidate> {
             // 预览有已核对的完整原件。只允许逐字相同的新结果复用它；
             // 不把预览隐藏的中段当作模型见过的行，也不改写已发送的预览。
             exact.entry(key).or_insert(doc);
+        } else if doc.seq >= tail_floor && doc.old_kind() == "overlap" {
+            lines.extend_visible(doc);
         }
     }
     result
