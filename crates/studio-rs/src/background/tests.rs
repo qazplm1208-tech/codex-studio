@@ -383,8 +383,22 @@ fn check_marks(before: (usize, i32, i32, u32), step: usize) {
         before.3 == after.3
     );
 }
+// libtest 不处理 --studio-web-owner。只替换所有者的程序路径，握手、作业与目录回收仍走正式实现。
+pub(super) fn web_owner_runtime(harness: &std::path::Path) -> std::path::PathBuf {
+    let exe = std::path::PathBuf::from(
+        std::env::var_os("LC_RUNTIME_EXE").expect("请用 LC_RUNTIME_EXE 指定本次隔离测试的运行时。"),
+    );
+    assert!(
+        exe.is_absolute() && exe.ends_with("desktop/resources/app/StudioRuntime.exe"),
+        "LC_RUNTIME_EXE 必须是以 desktop/resources/app/StudioRuntime.exe 结尾的绝对路径。"
+    );
+    assert_ne!(exe.as_path(), harness, "不能用测试程序充当目录所有者。");
+    crate::guard(exe.parent().unwrap()).expect("隔离运行时的目录不能包含联接。");
+    exe
+}
+
 #[test]
-#[ignore = "用自己的本机样本连续操作 20 次，检查焦点、鼠标、剪贴板与差量。"]
+#[ignore = "需 LC_RUNTIME_EXE 指定隔离运行时；启用 B22 连续操作 20 次，检查焦点、鼠标、剪贴板与差量。"]
 fn quiet_web_loop() {
     use std::net::TcpListener;
     let server = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -404,6 +418,7 @@ fn quiet_web_loop() {
         write!(socket,"HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{page}",page.len()).unwrap();
     });
     let (_dir, ctx) = lab();
+    assert!(crate::revisions::enabled(&ctx, "B22"), "回环必须启用 B22。");
     let mut service = Service::new(&ctx);
     let before = marks();
     let page = command(

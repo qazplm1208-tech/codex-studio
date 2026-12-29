@@ -44,6 +44,8 @@ impl Profile {
             return Ok((Self::Legacy(dir), pipe::new_job()?));
         }
         let exe = std::env::current_exe().map_err(|_| FAILED)?;
+        #[cfg(test)]
+        let exe = super::tests::web_owner_runtime(&exe);
         if !plain(&exe) {
             return Err(FAILED.into());
         }
