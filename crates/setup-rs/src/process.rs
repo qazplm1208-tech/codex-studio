@@ -542,6 +542,79 @@ pub fn probe(dir: &Path) -> Result<()> {
     probe_with_status(dir, |_| {})
 }
 
+// Chromium 的网络分区仍会调用受 MAX_PATH 限制的接口。给
+// \ui\Default\Partitions\codex-browser-app\Network\Reporting and NEL-journal
+// 留出 74 个 UTF-16 码元和结尾 NUL；更长的可选缓存路径尽量也使用短名。
+const PREFER_SHORT: usize = 160;
+const MAX_PROFILE: usize = 185;
+const LONG_PROFILE: &str = "隔离测试路径过长，未启动候选窗口。请使用较短的本地应用数据目录。";
+
+fn profile_units(path: &Path) -> usize {
+    path.as_os_str().encode_wide().count()
+}
+
+fn short_name(path: &Path) -> Option<PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::Storage::FileSystem::GetShortPathNameW;
+    // 只查询文件系统现有的短别名，不创建联接、映射盘或修改卷设置。
+    let mut buf = [0u16; MAX_PROFILE + 5];
+    let n = unsafe {
+        GetShortPathNameW(files::long_path(path).as_ptr(), buf.as_mut_ptr(), buf.len() as u32)
+    } as usize;
+    if n == 0 || n >= buf.len() {
+        return None;
+    }
+    Some(files::trim_extended(Path::new(&OsString::from_wide(&buf[..n]))))
+}
+
+fn pin_profile(path: &Path) -> Result<(File, (u64, [u8; 16]))> {
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    use windows_sys::Win32::Storage::FileSystem::*;
+    guard(path)?;
+    let file = fs::OpenOptions::new()
+        .access_mode(FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+        .stage(16, "固定独立验证目录")?;
+    let meta = file.metadata().stage(16, "核对独立验证目录")?;
+    let mut info = FILE_ID_INFO::default();
+    check(
+        meta.is_dir()
+            && meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0
+            && unsafe {
+                GetFileInformationByHandleEx(
+                    file.as_raw_handle(),
+                    FileIdInfo,
+                    ptr::from_mut(&mut info).cast(),
+                    size_of_val(&info) as u32,
+                )
+            } != 0
+            && info.FileId.Identifier != [0; 16],
+        16,
+        "无法确认独立验证目录的真实身份。",
+    )?;
+    Ok((file, (info.VolumeSerialNumber, info.FileId.Identifier)))
+}
+
+fn profile_view(profile: &Path) -> Result<Option<(PathBuf, Option<File>)>> {
+    let n = profile_units(profile);
+    if n <= PREFER_SHORT {
+        return Ok(Some((profile.to_owned(), None)));
+    }
+    guard(profile)?;
+    let alias = short_name(profile).filter(|p| profile_units(p) < n && profile_units(p) <= MAX_PROFILE);
+    let Some(alias) = alias else {
+        // 没有 8.3 短名时，原路径能容纳网络分区就照旧握手，否则先清空本次空槽。
+        return Ok((n <= MAX_PROFILE).then(|| (profile.to_owned(), None)));
+    };
+    let alias = files::local_dir(&alias)?;
+    let (held, root) = pin_profile(profile)?;
+    let (_, target) = pin_profile(&alias)?;
+    check(root == target, 16, "验证目录短名指向了其他位置。")?;
+    Ok(Some((alias, Some(held))))
+}
+
 fn checked_probe_paths(dir: &Path) -> Result<(PathBuf, PathBuf)> {
     let root = parent(dir)?;
     let isolated = files::special(dir, ".studio-stage-", 16)
@@ -579,17 +652,28 @@ fn retry_stopped(status: Handshake, local: bool, tried: bool, elapsed: Duration)
 
 pub fn probe_with_status(dir: &Path, mut report: impl FnMut(&str)) -> Result<()> {
     let mut paths = checked_probe_paths(dir)?;
-    let scope = files::local_root()?.join("CodexPinned-0.177.4");
+    let local_root = files::local_root()?;
+    let usual = local_root.join("CodexPinned-0.177.4");
+    let mut compact = false;
     let begin = Instant::now();
     let mut tried = false;
     let mut slow = false;
     loop {
         // 每次使用新的私有目录和作业；不能把旧窗口的日志与新服务拼成一次成功握手。
         let (exe, native) = &paths;
-        let profile = scope.join(format!("probe-{}", files::uuid(32)));
+        let (scope, prefix) = if compact {
+            (&local_root, ".cs-p-")
+        } else {
+            (&usual, "probe-")
+        };
+        let profile = scope.join(format!("{prefix}{}", files::uuid(32)));
         platform::private_dir(&profile, false)?;
-        let result = (|| -> Result<(Handshake, bool)> {
-            let window = Probe::launch(exe, &profile, native)?;
+        let result = (|| -> Result<Option<(Handshake, bool)>> {
+            let Some((view, _pin)) = profile_view(&profile)? else {
+                return Ok(None);
+            };
+            // 只有本次子进程使用已验证的别名。读日志和清理始终使用登记的实际路径。
+            let window = Probe::launch(exe, &view, native)?;
             let log = profile.join("client.txt");
             let mut buf = Vec::new();
             let mut saw_output = false;
@@ -618,16 +702,25 @@ pub fn probe_with_status(dir: &Path, mut report: impl FnMut(&str)) -> Result<()>
                 }
             };
             window.stop()?;
-            Ok((status, local))
+            Ok(Some((status, local)))
         })();
+        let mut cleared = false;
         for _ in 0..5 {
-            if files::discard(&profile, &scope, "probe-", 32).is_ok() || !profile.exists() {
+            if files::discard(&profile, scope, prefix, 32).is_ok()
+                || matches!(files::meta(&profile), Ok(None))
+            {
+                cleared = true;
                 break;
             }
             thread::sleep(Duration::from_millis(240));
         }
-        let (status, local) = result?;
-        if retry_stopped(status, local, tried, begin.elapsed()) && !profile.exists() {
+        let Some((status, local)) = result? else {
+            // 不改用户环境或转向系统临时目录。只有上一空槽已安全回收才另建同强度私有目录。
+            check(cleared && !compact, 16, LONG_PROFILE)?;
+            compact = true;
+            continue;
+        };
+        if retry_stopped(status, local, tried, begin.elapsed()) && cleared {
             tried = true;
             report("独立验证窗口提前退出。正在重新核验组件并用新临时目录重试一次，请保留此向导。");
             thread::sleep(Duration::from_millis(400));
@@ -656,6 +749,69 @@ pub fn probe_with_status(dir: &Path, mut report: impl FnMut(&str)) -> Result<()>
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn profile_budget_counts_windows_units_and_keeps_short_paths() {
+        // 使用未创建的随机目录模拟禁用 8.3 的文件系统，不依赖本机卷开关。
+        let mut path = PathBuf::from(r"C:\").join(files::uuid(32));
+        path.push("字".repeat(PREFER_SHORT - profile_units(&path) - 1));
+        assert_eq!(profile_units(&path), PREFER_SHORT);
+        let (view, pin) = profile_view(&path).unwrap().unwrap();
+        assert_eq!(view, path, "常用短路径不应转换");
+        assert!(pin.is_none());
+        path.push("🪐".repeat(12));
+        assert_eq!(profile_units(&path), MAX_PROFILE);
+        assert_eq!(profile_view(&path).unwrap().unwrap().0, path);
+        path.as_mut_os_string().push("a");
+        assert!(profile_view(&path).unwrap().is_none(), "网络目录已超出预算");
+        for _ in 0..9 {
+            path.push("x".repeat(100));
+        }
+        assert!(profile_units(&path) > 1024);
+        assert!(profile_view(&path).unwrap().is_none(), "极长路径不得启动窗口");
+    }
+
+    #[test]
+    fn compact_slot_stays_in_the_same_local_root_and_reclaims_only_its_own_name() {
+        let local = PathBuf::from(r"C:\").join("a".repeat(142));
+        let normal = local.join("CodexPinned-0.177.4").join(format!("probe-{}", files::uuid(32)));
+        let compact = local.join(format!(".cs-p-{}", files::uuid(32)));
+        assert_eq!(profile_units(&normal), 204);
+        assert_eq!(profile_units(&compact), 184);
+        assert_eq!(compact.parent(), Some(local.as_path()));
+        assert!(files::special(&compact, ".cs-p-", 32));
+        assert!(!files::special(&normal, ".cs-p-", 32));
+    }
+
+    #[test]
+    fn profile_alias_retains_identity_and_rejects_reparse_points() {
+        let base = std::env::temp_dir();
+        let root = base.join(format!("probe-view-{}", files::uuid(16)));
+        platform::private_dir(&root, false).unwrap();
+        let profile = root.join(format!("probe-{}", files::uuid(32)));
+        let other = root.join(format!(".cs-p-{}", files::uuid(32)));
+        for path in [&profile, &other] {
+            platform::private_dir(path, false).unwrap();
+            assert!(platform::private_dir(path, false).is_err(), "不得接管已有目录");
+        }
+        let (held, original) = pin_profile(&profile).unwrap();
+        assert_ne!(original, pin_profile(&other).unwrap().1, "同卷其他目录不是别名");
+        if let Some(short) = short_name(&profile) {
+            assert_eq!(original, pin_profile(&short).unwrap().1, "短名须指向同一文件对象");
+        }
+        let link = root.join("替身");
+        // 无创建符号链接权限的账户仍须完整通过上述身份校验。
+        if std::os::windows::fs::symlink_dir(&profile, &link).is_ok() {
+            assert!(pin_profile(&link).is_err(), "不得通过链接固定目录");
+            fs::remove_dir(link).unwrap();
+        }
+        drop(held);
+        assert!(files::discard(&profile, &root, ".cs-p-", 32).is_err());
+        files::discard(&other, &root, ".cs-p-", 32).unwrap();
+        assert!(profile.is_dir(), "回收后备目录不能影响原登记目录");
+        files::discard(&profile, &root, "probe-", 32).unwrap();
+        fs::remove_dir(root).unwrap();
+    }
+
     #[test]
     fn connection_is_local_and_pinned() {
         assert!(ready_log(
