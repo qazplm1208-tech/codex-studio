@@ -116,7 +116,8 @@ async function switches(){
  assert.ok(toggle.trace[3].full&&!toggle.trace[3].scope&&!toggle.trace[3].plan,'旧的整组基线不明时先补齐当前表')
  checkChange(toggle.trace[4],'plan')
  const total=rows=>changed.reduce((n,i)=>n+rows[i].bytes,0)
- return {fullBytes:total(off),deltaBytes:total(normal),switches:changed.length,stable:3,requests:primary.requests,delta:primary.delta}
+ return {fullBytes:total(off),deltaBytes:total(normal),switches:changed.length,stable:3,
+  connections:primary.connections,requests:primary.requests,delta:primary.delta}
 }
 async function compaction(){
  let high=false,stage=0,compacts=0
