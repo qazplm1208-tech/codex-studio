@@ -66,7 +66,7 @@ function fixture(initial={},spec=rules) {
   $('revision-filter').hidden=true
   $('revision-filter').contains=n=>[query,$('revision-changed'),$('revision-clear')].includes(n)
   for(const key of ['B03','B11','B12','B14','B17','B18','B20','B23','B24','B25','B26','V01','V02','V03','F04','F07','F08',
-      'F09','usageStats','cacheDiagnostics','routeMonitor','taskMemory','subagentTools','workspaceRead','deduplicate']) {
+      'F09','B27','B28','usageStats','cacheDiagnostics','routeMonitor','taskMemory','subagentTools','workspaceRead','deduplicate']) {
     const id=name(key), def=key!=='V01', on=initial[key]??def
     const item=el(id,{type:'checkbox',checked:on,defaultChecked:on})
     if (id==='usageStats') item.setAttribute('aria-label','后台用量统计')
@@ -296,5 +296,17 @@ test('F07 关闭时 F08 仍能从已开启的 F09 定位原筛选开关，不会
   assert.equal(f.root.activeElement,f.$('revision-F07'))
   assert.equal(f.$('revision-F07').checked,false)
   assert.equal(f.$('revision-F09').checked,true)
+  assert.equal(f.writes.length,0)
+})
+
+test('高风险命令保护暂停时，从 B28 只定位 B27，不代为改变保护范围或任一开关',()=>{
+  const f=fixture({B27:false},{B28:{keys:['revision-B27']}})
+  f.search('B28')
+  assert.deepEqual(f.shown(),['B28'])
+  f.click(f.button('B28','B27'))
+  assert.deepEqual(f.shown(),['B27','B28'])
+  assert.equal(f.root.activeElement,f.$('revision-B27'))
+  assert.equal(f.$('revision-B27').checked,false)
+  assert.equal(f.$('revision-B28').checked,true)
   assert.equal(f.writes.length,0)
 })
