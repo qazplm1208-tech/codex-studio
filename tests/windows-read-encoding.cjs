@@ -8,7 +8,9 @@ const {root,recordTestProgram}=require('./rust-archive-kit.cjs')
 const variant=process.argv.includes('--custom')?'custom':'official'
 const sentence='中文测试：价格 0.0100 元，编号 012345，保留简体和繁體字。'
 const extended=sentence+'🪐 星球 👋'
-const large=Array.from({length:352},(_,i)=>'sample '+i+'：'+sentence).join('\n')
+// 超过入站预览门槛但仍可装进一次完整返回；不足预算另做负向对照。
+const large=Array.from({length:190},(_,i)=>'sample '+i+'：'+sentence).join('\n')
+assert.ok(Buffer.byteLength(large)>16*1024)
 const files={'words.txt':sentence,'emoji.txt':extended,'ascii.txt':'ASCII 035.000','data.txt':large}
 const command=name=>'Get-Content -LiteralPath '+name+' -Raw -Encoding UTF8'
 const callback='[Console]::OutputEncoding.WebName;$ExecutionContext.SessionState.LanguageMode'
@@ -22,7 +24,9 @@ const actions=[
   outer(command('data.txt')),outer(command('data.txt')),
   outer(command('words.txt')+'; Write-Output "SYNTHETIC_OTHER"'),
   outer(command('words.txt')+'; exit 7'),
-  outer('rg --no-config --no-heading "." emoji.txt')
+  outer('rg --no-config --no-heading "." emoji.txt'),
+  outer(command('data.txt'),{max_output_tokens:96}),
+  outer('Get-Content -LiteralPath absent.txt -Raw -Encoding UTF8')
 ]
 function prepare({runtime,cwd}){
   for(const file of ['engine/bin/codex.exe','engine/codex-path/rg.exe']){
@@ -56,25 +60,29 @@ async function main(){
   const old=await trial(false,true,false)
   const bypass=await trial(true,false,false)
   const active=await trial(true,true,true)
-  const [mode,outerRead,direct,ascii,emoji,precise,first,second,mixed,failed,native]=active.frames
+  const [mode,outerRead,direct,ascii,emoji,precise,first,second,mixed,failed,native,short,missing]=active.frames
   const cp936=/gb2312|gbk|cp936/i.test(mode)&&/ConstrainedLanguage/.test(mode)
-  const tagged=s=>/GBK|CP936|代码页|编码校正/i.test(s)
+  const tagged=s=>s.includes('[Studio · PowerShell CP936 编码校正')
   assert.ok(ascii.includes(files['ascii.txt'])&&!tagged(ascii))
   assert.ok(native.includes(extended)&&!tagged(native),'原本正确的 UTF-8 被改动')
   assert.ok(precise.includes(extended)&&!tagged(precise),'工作区直读必须保留非 BMP 字符')
   assert.ok(mixed.includes('SYNTHETIC_OTHER')&&!tagged(mixed),'复合命令不应进入校正')
   assert.ok(!tagged(failed),'失败命令不应进入校正')
+  assert.ok(short.length<large.length&&!tagged(short),'不应超预算返回转码副本')
+  assert.ok(!tagged(missing),'文件不存在时不应显示转码副本')
   assert.ok([...old.frames,...bypass.frames].every(x=>!tagged(x)),'关闭 B25 或 B17 后仍校正文字')
   const lossy=old.frames[1].includes('\ufffd')
   if(cp936&&lossy){
     assert.ok(bypass.frames[1].includes('\ufffd'),'关闭 B17 未恢复旧路径')
-    for(const text of [outerRead,direct,emoji,first,second]){
-      assert.ok(text.includes(sentence)&&!text.includes('\ufffd'),'没有恢复能往返验证的中文字节')
+    for(const [label,text] of Object.entries({outerRead,direct,emoji,first,second})){
+      assert.ok(text.includes(sentence)&&!text.includes('\ufffd'),'没有恢复能往返验证的中文字节：'+label)
       assert.ok(tagged(text),'校正结果需要明确标明编码')
       assert.ok(!text.includes('[shadow:'),'转码结果不能用作精确原件')
     }
+    for(const text of [first,second])assert.ok(text.replaceAll('\r\n','\n').includes(large),'长读取的内容或行号被改动')
     assert.ok(emoji.includes('studio_read'),'不可逆字符需要给出准确的读取入口')
-    assert.ok(!active.entries.some(r=>['readcall_7','readcall_8'].includes(r.callId)),'被校正的大段输出进入了精确回读库')
+    assert.ok(!active.entries.some(r=>['readcall_7','readcall_8','readcall_12'].includes(r.callId)),
+      '转码副本或预算不足的乱码输出进入了精确回读库')
   }
   console.log('Windows 中文读取',variant,JSON.stringify({cp936,lossy,
     nested:outerRead.includes(sentence),direct:direct.includes(sentence),corrected:tagged(outerRead),
