@@ -1,0 +1,260 @@
+diff --git a/codex-rs/core-plugins/src/studio_iab.rs b/codex-rs/core-plugins/src/studio_iab.rs
+--- a/codex-rs/core-plugins/src/studio_iab.rs
++++ b/codex-rs/core-plugins/src/studio_iab.rs
+@@ -4,10 +4,45 @@
+ use std::path::Path;
+
+ const PLUGIN: &str = "unified-computer-use@openai-bundled";
+-const VERSION: &str = "26.1218.51550";
+-const APP_VERSION: &str = "26.1218.6710.0";
+-const PACKAGE: &str = "d98ac5f5b85e76103f81706838c31a6efb944c6ae358f1cfad10b2970bbdf912";
+-const PROGRAM: &str = "82f677499795b69f6c2e00f6421229901bfbb972ef2aa46a05f8a7bfdaf24f8c";
++pub type LaunchVerifier = fn(&str) -> Option<std::fs::File>;
++
++struct AuthorizedBuild {
++    version: &'static str,
++    package: &'static str,
++    plugin: &'static str,
++    bytes: u64,
++    program: &'static str,
++}
++
++// 只有同一份已验签原包中的完整组合有效。相同文件名、相同长度均不能证明组件可以互换。
++const BUILDS: [AuthorizedBuild; 2] = [
++    AuthorizedBuild {
++        version: "26.1218.6710.0",
++        package: "d98ac5f5b85e76103f81706838c31a6efb944c6ae358f1cfad10b2970bbdf912",
++        plugin: "26.1218.51550",
++        bytes: 28_991_280,
++        program: "82f677499795b69f6c2e00f6421229901bfbb972ef2aa46a05f8a7bfdaf24f8c",
++    },
++    AuthorizedBuild {
++        version: "26.1218.14179.0",
++        package: "616b57398349bc3585363302bf6033517cb80a796fa4b2ee545b9415c12f2fd4",
++        plugin: "26.1218.102019",
++        bytes: 28_991_280,
++        program: "1746c6eb93fce7b777249ad3085890ec73d55d5c9ca4b7dcf0e23759ad6edda0",
++    },
++];
++
++fn approved(meta: &serde_json::Value) -> Option<usize> {
++    if meta["source"] != "official-msix-x64" {
++        return None;
++    }
++    let version = meta["version"].as_str()?;
++    let package = meta["sha256"].as_str()?;
++    BUILDS
++        .iter()
++        .position(|c| c.version == version && c.package == package)
++}
++
+ const SURFACES: &str = "CUA_REPL_ENABLED_SURFACES";
+ const BACKENDS: &str = "BROWSER_USE_AVAILABLE_BACKENDS";
+
+@@ -34,12 +69,16 @@
+             .zip(b.canonicalize().ok())
+             .is_some_and(|(x, y)| x == y)
+ }
+-fn component(command: &Path) -> Option<std::path::PathBuf> {
++fn component(command: &Path) -> Option<(std::path::PathBuf, usize)> {
++    use std::io::Read;
+     let service = std::env::current_exe().ok()?;
+-    if !matches!(
+-        service.file_name()?.to_str()?,
+-        "codex-studio-native.exe" | "codex-studio-app-server.exe"
+-    ) {
++    if !ordinary(&service)
++        || !service.parent()?.ends_with("engine/bin")
++        || !matches!(
++            service.file_name()?.to_str()?,
++            "codex-studio-native.exe" | "codex-studio-app-server.exe"
++        )
++    {
+         return None;
+     }
+     let app = service.parent()?.parent()?.parent()?.join("app");
+@@ -48,20 +87,28 @@
+     if !same(&binary, command) || !ordinary(&manifest) || manifest.metadata().ok()?.len() > 32768 {
+         return None;
+     }
+-    let meta: serde_json::Value = serde_json::from_slice(&std::fs::read(manifest).ok()?).ok()?;
+-    if meta["source"] != "official-msix-x64"
+-        || meta["version"] != APP_VERSION
+-        || meta["sha256"] != PACKAGE
+-    {
+-        return None;
+-    }
+-    Some(binary)
++    let mut raw = Vec::new();
++    std::fs::File::open(&manifest)
++        .ok()?
++        .take(32_769)
++        .read_to_end(&mut raw)
++        .ok()?;
++    if raw.len() > 32_768 {
++        return None;
++    }
++    let meta: serde_json::Value = serde_json::from_slice(&raw).ok()?;
++    Some((binary, approved(&meta)?))
+ }
+
+ // 只在新建 MCP 子进程前读一次完整组件。保留只读句柄直至启动结束，禁止摘要检查后再换入其他程序。
+-pub fn verify_before_launch(command: &str) -> Option<std::fs::File> {
++fn verify_before_launch<const SLOT: usize>(command: &str) -> Option<std::fs::File> {
+     use std::io::Read;
+-    let binary = component(Path::new(command))?;
++    let (binary, slot) = component(Path::new(command))?;
++    // 再次读取版本元组。注册后即使被换成另一份合法原包，旧的插件绑定也必须失效。
++    if slot != SLOT {
++        return None;
++    }
++    let expected = BUILDS.get(SLOT)?;
+     let mut options = std::fs::OpenOptions::new();
+     options.read(true);
+     #[cfg(windows)]
+@@ -70,7 +117,7 @@
+         options.share_mode(1);
+     }
+     let mut f = options.open(binary).ok()?;
+-    if f.metadata().ok()?.len() != 28_991_280 {
++    if f.metadata().ok()?.len() != expected.bytes {
+         return None;
+     }
+     let mut digest = Sha256::new();
+@@ -82,7 +129,7 @@
+         }
+         digest.update(&buf[..n]);
+     }
+-    (format!("{:x}", digest.finalize()) == PROGRAM).then_some(f)
++    (format!("{:x}", digest.finalize()) == expected.program).then_some(f)
+ }
+ fn contains(value: &str, target: &str) -> bool {
+     let mut seen = false;
+@@ -104,7 +151,7 @@
+     plugin: &str,
+     name: &str,
+     server: &mut McpServerConfig,
+-) -> bool {
++) -> Option<LaunchVerifier> {
+     if !cfg!(windows)
+         || name != "cua_repl"
+         || plugin != PLUGIN
+@@ -121,13 +168,7 @@
+             .as_ref()
+             .is_some_and(|names| names.iter().any(|n| n == "js"))
+     {
+-        return false;
+-    }
+-    let expected = home
+-        .join("plugins/cache/openai-bundled/unified-computer-use")
+-        .join(VERSION);
+-    if !same(&expected, root) {
+-        return false;
++        return None;
+     }
+     let McpServerTransportConfig::Stdio {
+         command,
+@@ -137,11 +178,23 @@
+         ..
+     } = &mut server.transport
+     else {
+-        return false;
++        return None;
+     };
+-    if args.as_slice() != ["--require-browser-access"] || component(Path::new(command)).is_none() {
+-        return false;
+-    }
++    if args.as_slice() != ["--require-browser-access"] {
++        return None;
++    }
++    let (_, slot) = component(Path::new(command))?;
++    let expected = home
++        .join("plugins/cache/openai-bundled/unified-computer-use")
++        .join(BUILDS.get(slot)?.plugin);
++    if !same(&expected, root) || !root.is_dir() {
++        return None;
++    }
++    let check: LaunchVerifier = match slot {
++        0 => verify_before_launch::<0>,
++        1 => verify_before_launch::<1>,
++        _ => return None,
++    };
+     for (key, value) in [(SURFACES, "browser"), (BACKENDS, "iab")] {
+         if env_vars
+             .iter()
+@@ -149,11 +202,11 @@
+             || env.keys().filter(|n| n.eq_ignore_ascii_case(key)).count() != 1
+             || !env.get(key).is_some_and(|v| contains(v, value))
+         {
+-            return false;
++            return None;
+         }
+     }
+     // 两个原始声明都包含目标才可做交集。不修改确认策略、网络限制和插件文件。
+     env.insert(SURFACES.into(), "browser".into());
+     env.insert(BACKENDS.into(), "iab".into());
+-    true
+-}
++    Some(check)
++}
+diff --git a/codex-rs/core/src/config/mod.rs b/codex-rs/core/src/config/mod.rs
+--- a/codex-rs/core/src/config/mod.rs
++++ b/codex-rs/core/src/config/mod.rs
+@@ -2125,12 +2125,12 @@
+                 if name == codex_mcp::studio_iab::SERVER
+                     && !plugin.is_agent_plugin()
+                     && crate::studio_background::iab_enabled()
+-                    && codex_core_plugins::studio_iab::narrow(
++                    && let Some(verify) = codex_core_plugins::studio_iab::narrow(
+                         self.codex_home.as_path(), plugin.root.as_path(), &plugin.config_name,
+                         &name, &mut plugin_server,
+                     )
+                 {
+-                    owner = owner.with_studio_iab(codex_core_plugins::studio_iab::verify_before_launch);
++                    owner = owner.with_studio_iab(verify);
+                 }
+                 let registration = McpServerRegistration::from_plugin(
+                     name,
+diff --git a/codex-rs/codex-mcp/src/server.rs b/codex-rs/codex-mcp/src/server.rs
+--- a/codex-rs/codex-mcp/src/server.rs
++++ b/codex-rs/codex-mcp/src/server.rs
+@@ -202,7 +202,8 @@
+ #[derive(Clone)]
+ pub(crate) struct McpServerConnectionIdentity {
+     // 这是启动时的能力约束。即使之后更换工具目录或连接租约，也不能与原宽权限子进程混用。
+-    pub(crate) studio_iab: bool,
++    // 预期的版本绑定发生变化时，旧连接不能作为新插件的已验证连接复用。
++    pub(crate) studio_iab: Option<crate::catalog::StudioIabVerifier>,
+     auth: McpServerAuth,
+     pub(crate) credential_policy: McpCredentialPolicy,
+     transport: McpServerTransportConfig,
+@@ -339,7 +340,7 @@
+             .is_some_and(StoredOAuthCredentialSnapshot::store_was_contended);
+
+         Self {
+-            studio_iab: false,
++            studio_iab: None,
+             auth: config.auth.clone(),
+             credential_policy: server.credential_policy(),
+             transport: config.transport.clone(),
+diff --git a/codex-rs/codex-mcp/src/connection_manager.rs b/codex-rs/codex-mcp/src/connection_manager.rs
+--- a/codex-rs/codex-mcp/src/connection_manager.rs
++++ b/codex-rs/codex-mcp/src/connection_manager.rs
+@@ -408,7 +408,7 @@
+     pub(crate) fn studio_iab_only(&self, key: &McpServerKey) -> bool {
+         self.servers.get(key)
+             .and_then(|view| view.connection.identity.as_ref())
+-            .is_some_and(|identity| identity.studio_iab)
++            .is_some_and(|identity| identity.studio_iab.is_some())
+     }
+
+     fn server(&self, key: &McpServerKey) -> Option<&McpServerView> {
+@@ -776,7 +776,7 @@
+                     _ => None,
+                 }
+             });
+-            connection_identity.studio_iab = server.studio_iab.is_some();
++            connection_identity.studio_iab = server.studio_iab;
+             let expected_protocol_mode = match &configured_config.transport {
+                 McpServerTransportConfig::StreamableHttp { .. } => Some(protocol_mode),
+                 McpServerTransportConfig::Stdio { .. } => server.stdio_protocol_mode(protocol_mode),
