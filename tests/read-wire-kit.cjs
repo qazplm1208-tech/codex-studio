@@ -25,10 +25,11 @@ function reply(res,n,item,meter,transformations){
     write({type:'response.output_item.added',output_index:0,item:{...item,arguments:''}})
     write({type:'response.function_call_arguments.delta',item_id:id,output_index:0,delta:item.arguments})
  }else{
+    const answer=typeof item?.say==='string'?item.say:'离线测试结束'
     item={type:'message',role:'assistant',id,status:'in_progress',phase:'final_answer',content:[]}
     write({type:'response.output_item.added',output_index:0,item})
-    write({type:'response.output_text.delta',item_id:id,content_index:0,output_index:0,delta:'离线测试结束'})
-    item.content=[{type:'output_text',text:'离线测试结束',annotations:[]}]
+    write({type:'response.output_text.delta',item_id:id,content_index:0,output_index:0,delta:answer})
+    item.content=[{type:'output_text',text:answer,annotations:[]}]
  }
  if(item.type!=='compaction')item.status='completed'
  write({type:'response.output_item.done',output_index:0,item})
@@ -105,7 +106,7 @@ async function play(options,route){
   data.thread=started.thread.id
   if(options.started)await options.started(started,bridge)
   await bridge.rpc('turn/start',{threadId:data.thread,model,effort:'medium',...options.turnSettings,input:[{type:'text',text:options.prompt||'本地阅读验证，禁止联网。',text_elements:[]}]})
-  const end=Date.now()+40000
+  const end=Date.now()+Math.max(40000,Math.min(120000,options.localDeadlineMs??40000))
   while(!problem&&!data.events.some(([id])=>id===data.thread)&&Date.now()<end)await delay(30)
   if(problem)throw problem
   assert.deepEqual(data.errors,[])
