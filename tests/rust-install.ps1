@@ -8,6 +8,7 @@ param(
     [string]$Previous,
     [string]$TrialRoot,
     [string]$OfficialSource,
+    [switch]$ReuseHostBuild,
     [switch]$ExerciseExit
 )
 $ErrorActionPreference='Stop'
@@ -41,6 +42,37 @@ function Get-RustHash([string]$File){
     return (Get-FileHash -LiteralPath $File -Algorithm SHA256).Hash.ToLowerInvariant()
 }
 Confirm-RustPlainPath $base
+# 仅在维护者明确选择且临时试装与宿主构建同属本轮时共享依赖。
+# 不把环境变量里的任意 target 当作可信程序目录，也不修改或清空已有缓存。
+function Get-RustTrialBuildTarget {
+    if($Mode -ne 'rollback'){throw '仅跨版本试装可复用本轮宿主编译目录。'}
+    $slot=Split-Path -Parent $base
+    $label=Split-Path -Leaf $slot
+    $build=Join-Path $repo 'build'
+    $tag=$version.Split('-')[-1]
+    if((Split-Path -Parent $slot) -cne $build -or $label -cnotmatch "^$tag-[0-9a-f]{8}$" -or
+        (Split-Path -Leaf $base) -cnotmatch '^i-[a-z][a-z0-9-]{1,18}$'){
+        throw '[ReuseHostBuild] 试装与宿主编译必须位于同一个本轮项目工作目录。'
+    }
+    $stamp=Join-Path $slot '.owner'
+    $folder=Join-Path $slot 'host'
+    Confirm-RustPlainPath $stamp
+    $item=Get-Item -LiteralPath $stamp -Force
+    if($item.PSIsContainer -or $item.LinkType -or $item.Length -ne 32){throw '构建批次标记无效。'}
+    $id=[IO.File]::ReadAllText($stamp)
+    if($id -cnotmatch '^[a-f0-9]{32}$' -or $label -cne "$tag-$($id.Substring(0,8))" -or
+        $env:CARGO_TARGET_DIR -cne $folder){throw '构建目录与当前工作批次不匹配。'}
+    foreach($entry in 'release\deps','release\StudioSetup.exe','.rustc_info.json'){
+        Confirm-RustPlainPath (Join-Path $folder $entry)
+    }
+    if($env:CARGO_ENCODED_RUSTFLAGS){
+        foreach($flag in $env:CARGO_ENCODED_RUSTFLAGS.Split([char]31)){
+            if(!$flag.StartsWith('--remap-path-prefix=',[StringComparison]::Ordinal)){throw '宿主复用只允许本机路径映射参数。'}
+        }
+    }
+    return $folder
+}
+if($ReuseHostBuild){$validatedTarget=Get-RustTrialBuildTarget}
 if($Mode -ne 'cleanup'){
     if(!$Installer -or $TrialRoot){throw '只有 cleanup 模式可指定现有的验证目录。'}
     $setup=(Resolve-Path -LiteralPath $Installer).Path
@@ -375,9 +407,14 @@ function Invoke-RustRollbackFixture {
     try{
         if(Test-Path -LiteralPath "$workspace\work\cg\registry"){$env:CARGO_HOME=Join-Path $workspace 'work\cg'}
         $env:CARGO_NET_OFFLINE='true'
-        $env:CARGO_TARGET_DIR=Join-Path $base 'setup-test-build'
+        if($ReuseHostBuild){
+            if((Get-RustTrialBuildTarget) -cne $validatedTarget){throw '复用前构建目录已经变化。'}
+            Write-Output '本轮回退试装复用项目内宿主编译目录，不另建依赖副本。'
+        }else{
+            $env:CARGO_TARGET_DIR=Join-Path $base 'setup-test-build'
+            $env:CARGO_ENCODED_RUSTFLAGS=$null
+        }
         if(Test-Path -LiteralPath $env:CARGO_TARGET_DIR){Confirm-RustPlainPath $env:CARGO_TARGET_DIR}
-        $env:CARGO_ENCODED_RUSTFLAGS=$null
         $env:RUSTFLAGS=$null
         $env:RUSTC=Join-Path (Split-Path -Parent $builder) 'rustc.exe'
         $env:PATH=(Split-Path -Parent $builder)+';'+$env:PATH

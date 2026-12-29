@@ -15,6 +15,18 @@ const version=JSON.parse(fs.readFileSync(path.join(__dirname,'../desktop/resourc
 assert.match(version,/^0\.177\.4-c\d+$/)
 const exe=path.join(base,'Codex-Studio-Setup-'+version+'-x64.exe')
 const opts={cwd:base,windowsHide:true,encoding:'utf8',timeout:60000,env:{...process.env,TEMP:base,TMP:base}}
+// 外部目录即使看起来像 Cargo 缓存，也不能借回退试装往里面写文件。
+const badTarget=path.join(base,'foreign')
+fs.mkdirSync(badTarget)
+const rejected=cp.spawnSync(process.env.STUDIO_QA_PWSH||'pwsh.exe',
+  ['-NoProfile','-NonInteractive','-File',path.join(__dirname,'rust-install.ps1'),
+   '-Mode','rollback','-Scratch',test,'-ReuseHostBuild','-Installer',exe],
+  {...opts,env:{...opts.env,CARGO_TARGET_DIR:badTarget}})
+assert.ifError(rejected.error)
+assert.notEqual(rejected.status,0)
+assert.match(rejected.stderr,/\[ReuseHostBuild\]/)
+assert.deepEqual(fs.readdirSync(badTarget),[])
+assert.deepEqual(fs.readdirSync(test),[])
 const compile=cp.spawnSync('rustc.exe',['-','--crate-name','trial_abort','--edition','2024','-C','strip=symbols','-o',exe],
   {...opts,input:'fn main(){std::process::exit(23)}'})
 assert.equal(compile.status,0,'无法编译本机故障样本：'+(compile.stderr||'').slice(-180))
