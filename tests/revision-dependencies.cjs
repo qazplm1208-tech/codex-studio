@@ -66,8 +66,8 @@ function fixture(initial={},spec=rules) {
   $('revision-filter').hidden=true
   $('revision-filter').contains=n=>[query,$('revision-changed'),$('revision-clear')].includes(n)
   for(const key of ['B03','B11','B12','B14','B17','B18','B20','B23','B24','B25','B26','V01','V02','V03','F04','F07','F08',
-      'F09','B27','B28','usageStats','cacheDiagnostics','routeMonitor','taskMemory','subagentTools','workspaceRead','deduplicate']) {
-    const id=name(key), def=key!=='V01', on=initial[key]??def
+      'F09','B27','B28','B29','F03','usageStats','cacheDiagnostics','routeMonitor','taskMemory','subagentTools','workspaceRead','deduplicate']) {
+    const id=name(key), def=key!=='V01' && key!=='B29', on=initial[key]??def
     const item=el(id,{type:'checkbox',checked:on,defaultChecked:on})
     if (id==='usageStats') item.setAttribute('aria-label','后台用量统计')
     const action=id===key?{call:'studio_settings_update',setting:key}:{call:'studio_revision',args:{id:key,enabled:!on}}
@@ -309,4 +309,48 @@ test('高风险命令保护暂停时，从 B28 只定位 B27，不代为改变�
   assert.equal(f.$('revision-B27').checked,false)
   assert.equal(f.$('revision-B28').checked,true)
   assert.equal(f.writes.length,0)
+})
+
+test('B29 默认关，反馈入口关闭时只定位 F03，不打开联网或自动恢复',()=>{
+  const spec={B29:{keys:['revision-F03']}}
+  const off=fixture({F03:false},spec)
+  assert.ok(off.hint('B29').hidden)
+  const f=fixture({F03:false,B29:true},spec)
+  f.search('B29')
+  f.click(f.button('B29','F03'))
+  assert.deepEqual(f.shown(),['B29','F03'])
+  assert.equal(f.root.activeElement,f.$('revision-F03'))
+  assert.equal(f.$('revision-F03').checked,false)
+  assert.equal(f.$('revision-B29').checked,true)
+  assert.equal(f.writes.length,0)
+})
+
+test('设置页 B29 每次开启都要明确确认，取消及缺少确认说明不写入，关闭不再确认',async()=>{
+  const f=fixture()
+  const node=f.$('revision-B29'), action=JSON.parse(node.dataset.bind)
+  let allow=false
+  const dialogs=[]
+  f.ctx.ask=async prompt=>{dialogs.push(prompt);return allow}
+  f.toggle('B29');await idle()
+  assert.equal(node.checked,false)
+  assert.equal(f.writes.length,0)
+  assert.equal(dialogs.length,0)
+  action.confirm=['开启 AI 工具评价？','仅在本机统计，评分可能占用少量工具调用，不会自动提交。','开启本机统计']
+  node.dataset.bind=JSON.stringify(action)
+  f.toggle('B29');await idle()
+  assert.equal(node.checked,false)
+  assert.equal(f.writes.length,0)
+  allow=true
+  f.toggle('B29');await idle()
+  assert.deepEqual(f.writes[0].args,{id:'B29',enabled:true})
+  f.writes[0].ok();await idle()
+  f.toggle('B29');await idle()
+  assert.deepEqual(f.writes[1].args,{id:'B29',enabled:false})
+  f.writes[1].ok();await idle()
+  assert.equal(dialogs.length,2)
+  allow=false
+  f.toggle('B29');await idle()
+  assert.equal(dialogs.length,3)
+  assert.equal(node.checked,false)
+  assert.equal(f.writes.length,2)
 })

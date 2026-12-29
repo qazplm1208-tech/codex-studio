@@ -142,6 +142,20 @@
         (saves.pending.has('revision-N01') || saves.pending.has('revision-F03'))) {
       return Promise.reject(Error('反馈设置正在保存，请稍后重试。'))
     }
+    if (['reviews','reviewToggle','reviewDraft','clearReviews'].includes(args.action) &&
+        (saves.pending.has('revision-B29') || saves.pending.has('revision-F03'))) {
+      return Promise.reject(Error('工具评价设置正在保存，请稍后重试。'))
+    }
+    if (args.action==='reviewToggle') {
+      // 用户可能在回执到达前已回到设置页。只更新已确认的 B29，不覆盖该页较新的操作。
+      const key='revision-B29', stamp=saves.version
+      return call('studio_feedback',args).then(data=>{
+        if (data?.enabled===args.enabled && !saves.pending.has(key) && !(saves.patches.get(key)?.version>stamp)) {
+          rememberSetting(key,data.enabled)
+        }
+        return data
+      })
+    }
     return call('studio_feedback',args)
   },ask,toast:(...args)=>toast(...args)})
   let feedbackEnabled=pack.feedbackEnabled, feedbackOrigin=false, priorPage
@@ -960,7 +974,7 @@
       const recovery=node.closest('.settings')?.nextElementSibling?.textContent
       if (recovery) prompt=['关闭左侧的 Studio 入口？','完全退出应用和托盘再打开后，此设置页也会隐藏。\n'+recovery,'关闭入口']
     }
-    if (!prompt && ((revision==='F01' && !wanted) || (wanted && ['autoProbe','idleTrim'].includes(id)))) {
+    if (!prompt && ((revision==='F01' && !wanted) || (wanted && (revision==='B29' || ['autoProbe','idleTrim'].includes(id))))) {
       node.checked=saves.pending.get(id)?.wanted ?? node.defaultChecked
       toast('缺少确认说明，请重新打开设置。')
       return

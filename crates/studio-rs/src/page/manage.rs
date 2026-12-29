@@ -419,7 +419,7 @@ fn revision_dependencies(id: &str, conditions: &V) -> Option<V> {
         "B24" => &["revision-B17", "deduplicate"],
         "B28" => return Some(json!({"keys":["revision-B27"]})),
         "F09" => return Some(json!({"keys":["revision-F07"]})),
-        "N01" => return Some(json!({"keys":["revision-F03"]})),
+        "N01" | "B29" => return Some(json!({"keys":["revision-F03"]})),
         // 原外观区域负责区分无图、图片不可用和深色主题，这里只补上定位入口。
         "V02" | "F04" => return Some(json!({"keys":["revision-V01"],"appearance":true})),
         "V03" => return Some(json!({"keys":["revision-V01","revision-V02"],"appearance":true})),
@@ -563,6 +563,13 @@ fn render_revisions(data: &V) -> String {
                 ),
                 "关闭入口"
             ]);
+        } else if id == "B29" {
+            // 与反馈页的入口一致，只在明确开启时确认。关闭后再次开启也需确认。
+            action["confirm"] = json!([
+                "开启 AI 工具评价？",
+                "从下个任务起，在本机汇总调用次数、失败、慢调用和 AI 自主评分。评分可能占用少量工具调用，不会自动提交。",
+                "开启本机统计"
+            ]);
         }
         let checked = if enabled { "checked" } else { "" };
         let binding = bind(&action);
@@ -584,6 +591,18 @@ fn render_revisions(data: &V) -> String {
     body += "</div>";
     let _ = write!(body, r#"<p class="help">{}</p>"#, text(&data["recovery"]));
     appearance + &group("分项回退", &body, count)
+}
+#[cfg(test)]
+#[test]
+fn tool_review_switch_always_carries_its_opt_in_confirmation() {
+    for enabled in [false, true] {
+        let html = render_revisions(&json!({"items":[
+            {"id":"B29","title":"AI 工具评价","enabled":enabled},
+            {"id":"F03","title":"反馈与建议","enabled":true}
+        ]}));
+        assert_eq!(html.matches("&quot;confirm&quot;").count(), 1);
+        assert!(html.contains("评分可能占用少量工具调用，不会自动提交。"));
+    }
 }
 #[cfg(test)]
 #[test]
@@ -610,6 +629,7 @@ fn revision_dependencies_distinguish_archive_ingress_and_optional_phase_paths() 
     assert_eq!(rule("V03")["keys"], json!(["revision-V01", "revision-V02"]));
     assert_eq!(rule("F04")["keys"], json!(["revision-V01"]));
     assert_eq!(rule("F09")["keys"], json!(["revision-F07"]));
+    assert_eq!(rule("B29")["keys"], json!(["revision-F03"]));
     for id in ["F07", "F08", "B17", "X99"] {
         assert!(revision_dependencies(id, &enabled).is_none());
     }

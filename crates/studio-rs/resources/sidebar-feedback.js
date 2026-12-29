@@ -15,6 +15,8 @@
   let panel, view='edit', busy=false, stored=false, source=false
   let text=original(), checked=[], service, preview, receipt, receiptCode, saved, extent
   let previousDraft=false, initialHelp
+  // 工具评价只复用编辑控件，不复用普通反馈的正文、草稿、诊断授权或预览。
+  let reviewing=false, reviewData, reviewLetter
   const live = here => Boolean(here && here===panel && here.isConnected && by('panel')===here)
   const set = (name, value) => { if (by(name)) by(name).textContent=value || '' }
   const hide = (name, value) => { if(by(name)) by(name).hidden=value }
@@ -32,16 +34,93 @@
   }
   function readForm(){
     if (!live(panel)) return
+    if (reviewing) {
+      if (reviewLetter) {
+        reviewLetter.title=by('review-subject').value
+        reviewLetter.body=by('body').value
+        set('count',Array.from(reviewLetter.body).length+' / 4000')
+      }
+      return
+    }
     text={kind:by('kind').value,body:by('body').value}
     checked=diagnostics.filter(key=>by(key).checked)
     if(previousDraft && !text.body.trim()){previousDraft=false;inputHelp()}
     set('count',Array.from(text.body).length+' / 4000')
   }
   function fillForm(){
-    by('kind').value=Object.hasOwn(kinds,text.kind) ? text.kind : 'other'
-    by('body').value=text.body
-    for(const key of diagnostics) by(key).checked=checked.includes(key)
+    if (by('review-subject')) by('review-subject').value=reviewing ? reviewLetter?.title || '' : ''
+    by('body').value=reviewing ? reviewLetter?.body || '' : text.body
+    if (reviewing) {
+      set('input-help','仅编辑工具评价，不会替换普通草稿。离开反馈页后临时稿不保留，请先复制或导出。')
+    } else {
+      by('kind').value=Object.hasOwn(kinds,text.kind) ? text.kind : 'other'
+      for(const key of diagnostics) by(key).checked=checked.includes(key)
+      inputHelp()
+    }
     readForm()
+  }
+  function reviewPriority(items){
+    const low=items.find(row=>row.low)
+    if (low) {
+      const action=low.suggestionCount && low.suggestion
+        ? '常见反馈“'+low.issue+'”共 '+low.issueCount+' 条，其中 '+low.suggestionCount+' 条建议“'+low.suggestion+'”。'
+        : '建议先核对低分操作是否完成了预期任务。'
+      return '优先检查'+low.label+'：'+low.rated+' 条 AI 评价中有 '+low.low+' 条低分。'+action
+    }
+    const failed=items.find(row=>row.failed)
+    if (failed) return '优先检查'+failed.label+'：'+failed.calls+' 次调用中失败 '+failed.failed+' 次。先核对失败条件和错误提示。'
+    const slow=items.reduce((best,row)=>row.slow>(best?.slow||0)?row:best,null)
+    if (slow) return '优先检查'+slow.label+'：'+slow.calls+' 次调用中有 '+slow.slow+' 次达到 5 秒。先核对等待时间是否符合预期。'
+    return ''
+  }
+  function renderReviews(data){
+    const count=n=>Number.isSafeInteger(n) && n>=0
+    const valid=row=>row && [row.calls,row.failed,row.slow,row.rated,row.low].every(count) &&
+      row.failed<=row.calls && row.slow<=row.calls && row.rated<=row.calls && row.low<=row.rated &&
+      (row.rated ? Number.isFinite(row.average) && row.average>=1 && row.average<=5 : row.average===null)
+    const unavailable=data?.unavailable===true
+    if (typeof data?.enabled!=='boolean' || (!unavailable && (!valid(data) || data.days!==30 ||
+        !Array.isArray(data.items) || data.items.some(row=>!valid(row) || typeof row.label!=='string' || !row.label ||
+          !count(row.issueCount) || row.issueCount>row.rated || !count(row.suggestionCount) ||
+          row.suggestionCount>row.issueCount ||
+          (row.issueCount && (typeof row.issue!=='string' || typeof row.suggestion!=='string')))))) {
+      throw Error('工具评价统计不完整，请重新读取。')
+    }
+    reviewData=data
+    set('review-state',data.enabled?'B29 已开启 · 下个任务起可评价。':'B29 已关闭 · 已停止采集。')
+    set('review-toggle',data.enabled?'关闭本机统计':'开启本机统计…')
+    const rows=by('review-rows')
+    rows.replaceChildren()
+    if (unavailable) {
+      // 读不到记录时不能拿零样本代替；仍允许停止采集或单独清除。
+      set('review-priority',data.notice || '当前无法读取本机工具统计，请刷新后重试。')
+      hide('review-priority',false)
+      set('review-measured','');set('review-rated','');hide('review-detail',true)
+      return
+    }
+    const priority=reviewPriority(data.items)
+    set('review-priority',priority)
+    hide('review-priority',!priority)
+    set('review-measured',data.calls?'实际调用：'+data.calls+' 次 · 失败 '+data.failed+' 次 · 耗时 ≥5 秒 '+data.slow+' 次。':'近 30 天没有工具调用样本，暂不能生成报告。')
+    set('review-rated',data.rated?'AI 自主评价：'+data.rated+' 条 · 均分 '+data.average+' / 5 · 低分（1–2 分）'+data.low+' 条。':'AI 自主评价：0 条，暂无评分。')
+    function cell(label,detail){
+      const td=document.createElement('td')
+      td.textContent=label
+      if (detail) {
+        const small=document.createElement('small')
+        small.textContent=detail
+        td.append(small)
+      }
+      return td
+    }
+    for (const row of data.items) {
+      const tr=document.createElement('tr')
+      tr.append(cell(row.label),cell(row.calls+' 次','失败 '+row.failed+' · ≥5 秒 '+row.slow),
+        cell(row.rated?row.rated+' 条':'未评价',row.rated?'均分 '+row.average+' · 低分 '+row.low:''),
+        cell(row.issueCount?row.issue+' · '+row.issueCount+' 条':'—'))
+      rows.append(tr)
+    }
+    hide('review-detail',!data.items.length)
   }
   function controls(){
     if(!live(panel))return
@@ -50,18 +129,33 @@
     for(const b of panel.querySelectorAll('[data-feedback]')){
       const name=b.dataset.feedback
       b.disabled=busy || (name==='send' && (!connected||!valid)) ||
+        (reviewing && ['save','draft','clear'].includes(name)) ||
+        (name==='preview' && reviewing && !reviewLetter) ||
+        (name==='reviewToggle' && (!reviewData || (reviewData.unavailable && !reviewData.enabled))) ||
+        (name==='reviewDraft' && (!reviewData?.calls || reviewData.unavailable)) ||
         (['copy','export'].includes(name) && !valid) ||
         (['lookup','resolved','open'].includes(name) && !connected)
     }
     for(const input of panel.querySelectorAll('input,select,textarea'))input.disabled=busy
-    hide('restore',!stored)
-    hide('clear',!stored)
+    hide('review-page',view!=='edit')
+    set('review-page',reviewing?'返回普通反馈':'AI 工具评价')
+    hide('reviews',!reviewing)
+    hide('editor',reviewing && !reviewLetter)
+    hide('review-title-row',!reviewing)
+    hide('kind',reviewing)
+    hide('diagnostics',reviewing)
+    hide('draft-actions',reviewing)
+    hide('draft-info',reviewing)
+    set('body-label',reviewing?'工具评价反馈正文':'想反馈什么？')
+    set('review-draft',reviewLetter?'重新生成草稿…':'生成反馈草稿')
+    hide('restore',reviewing || !stored)
+    hide('clear',reviewing || !stored)
     hide('copy',!valid)
     hide('export',!valid)
     hide('send',!valid)
     set('service',!service ? '正在读取本机反馈设置…' :
-      service.networkDisabled ? '反馈联网已关闭。可保存本机草稿、预览和导出，重新开启不会自动补发。' :
-      connected ? '反馈中心：'+(service.serviceLabel||'Studio')+'。仅在你确认提交后发送反馈，保留 90 天。' :
+      service.networkDisabled ? (reviewing?'反馈联网已关闭。工具评价仍可在本机查看、预览和导出，不会自动补发。':'反馈联网已关闭。可保存本机草稿、预览和导出，重新开启不会自动补发。') :
+      connected ? '反馈中心：'+(service.serviceLabel||'Studio')+'。仅在你确认提交后发送反馈，站内保留 90 天。' :
       '未配置反馈服务。可保存本机草稿、复制或导出 Markdown。当前未发送，也不会自动补发。')
   }
   function resetReceipt(){
@@ -81,7 +175,7 @@
     clearPreview()
     // 只展示后端返回的脱敏副本。不把输入框原文、诊断原值或预览里的 Markdown 当作 HTML。
     let body=data.body
-    if(checked.length) {
+    if(!reviewing && checked.length) {
       const split=body.lastIndexOf('\n\n')
       const extra=body.slice(split+2)
       if(split<1 || extra.split('\n').length!==checked.length)throw Error('未能核对所选诊断，请返回修改后重新预览。')
@@ -124,7 +218,7 @@
     view=next
     for (const key of ['edit','view','lookup']) hide(key,key!==view)
     const lookup=view==='lookup'
-    set('switch',lookup?'写反馈':'查询进度')
+    set('switch',lookup?(reviewing?'返回工具评价':'写反馈'):'查询进度')
     by('switch').dataset.feedback=lookup?'edit':'lookup-page'
     if (next!=='view')clearPreview()
     if (!lookup) {
@@ -139,7 +233,7 @@
     const scroll=panel.closest('.shell')
     if(scroll)scroll.scrollTop=0
     if(next==='view')watchPreview()
-    const title=by(lookup?'query-title':view==='view'?'preview-title':'title')
+    const title=by(lookup?'query-title':view==='view'?'preview-title':reviewing?'review-heading':'title')
     title?.focus({preventScroll:true})
   }
   function makeButton(title,action,id){
@@ -197,6 +291,9 @@
     if (!live(here) || busy || button?.disabled)return
     const action=button?.dataset.feedback || 'status'
     const id=button?.dataset.receipt
+    let focusDraft=false
+    if (reviewing && ['save','draft','clear'].includes(action))return
+    if (['reviews','reviewToggle','clearReviews','reviewDraft'].includes(action) && (!reviewing || view!=='edit'))return
     const call=async args=>{
       if (!live(here)) throw Error('反馈页已关闭。')
       // 锁住重复点击和向用户显示“正在提交”是两件事。只有确认后进入真实请求才提示忙碌。
@@ -233,6 +330,53 @@
           await refresh()
           note('')
           break
+        case 'review-page': {
+          if (view!=='edit')return
+          if (reviewing) {
+            reviewing=false
+            switchPage('edit')
+            break
+          }
+          const result=await call({action:'reviews'})
+          renderReviews(result)
+          reviewing=true
+          by('review-detail').open=!reviewLetter
+          switchPage('edit')
+          if (result.notice && !result.unavailable) note(result.notice)
+          break
+        }
+        case 'reviews':
+        case 'reviewToggle':
+        case 'clearReviews': {
+          const args={action}
+          if (action==='reviewToggle') {
+            if (!reviewData) return
+            args.enabled=!reviewData.enabled
+            if (args.enabled && !await confirm(['开启 AI 工具评价？','从下个任务起，在本机汇总调用次数、失败、慢调用和 AI 自主评分。评分可能占用少量工具调用，不会自动提交。','开启本机统计']))return
+          } else if (action==='clearReviews') {
+            if (!await confirm(['清除本机工具评价统计？','只清除工具调用统计和 AI 评分，不改开关、普通反馈、用量报告或已提交内容。已生成的临时稿保留到离开反馈页。','清除统计']))return
+            args.accept=true
+          }
+          const result=await call(args)
+          if (action==='reviewToggle' && result?.enabled!==args.enabled)throw Error('未确认工具评价设置，请刷新统计。')
+          renderReviews(result)
+          if (!result.unavailable) note(result.notice || (action==='clearReviews'?'已清除本机工具评价统计。':action==='reviews'?'已刷新本机统计。':'工具评价设置已保存。'))
+          break
+        }
+        case 'reviewDraft': {
+          if (!reviewData?.calls || reviewData.unavailable)throw Error('还没有可生成报告的工具调用样本。')
+          if (reviewLetter && !await confirm(['重新生成工具评价草稿？','将替换当前工具评价临时稿。普通反馈和已保存的草稿不会改变。','重新生成']))return
+          const draft=await call({action})
+          if (draft?.kind!=='feature' || typeof draft.title!=='string' || !draft.title.trim() ||
+              typeof draft.body!=='string' || !draft.body.trim() || Array.from(draft.title).length>100 ||
+              Array.from(draft.body).length>4000)throw Error('未能生成完整的工具评价草稿。')
+          reviewLetter={kind:'feature',title:draft.title,body:draft.body}
+          by('review-detail').open=false
+          switchPage('edit')
+          focusDraft=true
+          note('已生成独立的临时草稿，未发送。请编辑后预览。')
+          break
+        }
         case 'save': {
           if(!text.body.trim())throw Error('请先写一句反馈内容。')
           if(stored && !saved && !await confirm(['替换本机草稿？','你已有一份草稿。保存后会替换它，诊断项目不随草稿保存。','替换草稿']))return
@@ -259,15 +403,19 @@
           break
         }
         case 'preview': {
-          let body=text.body.trim()
+          const letter=reviewing?reviewLetter:text
+          let body=letter?.body.trim()
           if(!body)throw Error('请先写一句反馈内容。')
-          if(checked.length) {
+          if(!reviewing && checked.length) {
             const extra=await call({action:'diagnostics',items:[...checked]})
             if(!extra.text)throw Error('未取得所选诊断信息，请重新预览。')
             body+='\n\n'+extra.text
           }
           if(Array.from(body).length>4000)throw Error('合并诊断后超过 4000 字，请缩短文字或取消部分诊断。')
-          const result=studio(await call({action,kind:text.kind,body}))
+          const args={action,kind:letter.kind,body}
+          if (reviewing) args.title=letter.title.trim()
+          const result=studio(await call(args))
+          if (reviewing && result.kind!=='feature')throw Error('工具评价预览类型不正确，请重新预览。')
           showPreview(result)
           service={configured:result.configured===true,serviceLabel:result.serviceLabel,networkDisabled:result.networkDisabled===true}
           set('redaction',result.notice || (result.body===body?'请核对下方完整内容。':'本机已隐藏部分敏感信息。需要调整时请返回修改。'))
@@ -291,7 +439,9 @@
         }
         case 'send': {
           const record=sealed(action)
-          if(!await confirm(['确认提交私有反馈？','将预览内容作为 Codex Studio 反馈发送至'+(service.serviceLabel||'反馈中心')+'。仅维护者可见，不会自动创建公开 Issue。','确认提交']))return
+          if(!await confirm([reviewing?'确认提交工具评价反馈？':'确认提交私有反馈？',
+            (reviewing?'仅发送刚才预览的工具评价，不附带普通反馈或其他诊断。':'')+
+            '将预览内容作为 Codex Studio 反馈发送至'+(service.serviceLabel||'反馈中心')+'。仅维护者可见，不会自动创建公开 Issue。','确认提交']))return
           const data=await call(record)
           if(data.sent!==true){
             if(data.pending===true){
@@ -303,7 +453,13 @@
           }
           studio(data)
           if(!data.id||!validCode(data.code))throw Error('服务已确认收件，但未取到完整查询码。请查看本机凭条。')
-          text=original();checked=[];saved=undefined;fillForm()
+          if (reviewing) {
+            reviewing=false
+            reviewLetter=undefined
+          } else {
+            text=original();checked=[];saved=undefined
+          }
+          fillForm()
           switchPage('lookup')
           showCode(data.code)
           renderReceipt({...data,status:data.status||'received'},data.code)
@@ -366,6 +522,7 @@
     } finally {
       if(live(here)){
         busy=false;panel.setAttribute('aria-busy','false');controls()
+        if (focusDraft) by('review-subject').focus()
       }
     }
   }
@@ -381,6 +538,7 @@
     initialHelp??=by('input-help').textContent
     busy=false;source=fromAnswer
     if(source && !text.body)text.kind='style'
+    if(reviewing && reviewData)renderReviews(reviewData)
     inputHelp()
     switchPage('edit')
     void perform()
@@ -391,6 +549,8 @@
     panel=undefined;busy=false;preview=receiptCode=receipt=undefined;service=undefined
     // 诊断授权只属于这一轮编辑。仅重绘、取消确认或返回修改时继续保留。
     if(clear || leftPage){
+      reviewing=false
+      reviewLetter=reviewData=undefined
       checked=[]
       previousDraft=!clear && Boolean(text.body.trim())
       if(!previousDraft)text=original()
@@ -398,7 +558,12 @@
     if(clear){stored=false;saved=undefined}
   }
   function back(){
-    if(!live(panel)||view==='edit'||busy)return false
+    if(!live(panel)||busy)return false
+    if(view==='edit'){
+      if (!reviewing)return false
+      readForm()
+      reviewing=false
+    }
     switchPage('edit')
     return true
   }

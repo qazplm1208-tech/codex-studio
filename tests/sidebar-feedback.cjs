@@ -11,6 +11,15 @@ const controller=new vm.Script('('+source+'\n)')
 const code='FB1-'+'X'.repeat(43)
 const idle=()=>new Promise(resolve=>setImmediate(resolve))
 const plain=x=>JSON.parse(JSON.stringify(x))
+const emptyReviews=enabled=>({enabled,days:30,calls:0,failed:0,slow:0,rated:0,low:0,average:null,items:[]})
+function withReviews(enabled=true){
+  return {enabled,days:30,calls:14,failed:3,slow:6,rated:4,low:2,average:2.75,items:[
+    {tool:'studio_read',label:'工作区阅读',calls:9,failed:1,slow:4,rated:4,low:2,average:2.75,
+      issueCount:2,suggestionCount:1,issue:'内容不完整',suggestion:'补足上下文'},
+    {tool:'exec_command',label:'终端',calls:5,failed:2,slow:2,rated:0,low:0,average:null,
+      issueCount:0,suggestionCount:0,issue:'',suggestion:''}
+  ]}
+}
 
 function form({connected=true,blocked=false,pending=false}={}){
   const nodes=new Map(),calls=[],timers=new Set()
@@ -31,7 +40,8 @@ function form({connected=true,blocked=false,pending=false}={}){
   for(const [action,id] of Object.entries({
     'lookup-page':'switch',save:'save',draft:'restore',clear:'clear',preview:'preview',edit:'edit',
     copy:'copy',export:'export',send:'send','show-code':'show-code',lookup:'query',resolved:'resolved',
-    open:'open','copy-code':'copy-code'
+    open:'open','copy-code':'copy-code','review-page':'review-page',reviews:'refresh-reviews',
+    reviewToggle:'review-toggle',reviewDraft:'review-draft',clearReviews:'review-clear'
   })){
     const control=field(id)
     control.dataset.feedback=action
@@ -41,11 +51,16 @@ function form({connected=true,blocked=false,pending=false}={}){
   panel.closest=()=>({scrollTop:0})
   panel.querySelectorAll=q=>q==='[data-feedback]'?Object.values(buttons):[]
   panel.querySelector=q=>buttons[q.match(/"([^"]+)"/)[1]]
-  const mock={confirm:async()=>true,product:'studio'}
+  const mock={confirm:async()=>true,product:'studio',copies:[],reviews:emptyReviews(false),
+    letter:{kind:'feature',title:'合成工具评价',body:'工具调用与评分的独立汇总。'}}
   const requests=async input=>{
     calls.push(plain(input))
     switch(input.action){
       case 'status':return {product:mock.product,enabled:true,configured:connected,networkDisabled:!connected,serviceLabel:'本机演练',hasDraft:false,receipts:[],...mock.status}
+      case 'reviews':return mock.reviews
+      case 'reviewToggle':return mock.reviews={...mock.reviews,enabled:input.enabled}
+      case 'reviewDraft':return mock.letter
+      case 'clearReviews':return mock.reviews=emptyReviews(mock.reviews.enabled)
       case 'draft':return {kind:'style',body:'演练草稿'}
       case 'diagnostics':return {text:'版本：本机演练'}
       case 'preview':return {product:mock.product,configured:connected,networkDisabled:!connected,serviceLabel:'本机演练',kind:input.kind,title:'已脱敏标题',body:'已脱敏正文',digest:'已核对',markdown:'合成预览',blocked,...mock.preview}
@@ -58,6 +73,7 @@ function form({connected=true,blocked=false,pending=false}={}){
     }
   }
   const control=controller.runInNewContext({
+    navigator:{clipboard:{writeText:async s=>mock.copies.push(s)}},
     document:{createElement:item},setTimeout(fn){timers.add(fn);return fn},clearTimeout(fn){timers.delete(fn)},
     ResizeObserver:class{constructor(handler){mock.resize=handler}observe(){}disconnect(){mock.resize=null}}
   })({get,request:requests,ask:(...args)=>mock.confirm(...args),toast(){}})
@@ -257,4 +273,247 @@ test('同一次编辑内取消确认、返回修改或刷新表单，不丢失�
   f.control.detach(true);f.control.mount(false);await idle()
   assert.equal(f.field('version').checked,false)
   assert.equal(f.field('body').value,'')
+})
+
+test('B29 普通入口不读取评价；空样本不能生成报告，开启须确认，停用不删除已有统计',async()=>{
+  const f=await prepare()
+  assert.deepEqual(f.calls,[{action:'status'}])
+  await f.press('review-page')
+  assert.deepEqual(f.calls.at(-1),{action:'reviews'})
+  assert.match(f.field('review-state').textContent,/B29 已关闭/)
+  assert.equal(f.field('editor').hidden,true)
+  assert.equal(f.field('review-detail').hidden,true)
+  assert.ok(f.buttons.reviewDraft.disabled)
+  await f.press('reviewDraft')
+  const dialogs=[]
+  f.mock.confirm=async details=>{dialogs.push(details);return false}
+  await f.press('reviewToggle')
+  assert.match(dialogs[0][1],/下个任务.*本机.*工具调用.*不会自动提交/)
+  assert.deepEqual(f.calls.map(c=>c.action),['status','reviews'])
+  f.mock.confirm=async()=>true
+  await f.press('reviewToggle')
+  assert.deepEqual(f.calls.at(-1),{action:'reviewToggle',enabled:true})
+  f.mock.reviews=withReviews()
+  await f.press('reviews')
+  await f.press('reviewToggle')
+  assert.deepEqual(f.calls.at(-1),{action:'reviewToggle',enabled:false})
+  assert.equal(f.field('review-rows').childElementCount,2)
+  assert.equal(f.buttons.reviewDraft.disabled,false)
+  assert.equal(f.calls.some(v=>['send','lookup','save','clearReviews'].includes(v.action)),false)
+})
+
+test('B29 真实用量与主观分数分开，未评价不作零分，给出首个有样本支撑的改进方向',async()=>{
+  const f=await prepare()
+  f.mock.reviews=withReviews()
+  await f.press('review-page')
+  assert.match(f.field('review-measured').textContent,/14 次.*失败 3 次.*≥5 秒 6 次/)
+  assert.match(f.field('review-rated').textContent,/4 条.*均分 2.75.*低分.*2 条/)
+  assert.match(f.field('review-priority').textContent,/工作区阅读.*4 条.*2 条低分.*内容不完整.*2 条，其中 1 条建议.*补足上下文/)
+  const [first,second]=f.field('review-rows').children
+  assert.equal(first.children[1].textContent,'9 次')
+  assert.match(first.children[2].children[0].textContent,/均分 2.75 · 低分 2/)
+  assert.equal(second.children[2].textContent,'未评价')
+  assert.equal(second.children[2].childElementCount,0)
+  const row=f.mock.reviews.items[1]
+  f.mock.reviews={...emptyReviews(true),calls:5,failed:2,slow:2,items:[row]}
+  await f.press('reviews')
+  assert.match(f.field('review-priority').textContent,/终端.*失败 2 次/)
+  assert.match(f.field('review-rated').textContent,/0 条，暂无评分/)
+  f.mock.reviews={...f.mock.reviews,failed:0,items:[{...row,failed:0}]}
+  await f.press('reviews')
+  assert.match(f.field('review-priority').textContent,/终端.*2 次达到 5 秒/)
+  f.mock.reviews={...f.mock.reviews,slow:0,items:[{...row,failed:0,slow:0}]}
+  await f.press('reviews')
+  assert.equal(f.field('review-priority').hidden,true)
+})
+
+test('B29 独立草稿从生成、修改、完整预览到二次确认，保留普通反馈及本机已存草稿，不夹带诊断',async()=>{
+  const f=await prepare()
+  const personal='个人反馈草稿中的独立短语'
+  f.field('kind').value='interface';f.field('body').value=personal
+  f.field('version').checked=f.field('usage').checked=true
+  f.control.input(f.field('usage'))
+  await f.press('save')
+  f.mock.status={hasDraft:true}
+  f.mock.reviews=withReviews()
+  const before=f.calls.length
+  await f.press('review-page')
+  assert.ok(f.field('draft-actions').hidden && f.field('diagnostics').hidden)
+  for(const action of ['save','draft','clear','send'])await f.press(action)
+  await f.press('reviewDraft')
+  assert.equal(f.field('body').value,f.mock.letter.body)
+  assert.equal(f.field('review-subject').value,f.mock.letter.title)
+  assert.equal(f.field('review-detail').open,false)
+  const edit={title:'改进建议',body:'工具样本摘要。\n\n补充说明。'}
+  f.field('review-subject').value=edit.title
+  f.field('body').value=edit.body
+  f.control.input(f.field('body'))
+  f.mock.confirm=async()=>false
+  await f.press('reviewDraft')
+  assert.equal(f.field('body').value,edit.body)
+  f.mock.preview={kind:'feature',title:edit.title,body:'工具样本摘要。\n\n已脱敏。',markdown:'仅工具评价脱敏稿'}
+  await f.press('preview')
+  assert.deepEqual(f.calls.at(-1),{action:'preview',kind:'feature',...edit})
+  assert.ok(f.field('extra').hidden)
+  assert.equal(f.field('markdown').textContent,f.mock.preview.body)
+  await f.press('copy');await f.press('export')
+  assert.deepEqual(f.mock.copies,[f.mock.preview.markdown])
+  const sealed={kind:'feature',title:edit.title,body:f.mock.preview.body,digest:'已核对',accept:true}
+  assert.deepEqual(f.calls.at(-1),{action:'export',...sealed})
+  await f.press('send')
+  assert.ok(!f.calls.some(c=>c.action==='send'))
+  await f.press('edit')
+  assert.equal(f.field('body').value,edit.body)
+  assert.equal(f.control.back(),true)
+  assert.equal(f.field('body').value,personal)
+  assert.equal(f.field('kind').value,'interface')
+  assert.ok(f.field('version').checked && f.field('usage').checked)
+  await f.press('review-page')
+  assert.equal(f.field('body').value,edit.body)
+  await f.press('preview')
+  let count=0
+  f.mock.confirm=async details=>{count++;assert.match(details[0],/提交工具评价/);return true}
+  await f.press('send')
+  assert.equal(count,1)
+  assert.deepEqual(f.calls.filter(c=>c.action==='send'),[{action:'send',...sealed}])
+  const toolCalls=f.calls.slice(before)
+  assert.ok(!toolCalls.some(c=>['diagnostics','draft','clear','save','lookup'].includes(c.action)))
+  assert.ok(!JSON.stringify(toolCalls).includes(personal))
+  await f.press('edit')
+  assert.equal(f.field('body').value,personal)
+  assert.equal(f.field('kind').value,'interface')
+  assert.equal(f.field('restore').hidden,false)
+})
+
+test('B29 清除仅在确认后执行，保留开关、普通和临时草稿；离开反馈页清掉工具临时稿',async()=>{
+  const f=await prepare()
+  const personal=f.field('body').value
+  f.mock.reviews=withReviews()
+  await f.press('review-page');await f.press('reviewDraft')
+  f.field('body').value='我的工具改进建议'
+  f.control.input(f.field('body'))
+  f.mock.confirm=async()=>false
+  await f.press('clearReviews')
+  assert.equal(f.calls.at(-1).action,'reviewDraft')
+  f.mock.confirm=async()=>true
+  await f.press('clearReviews')
+  assert.deepEqual(f.calls.at(-1),{action:'clearReviews',accept:true})
+  assert.equal(f.field('review-rows').childElementCount,0)
+  assert.match(f.field('review-state').textContent,/已开启/)
+  assert.equal(f.field('body').value,'我的工具改进建议')
+  assert.ok(f.buttons.reviewDraft.disabled)
+  f.control.detach();f.control.mount(false);await idle()
+  assert.equal(f.field('body').value,personal)
+  await f.press('review-page')
+  assert.equal(f.field('body').value,'')
+  assert.equal(f.field('editor').hidden,true)
+  assert.ok(!f.calls.some(c=>['clear','save','send'].includes(c.action)))
+})
+
+test('B29 反馈联网关闭仍可离线导出；阻断、迟到或坏数据不复用上一次预览',async()=>{
+  const f=await prepare({connected:false})
+  f.mock.reviews=withReviews(false)
+  f.mock.preview={kind:'feature'}
+  await f.press('review-page');await f.press('reviewDraft');await f.press('preview')
+  assert.match(f.field('service').textContent,/反馈联网已关闭/)
+  await f.press('send');await f.press('export')
+  assert.equal(f.calls.at(-1).action,'export')
+  assert.ok(!f.calls.some(c=>c.action==='send'))
+  await f.press('edit')
+  f.mock.preview={kind:'feature',blocked:true}
+  await f.press('preview')
+  assert.ok(f.buttons.copy.disabled && f.buttons.export.disabled && f.buttons.send.disabled)
+  const g=await prepare()
+  const personal=g.field('body').value
+  g.mock.reviews={...emptyReviews(false),average:0}
+  await g.press('review-page')
+  assert.match(g.field('notice').textContent,/统计不完整/)
+  assert.equal(g.field('body').value,personal)
+  g.mock.reviews=withReviews()
+  await g.press('review-page')
+  const deferred=Promise.withResolvers()
+  g.mock.letter=deferred.promise
+  const read=g.press('reviewDraft')
+  g.control.detach()
+  deferred.resolve({kind:'feature',body:'迟到的草稿',title:'旧窗口'})
+  await read
+  g.control.mount(false);await idle()
+  assert.equal(g.field('body').value,personal)
+  assert.ok(!g.calls.some(c=>c.action==='send'))
+})
+
+test('B29 与 F03 正在保存时不抢写；N01 关闭不挡本机读写，过时回执不能覆盖新状态',async()=>{
+  const sidebar=fs.readFileSync(path.join(resources,'sidebar.js'),'utf8')
+  const start=sidebar.indexOf('request:args=>{'),end=sidebar.indexOf('},ask,toast',start)
+  assert.ok(start>0 && end>start)
+  const calls=[],changes=[],saves={pending:new Map(),patches:new Map(),version:4}
+  const request=vm.runInNewContext('('+sidebar.slice(start+8,end+1)+')',{
+    saves,rememberSetting:(...args)=>changes.push(args),call:(name,args)=>{
+      assert.equal(name,'studio_feedback')
+      const deferred=Promise.withResolvers()
+      calls.push({args,...deferred})
+      return deferred.promise
+    }
+  })
+  for(const key of ['revision-F03','revision-B29']){
+    saves.pending.set(key,{wanted:false})
+    for(const action of ['reviews','reviewToggle','reviewDraft','clearReviews']){
+      await assert.rejects(request({action}),/正在保存/)
+    }
+    saves.pending.clear()
+  }
+  assert.equal(calls.length,0)
+  saves.pending.set('revision-N01',{wanted:false})
+  await assert.rejects(request({action:'send'}),/正在保存/)
+  const first=request({action:'reviewToggle',enabled:true})
+  calls[0].resolve(withReviews(true));await first
+  assert.deepEqual(changes,[['revision-B29',true]])
+  const stale=request({action:'reviewToggle',enabled:false})
+  saves.patches.set('revision-B29',{version:++saves.version,saved:true})
+  calls[1].resolve(withReviews(false));await stale
+  assert.deepEqual(changes,[['revision-B29',true]])
+})
+
+test('B29 确认中离开页面不能授权采集，生成失败不覆盖已经编辑的临时稿',async()=>{
+  const f=await prepare()
+  f.mock.reviews=withReviews(false)
+  await f.press('review-page')
+  await f.press('reviewDraft')
+  f.field('body').value='我手写的局部修改'
+  f.control.input(f.field('body'))
+  f.mock.letter={kind:'other',title:'不应接收',body:'不应写入'}
+  await f.press('reviewDraft')
+  assert.match(f.field('notice').textContent,/未能生成/)
+  assert.equal(f.field('body').value,'我手写的局部修改')
+  const permission=Promise.withResolvers()
+  f.mock.confirm=()=>permission.promise
+  const pending=f.press('reviewToggle')
+  await idle()
+  f.control.detach()
+  permission.resolve(true)
+  await pending
+  assert.ok(!f.calls.some(c=>c.action==='reviewToggle'))
+})
+
+test('B29 读取异常不冒充零样本，旧表清空，可停用或确认清除，但不能生成报告',async()=>{
+  const f=await prepare()
+  f.mock.reviews=withReviews()
+  await f.press('review-page')
+  assert.equal(f.field('review-rows').childElementCount,2)
+  f.mock.reviews={...emptyReviews(true),unavailable:true,notice:'无法读取合成统计。'}
+  await f.press('reviews')
+  assert.equal(f.field('review-measured').textContent,'')
+  assert.equal(f.field('review-rated').textContent,'')
+  assert.equal(f.field('review-rows').childElementCount,0)
+  assert.equal(f.field('review-priority').textContent,'无法读取合成统计。')
+  assert.equal(f.buttons.reviewDraft.disabled,true)
+  await f.press('reviewDraft')
+  assert.equal(f.calls.at(-1).action,'reviews')
+  assert.equal(f.buttons.reviewToggle.disabled,false)
+  await f.press('reviewToggle')
+  assert.deepEqual(f.calls.at(-1),{action:'reviewToggle',enabled:false})
+  assert.equal(f.buttons.clearReviews.disabled,false)
+  await f.press('clearReviews')
+  assert.deepEqual(f.calls.at(-1),{action:'clearReviews',accept:true})
+  assert.match(f.field('review-measured').textContent,/没有工具调用样本/)
 })
