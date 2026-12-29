@@ -1,0 +1,325 @@
+diff --git a/codex-rs/core/src/context/world_state/top_level_tools.rs b/codex-rs/core/src/context/world_state/top_level_tools.rs
+--- a/codex-rs/core/src/context/world_state/top_level_tools.rs
++++ b/codex-rs/core/src/context/world_state/top_level_tools.rs
+@@ -51,6 +51,7 @@
+     metrics: Option<Arc<dyn ExtensionMetrics>>,
+     /// Whether this captured step uses granular exec catalog updates.
+     incremental_exec_tools: bool,
++    pub(crate) studio_exec_updates: bool,
+     /// Diffable entries for the current CodeModeOnly catalog; absent in other tool modes.
+     exec_definitions: Option<Arc<ExecDefinitions>>,
+ }
+@@ -107,6 +108,7 @@
+             hashes,
+             metrics,
+             incremental_exec_tools: false,
++            studio_exec_updates: false,
+             exec_definitions: None,
+         })
+     }
+@@ -206,13 +208,10 @@
+         let mut updates = self.render_declaration_updates(previous, manages_exec);
+         self.append_removed_tools(previous, &mut updates);
+         let snapshot = if self.incremental_exec_tools {
+-            let exec_helpers = exec_catalog.map(|(_, _, definitions)| {
+-                WorldStateHash::from_json(&Value::String(definitions.helper_signatures.clone()))
+-            });
+-            let exec = self.append_exec_updates(
++            let (exec, exec_helpers) = self.append_exec_updates(
+                 previous,
+                 previous_exec,
+-                previous_exec_helpers == exec_helpers.as_ref(),
++                previous_exec_helpers,
+                 exec_catalog,
+                 &mut updates,
+             );
+@@ -381,18 +380,43 @@
+         }
+     }
+
++    // 只核对本次生成的声明，不读历史正文。逐项核对末尾的完整目录，剩下的是
++    // 说明模板、辅助方法及共享类型；连同语法和其余声明字段一起参与比较。
++    fn studio_exec_shell(
++        declaration: &Value,
++        definitions: &ExecDefinitions,
++    ) -> Option<WorldStateHash> {
++        let mut prefix = declaration.get("description")?.as_str()?;
++        for entry in definitions.entries.iter().rev() {
++            if entry.key.is_empty() || entry.description.is_empty() {
++                return None;
++            }
++            prefix = prefix.strip_suffix(entry.description.as_str())?;
++            if !prefix.is_empty() {
++                prefix = prefix.strip_suffix("\n\n")?;
++            }
++        }
++        let fields = declaration.as_object()?.iter()
++            .filter(|(key, _)| key.as_str() != "description")
++            .collect::<BTreeMap<_, _>>();
++        Some(WorldStateHash::from_json(&serde_json::json!([
++            "studio-exec-v1", fields, prefix, &definitions.helper_signatures
++        ])))
++    }
++
+     /// Append exec catalog updates and return the matching comparison snapshot.
+     fn append_exec_updates(
+         &self,
+         previous: Option<&BTreeMap<String, WorldStateHash>>,
+         previous_exec: Option<&BTreeMap<String, WorldStateHash>>,
+-        helper_signatures_unchanged: bool,
++        previous_exec_helpers: Option<&WorldStateHash>,
+         exec_catalog: Option<(&Value, &Value, &ExecDefinitions)>,
+         updates: &mut Vec<WorldStateUpdate>,
+-    ) -> BTreeMap<String, WorldStateHash> {
++    ) -> (BTreeMap<String, WorldStateHash>, Option<WorldStateHash>) {
+         // Retain entry hashes while functions.exec is not advertised.
+         // When it returns, send the full current catalog and withdraw removed entries.
+         let mut exec = BTreeMap::new();
++        let mut exec_helpers = None;
+         if let Some((namespace, declaration, definitions)) = exec_catalog {
+             let entries = &definitions.entries;
+             exec = entries
+@@ -404,6 +428,43 @@
+                     )
+                 })
+                 .collect();
++            let helper_signatures_unchanged = if self.studio_exec_updates {
++                // 仍只落原生摘要。用同一份外壳校验上次完整声明和逐项摘要是否成套；
++                // 无基线、键冲突或外壳变动都回到原生整表发送。
++                let shell = Self::studio_exec_shell(declaration, definitions);
++                let stamp = |tools: &BTreeMap<String, WorldStateHash>,
++                             items: &BTreeMap<String, WorldStateHash>| {
++                    let value = serde_json::to_string(&(
++                        shell.as_ref()?,
++                        tools.get(DEFAULT_FUNCTION_NAMESPACE)?,
++                        tools.get("functions.exec")?,
++                        items,
++                    ))
++                    .ok()?;
++                    Some(WorldStateHash::from_text(&value))
++                };
++                if exec.len() == entries.len() {
++                    exec_helpers = stamp(&self.hashes, &exec);
++                }
++                exec_helpers.is_some()
++                    && previous_exec_helpers.is_some()
++                    && previous.zip(previous_exec).is_some_and(|(tools, items)| {
++                        let namespace = DEFAULT_FUNCTION_NAMESPACE;
++                        if tools.get(namespace) != self.hashes.get(namespace) {
++                            return false;
++                        }
++                        if tools.get("functions.exec") == self.hashes.get("functions.exec") {
++                            items == &exec && previous_exec_helpers == exec_helpers.as_ref()
++                        } else {
++                            items != &exec && previous_exec_helpers == stamp(tools, items).as_ref()
++                        }
++                    })
++            } else {
++                exec_helpers = Some(WorldStateHash::from_json(&Value::String(
++                    definitions.helper_signatures.clone(),
++                )));
++                previous_exec_helpers == exec_helpers.as_ref()
++            };
+             if let Some(previous_exec) = previous_exec
+                 && helper_signatures_unchanged
+             {
+@@ -446,7 +507,7 @@
+                 if previous_exec.is_none()
+                     && previous_tools.get("functions.exec") == self.hashes.get("functions.exec")
+                 {
+-                    return exec;
++                    return (exec, exec_helpers);
+                 }
+                 if previous_exec.is_some() {
+                     record_changed_tool_metrics(
+@@ -493,7 +554,7 @@
+         } else if let Some(previous) = previous_exec {
+             exec = previous.clone();
+         }
+-        exec
++        (exec, exec_helpers)
+     }
+ }
+
+diff --git a/codex-rs/core/src/context/world_state/top_level_tools_tests.rs b/codex-rs/core/src/context/world_state/top_level_tools_tests.rs
+--- a/codex-rs/core/src/context/world_state/top_level_tools_tests.rs
++++ b/codex-rs/core/src/context/world_state/top_level_tools_tests.rs
+@@ -773,6 +773,70 @@
+ }
+
+ #[test]
++fn studio_exec_reuses_only_a_matching_catalog() {
++    use PreviousSectionState::{Absent, Known, Unknown};
++    let build = |shell: &str, grammar: &str, items: &[(&str, &str)]| {
++        let mut body = shell.to_string();
++        let mut entries = Vec::new();
++        for (name, description) in items {
++            body.push_str(&format!("\n\n{description}"));
++            entries.push(ExecDefinition {
++                key: format!("Tool: tools.{name}"),
++                description: description.to_string(),
++            });
++        }
++        let mut state = TopLevelToolsState::new(
++            Default::default(), vec![exec_declaration(&body, grammar)], None,
++        ).unwrap().with_incremental_exec_tools(Some(make_exec_definitions(entries)));
++        state.studio_exec_updates = true;
++        state
++    };
++    let before = build("说明", "语法", &[("a", "不变"), ("b", "旧"), ("c", "撤回")]);
++    let items = [("a", "不变"), ("b", "新"), ("d", "新增")];
++    let now = build("说明", "语法", &items);
++    let (base, initial) = before.render_diff(Absent);
++    assert_eq!(merge_world_state_updates(initial), vec![item(before.definitions.clone())]);
++    let base: TopLevelToolsSnapshot =
++        serde_json::from_value(serde_json::to_value(base.unwrap()).unwrap()).unwrap();
++    let (next, updates) = now.render_diff(Known(&base));
++    let entries = &now.exec_definitions.as_ref().unwrap().entries;
++    assert_eq!(merge_world_state_updates(updates), vec![
++        ContextualUserFragment::into(render_exec_update(
++            &[&entries[1], &entries[2]], &now.messages.exec_tools_update_hint,
++        )),
++        ContextualUserFragment::into(RemovedExecDefinitions {
++            header: now.messages.exec_tools_removed_definitions_header.clone(),
++            names: vec!["Tool: tools.c".to_string()],
++        }),
++    ]);
++    let next = next.unwrap();
++    assert!(now.render_diff(Known(&next)).1.is_empty());
++    let mut broken = next.clone();
++    let mut missing = next.clone();
++    if let TopLevelToolsSnapshot::WithExec { exec, .. } = &mut broken {
++        exec.clear();
++    }
++    if let TopLevelToolsSnapshot::WithExec { tools, .. } = &mut missing {
++        tools.remove("functions.exec");
++    }
++    let template = build("新说明", "语法", &items);
++    let grammar = build("说明", "新语法", &items);
++    for (state, previous) in [
++        (&now, Unknown), (&now, Known(&broken)), (&now, Known(&missing)),
++        (&template, Known(&next)), (&grammar, Known(&next)),
++    ] {
++        let (restored, updates) = state.render_diff(previous);
++        assert!(merge_world_state_updates(updates).contains(&item(state.definitions.clone())));
++        assert!(state.render_diff(Known(&restored.unwrap())).1.is_empty());
++    }
++    // 关闭再开启时，已存在完全相同的整表可直接沿用。
++    let off = TopLevelToolsState::new(Default::default(), now.definitions.clone(), None).unwrap();
++    let (ordinary, updates) = off.render_diff(Known(&next));
++    assert!(updates.is_empty());
++    assert!(now.render_diff(Known(&ordinary.unwrap())).1.is_empty());
++}
++
++#[test]
+ fn resumed_exec_refreshes_only_when_the_catalog_format_changes() {
+     let build = |format| {
+         let (description, definitions) =
+diff --git a/codex-rs/core/src/session/mod.rs b/codex-rs/core/src/session/mod.rs
+--- a/codex-rs/core/src/session/mod.rs
++++ b/codex-rs/core/src/session/mod.rs
+@@ -4800,8 +4800,9 @@
+                 settings = Arc::new(inherited_settings);
+             }
+         }
++        let extension_data = codex_extension_api::ExtensionData::new(turn_context.sub_id.clone());
+         let (dynamic_tools, ratings, proposal) = crate::studio_compact::with_recall(
+-            &turn_context, self.thread_id(), self.dynamic_tools().await,
++            &turn_context, self.thread_id(), self.dynamic_tools().await, &extension_data,
+         );
+         let token_budget = token_budget::resolve_token_budget(
+             turn_context.configured_token_budget.as_ref(),
+@@ -4854,8 +4855,6 @@
+             if discovery_recovered {
+                 self.mark_mcp_runtime_dirty(McpRefreshReason::ExecutorCapabilityDiscoveryRecovered);
+             }
+-            let extension_data =
+-                codex_extension_api::ExtensionData::new(turn_context.sub_id.clone());
+             extension_data.insert(extension_metrics::from_session_telemetry(
+                 session_telemetry.clone(),
+             ));
+diff --git a/codex-rs/core/src/session/world_state.rs b/codex-rs/core/src/session/world_state.rs
+--- a/codex-rs/core/src/session/world_state.rs
++++ b/codex-rs/core/src/session/world_state.rs
+@@ -255,6 +255,9 @@
+             )?;
+             if let Some(entries) = step_context.tool_router.exec_definitions() {
+                 top_level = top_level.with_incremental_exec_tools(Some(entries));
++                // 已显式启用上游功能时仍用它原来的摘要和重放规则。
++                top_level.studio_exec_updates =
++                    !turn_context.config.features.enabled(Feature::IncrementalExecTools);
+             }
+             world_state.add_section(top_level);
+         }
+diff --git a/codex-rs/core/src/studio_compact.rs b/codex-rs/core/src/studio_compact.rs
+--- a/codex-rs/core/src/studio_compact.rs
++++ b/codex-rs/core/src/studio_compact.rs
+@@ -57,13 +57,20 @@
+         && std::env::var_os("CODEX_STUDIO_LIVE_COMPACT").as_deref()==Some(std::ffi::OsStr::new("1"))
+ }
+
++// 复用本步已读的 Studio 设置，不跨步缓存，也不改上游功能开关。
++pub(crate) struct IncrementalExec;
++
+ // 只加入当前进程的工具路由，不写进持久化的会话工具清单。
+ pub(crate) fn with_recall(
+     t: &TurnContext,
+     thread: codex_protocol::ThreadId,
+     tools: Arc<[DynamicToolSpec]>,
++    step: &codex_extension_api::ExtensionData,
+ ) -> (Arc<[DynamicToolSpec]>, Option<Arc<crate::studio_ratings::Ledger>>, Option<crate::studio_edits::proposal::Offer>) {
+     let cfg = crate::studio_usage::options().unwrap_or(Value::Null);
++    if crate::studio_swarm::enabled() && crate::studio_usage::revision(&cfg, "B30") {
++        step.insert(IncrementalExec);
++    }
+     let enabled = |key: &str| cfg.is_object() && cfg.get(key).is_none_or(|x| x == true);
+     let archive = active(t);
+     let extra = crate::studio_background::spec(t, &cfg);
+diff --git a/codex-rs/core/src/tools/registry.rs b/codex-rs/core/src/tools/registry.rs
+--- a/codex-rs/core/src/tools/registry.rs
++++ b/codex-rs/core/src/tools/registry.rs
+@@ -457,6 +457,7 @@
+ #[derive(Default)]
+ pub struct ToolRegistry {
+     tools: IndexMap<ToolName, RegisteredTool>,
++    pub(super) studio_exec_updates: bool,
+     functions_namespace_function_prefixes: FunctionsNamespaceFunctionPrefixes,
+     first_collision: Option<ToolName>,
+     pub(crate) tool_policy: Arc<ToolPolicy>,
+diff --git a/codex-rs/core/src/tools/spec_plan.rs b/codex-rs/core/src/tools/spec_plan.rs
+--- a/codex-rs/core/src/tools/spec_plan.rs
++++ b/codex-rs/core/src/tools/spec_plan.rs
+@@ -200,6 +200,9 @@
+         wait_agent_timeouts: wait_agent_timeout_options(turn_context),
+     };
+     let mut registry = ToolRegistry::with_tool_policy(Arc::clone(&tool_policy));
++    registry.studio_exec_updates = step_store
++        .get::<crate::studio_compact::IncrementalExec>()
++        .is_some();
+     add_core_tool_sources(&context, &mut registry);
+
+     let registered_mcp_tools = session.services.mcp_handler_cache.append_mcp_tools(
+@@ -1242,11 +1245,20 @@
+         } else {
+             codex_code_mode::ImageDetailVisibility::Visible
+         };
+-    let features = &turn_context.config.features;
++    let config = &turn_context.config;
++    let features = &config.features;
++    let flag = Feature::IncrementalExecTools;
++    // 仅补足上游未配置的默认值；混合模式可能裁掉部分工具，不能据此推断撤回。
+     let incremental_exec_enabled = model_info.use_responses_lite
+         && features.enabled(Feature::IncrementalTools)
+-        && features.enabled(Feature::IncrementalExecTools)
+-        && tool_mode == ToolMode::CodeModeOnly;
++        && tool_mode == ToolMode::CodeModeOnly
++        && (features.enabled(flag)
++            || (registry.studio_exec_updates
++                && features.required_value(flag).is_none()
++                && !config.runtime_feature_defaults.contains_key(&flag)
++                && !config.config_layer_stack.layers_high_to_low().any(|layer| {
++                    layer.config.get("features").and_then(|f| f.get(flag.key())).is_some()
++                })));
+     let catalog_format = if model_info
+         .code_mode_all_tools_schema
+         .unwrap_or_else(|| features.enabled(Feature::CodeModeAllToolsSchema))
