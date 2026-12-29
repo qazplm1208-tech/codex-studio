@@ -28,9 +28,9 @@ pub(super) struct Browser {
     name: String,
 }
 impl Browser {
-    pub fn open(raw: &str, check: &impl Fn() -> Res<()>) -> Res<Self> {
+    pub fn open(raw: &str, check: &impl Fn() -> Res<()>, reclaim: bool) -> Res<Self> {
         let url = address(raw)?;
-        let mut pipe = Pipe::new()?;
+        let mut pipe = Pipe::new(reclaim)?;
         check()?;
         // 临时浏览器没有用户的站点授权。显式拒绝网页经权限接口访问剪贴板、设备和通知。
         for name in [
@@ -179,7 +179,7 @@ mod real {
             let page = "<html><head><meta charset=utf-8></head><body><button onclick='document.title=123'>检查</button></body></html>";
             write!(client,"HTTP/1.1 200 OK\r\nContent-Type:text/html\r\nContent-Length:{}\r\nConnection:close\r\n\r\n{page}",page.len()).unwrap();
         });
-        let mut b = Browser::open(&url, &|| Ok(())).unwrap();
+        let mut b = Browser::open(&url, &|| Ok(()), false).unwrap();
         reply.join().unwrap();
         let limit = Instant::now() + Duration::from_secs(3);
         let first = b.inspect(limit, &|| Ok(())).unwrap();

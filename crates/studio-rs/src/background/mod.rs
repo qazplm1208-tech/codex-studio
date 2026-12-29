@@ -3,6 +3,7 @@ pub(crate) mod authorization;
 mod browser;
 mod native;
 mod pipe;
+mod profile;
 mod protocol;
 mod snapshot;
 mod targets;
@@ -10,6 +11,7 @@ mod targets;
 use crate::{App, Res, V, hex_id, id, json, string};
 use browser::Browser;
 use native::Desktop;
+pub use profile::own_profile;
 use protocol::{Args, Request};
 use snapshot::Last;
 use std::io::{BufRead, Read, Write};
@@ -87,7 +89,11 @@ impl Slot {
         if web && act == "open" {
             // 总是新建隔离配置，前一个实例先释放。不因网页请求自行打开第二个窗口。
             *self = Slot::default();
-            let browser = Browser::open(args.url.as_deref().unwrap(), &check)?;
+            let browser = Browser::open(
+                args.url.as_deref().unwrap(),
+                &check,
+                crate::revisions::enabled(ctx, "B22"),
+            )?;
             self.web = Some((browser, authorization::web_lease(ctx, session)?));
         }
         let until = Instant::now()

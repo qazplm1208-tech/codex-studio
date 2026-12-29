@@ -203,6 +203,9 @@ fn cli() -> Res<()> {
         println!("Codex Studio {VERSION}");
         return Ok(());
     }
+    if args.len() == 1 && args[0] == "--studio-web-owner" {
+        return codex_studio_runtime::background::own_profile();
+    }
     let app = App::discover()?;
     if args.len() == 1 && args[0] == "background" {
         return codex_studio_runtime::background::serve(&app);

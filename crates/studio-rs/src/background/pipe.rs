@@ -1,5 +1,6 @@
 //! 通过两条只给本次 Edge 子进程继承的匿名管道通信。不枚举、连接或复用日常浏览器。
 //! 先挂入独立作业对象再恢复主线程。父进程退出或取消时，一并回收本次浏览器进程树。
+use super::profile::Profile;
 use crate::{Res, V, json, plain, wide};
 use std::ffi::c_void;
 use std::fs::File;
@@ -10,7 +11,6 @@ use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 use std::sync::mpsc::{Receiver, sync_channel};
 use std::time::{Duration, Instant};
-use tempfile::TempDir;
 use windows_sys::Win32::Foundation::{
     HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation, WAIT_OBJECT_0,
 };
@@ -120,22 +120,7 @@ fn environment(profile: &Path) -> Res<Vec<u16>> {
     result.push(0);
     Ok(result)
 }
-fn start(exe: &Path, profile: &Path, handles: [HANDLE; 2]) -> Res<(OwnedHandle, OwnedHandle)> {
-    let path = exe.to_str().ok_or("浏览器路径无效。")?;
-    let env = environment(profile)?;
-    let data_dir = profile.join("edge");
-    let home = data_dir.to_str().ok_or("临时目录路径无效。")?;
-    if [path, home]
-        .iter()
-        .any(|x| x.contains('"') || x.chars().any(char::is_control))
-    {
-        return Err("本机路径含非法字符。".into());
-    }
-    let line = format!(
-        "\"{path}\" --headless=new --enable-automation --edge-skip-compat-layer-relaunch --inprivate --no-first-run --no-default-browser-check --disable-extensions --disable-background-networking --disable-sync --disable-component-update --disable-notifications --disable-default-apps --disable-background-mode --mute-audio --window-size=1280,800 --remote-debugging-pipe --remote-debugging-io-pipes={},{} \"--user-data-dir={home}\" about:blank",
-        handles[0] as usize, handles[1] as usize
-    );
-    let mut cmd = wide(line);
+pub(super) fn new_job() -> Res<OwnedHandle> {
     unsafe {
         let job = CreateJobObjectW(null(), null());
         if job.is_null() {
@@ -153,14 +138,66 @@ fn start(exe: &Path, profile: &Path, handles: [HANDLE; 2]) -> Res<(OwnedHandle, 
         {
             return Err(os("无法启用浏览器退出回收"));
         }
+        Ok(job)
+    }
+}
+pub(super) fn idle(job: &OwnedHandle, wait: Duration) -> bool {
+    let stop = Instant::now() + wait;
+    loop {
+        let mut info = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
+        if unsafe {
+            QueryInformationJobObject(
+                job.as_raw_handle(),
+                JobObjectBasicAccountingInformation,
+                (&mut info as *mut JOBOBJECT_BASIC_ACCOUNTING_INFORMATION).cast(),
+                size_of_val(&info) as u32,
+                null_mut(),
+            )
+        } == 0
+        {
+            return false;
+        }
+        if info.ActiveProcesses == 0 {
+            return true;
+        }
+        if Instant::now() >= stop {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+fn start(
+    exe: &Path,
+    profile: &Path,
+    handles: [HANDLE; 2],
+    job: &OwnedHandle,
+    reclaim: bool,
+) -> Res<OwnedHandle> {
+    let path = exe.to_str().ok_or("浏览器路径无效。")?;
+    let env = environment(profile)?;
+    let data_dir = profile.join("edge");
+    let home = data_dir.to_str().ok_or("临时目录路径无效。")?;
+    if [path, home]
+        .iter()
+        .any(|x| x.contains('"') || x.chars().any(char::is_control))
+    {
+        return Err("本机路径含非法字符。".into());
+    }
+    let line = format!(
+        "\"{path}\" --headless=new --enable-automation --edge-skip-compat-layer-relaunch --inprivate --no-first-run --no-default-browser-check --disable-extensions --disable-background-networking --disable-sync --disable-component-update --disable-notifications --disable-default-apps --disable-background-mode --mute-audio --window-size=1280,800 --remote-debugging-pipe --remote-debugging-io-pipes={},{} \"--user-data-dir={home}\" about:blank",
+        handles[0] as usize, handles[1] as usize
+    );
+    let mut cmd = wide(line);
+    unsafe {
         let mut size = 0usize;
-        InitializeProcThreadAttributeList(null_mut(), 1, 0, &mut size);
+        let count = if reclaim { 2 } else { 1 };
+        InitializeProcThreadAttributeList(null_mut(), count, 0, &mut size);
         if size == 0 || size > 65536 {
             return Err(os("无法确定进程属性容量"));
         }
         let mut data = vec![0usize; size.div_ceil(size_of::<usize>())];
         let attrs = data.as_mut_ptr() as LPPROC_THREAD_ATTRIBUTE_LIST;
-        if InitializeProcThreadAttributeList(attrs, 1, 0, &mut size) == 0 {
+        if InitializeProcThreadAttributeList(attrs, count, 0, &mut size) == 0 {
             return Err(os("无法初始化进程属性"));
         }
         let _list = AttrList(attrs);
@@ -175,6 +212,21 @@ fn start(exe: &Path, profile: &Path, handles: [HANDLE; 2]) -> Res<(OwnedHandle, 
         ) == 0
         {
             return Err(os("无法隔离浏览器继承的管道"));
+        }
+        // 新会话在创建进程时就入作业，消除宿主在创建与挂接之间退出的空档。
+        let jobs = [job.as_raw_handle()];
+        if reclaim
+            && UpdateProcThreadAttribute(
+                attrs,
+                0,
+                PROC_THREAD_ATTRIBUTE_JOB_LIST as usize,
+                jobs.as_ptr().cast(),
+                size_of_val(&jobs),
+                null_mut(),
+                null(),
+            ) == 0
+        {
+            return Err(os("无法绑定浏览器作业"));
         }
         let mut startup: STARTUPINFOEXW = zeroed();
         startup.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
@@ -202,14 +254,14 @@ fn start(exe: &Path, profile: &Path, handles: [HANDLE; 2]) -> Res<(OwnedHandle, 
         }
         let process = own(pi.hProcess);
         let thread = own(pi.hThread);
-        if AssignProcessToJobObject(job.as_raw_handle(), process.as_raw_handle()) == 0
+        if (!reclaim && AssignProcessToJobObject(job.as_raw_handle(), process.as_raw_handle()) == 0)
             || ResumeThread(thread.as_raw_handle()) == u32::MAX
         {
             let why = os("无法在独立作业中运行 Edge");
             TerminateProcess(process.as_raw_handle(), 1);
             return Err(why);
         }
-        Ok((job, process))
+        Ok(process)
     }
 }
 pub(super) struct Pipe {
@@ -219,18 +271,21 @@ pub(super) struct Pipe {
     input: Receiver<V>,
     serial: u64,
     pub session: String,
-    _profile: TempDir,
+    _profile: Profile,
 }
 impl Pipe {
-    pub fn new() -> Res<Self> {
+    pub fn new(reclaim: bool) -> Res<Self> {
         let exe = program().ok_or("找不到系统安装的 Edge。不会接管现有浏览器。")?;
-        let profile = tempfile::Builder::new()
-            .prefix("StudioWeb-")
-            .tempdir()
-            .map_err(|_| "无法创建隔离浏览器临时目录。")?;
+        let (profile, job) = Profile::open(reclaim)?;
         let (out, r) = ends(true)?;
         let (input, w) = ends(false)?;
-        let (job, process) = start(&exe, profile.path(), [r.as_raw_handle(), w.as_raw_handle()])?;
+        let process = start(
+            &exe,
+            profile.path(),
+            [r.as_raw_handle(), w.as_raw_handle()],
+            &job,
+            reclaim,
+        )?;
         drop(r);
         drop(w);
         let (tx, rx) = sync_channel(32);
@@ -353,22 +408,8 @@ impl Drop for Pipe {
                 WaitForSingleObject(self.process.as_raw_handle(), 1200);
             }
             // 浏览器主进程退出时，网络和缓存子进程可能尚未释放临时配置中的文件。
-            let stop = Instant::now() + Duration::from_millis(950);
-            let mut info: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION = zeroed();
-            while QueryInformationJobObject(
-                self.job.as_raw_handle(),
-                JobObjectBasicAccountingInformation,
-                (&mut info as *mut JOBOBJECT_BASIC_ACCOUNTING_INFORMATION).cast(),
-                size_of_val(&info) as u32,
-                null_mut(),
-            ) != 0
-                && info.ActiveProcesses > 0
-            {
-                if Instant::now() >= stop {
-                    TerminateJobObject(self.job.as_raw_handle(), 1);
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(20));
+            if !idle(&self.job, Duration::from_millis(950)) {
+                TerminateJobObject(self.job.as_raw_handle(), 1);
             }
         }
     }
@@ -378,7 +419,7 @@ mod tests {
     #[test]
     #[ignore = "只启动带有隔离临时目录的无界面 Edge，确认双管道收发和回收。"]
     fn headless_pipe() {
-        let mut client = super::Pipe::new().unwrap();
+        let mut client = super::Pipe::new(false).unwrap();
         let path = client._profile.path().to_owned();
         assert!(
             client.call("Page.getFrameTree", crate::json!({})).unwrap()["frameTree"]["frame"]["url"]
