@@ -163,6 +163,13 @@ const CATALOG: &[Entry] = &[
         restart: false,
     },
     Entry {
+        id: "B25",
+        default_on: true,
+        title: "中文读取乱码校正",
+        description: "本机受限 PowerShell 读取 UTF-8 文件却按中文代码页输出时，尝试校正模型看到的文字。已被替换成问号的字符不能还原。",
+        restart: false,
+    },
+    Entry {
         id: "B03",
         default_on: true,
         title: "工作区原页复用",
@@ -306,6 +313,7 @@ fn effect(item: &Entry) -> &'static str {
         "B22" => "下次打开独立后台网页时生效，已打开的会话不受影响。",
         "B23" => "下次归档新结果时生效。关闭后，超出容量的整批新结果保留全文。",
         "B24" => "需开启归档和去重。下次读取生效，已发结果和原文回读不变。",
+        "B25" => "需开启 B17。下次执行读取命令时生效，不改变系统或终端编码。",
         _ => "下次打开相关页面时生效。",
     }
 }
@@ -443,10 +451,11 @@ mod tests {
         assert_eq!(update("F03", false)["feedbackEntry"], "");
         let shown = update("F03", true);
         assert_eq!(shown["feedbackEntry"], crate::page::feedback_entry(false));
-        assert_eq!(shown["items"].as_array().unwrap().len(), 33);
+        assert_eq!(shown["items"].as_array().unwrap().len(), 34);
         let html = controls();
         for id in [
-            "B14", "B15", "B16", "B17", "B18", "B19", "B20", "B21", "B22", "B23", "B24", "F07",
+            "B14", "B15", "B16", "B17", "B18", "B19", "B20", "B21", "B22", "B23", "B24",
+            "B25", "F07",
         ] {
             assert_eq!(html.matches(&format!(r#"id="revision-{id}""#)).count(), 1);
             assert!(html.contains(&format!("{id} · {}", entry(id).unwrap().title)));

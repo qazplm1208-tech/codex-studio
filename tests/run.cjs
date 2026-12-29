@@ -39,7 +39,10 @@ function main(){
  test('background-profiles')
  test('archive-pressure')
  test('visible-overlap')
- for(const flags of [[],['--custom']])test('overlap-wire',...flags)
+ for(const flags of [[],['--custom']]){
+   test('overlap-wire',...flags)
+   test('windows-read-encoding',...flags)
+ }
  for(const flags of [[],['--custom']])test('workspace-hygiene',...flags)
  for(const flag of ['--official','--custom'])test('compact-semantics',flag)
  if(args.includes('--with-c19')||env.STUDIO_C19_ROOT){
