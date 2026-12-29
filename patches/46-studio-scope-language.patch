@@ -1,0 +1,548 @@
+diff --git a/codex-rs/core/src/studio_edits.rs b/codex-rs/core/src/studio_edits.rs
+--- a/codex-rs/core/src/studio_edits.rs
++++ b/codex-rs/core/src/studio_edits.rs
+@@ -18,7 +18,7 @@
+ use codex_utils_path_uri::PathUri;
+ use protect::{Conflict, Protected, Stamp, stamp};
+ use repository::Revision;
+-use scope::{Instructions, Scope, normalized, relative};
++use scope::{Instructions, Scope, diagnostic, literal, normalized, refusal, relative, spelling, suggestion};
+ use std::collections::{HashMap, HashSet};
+ use std::sync::Arc;
+ use store::Store;
+@@ -144,54 +144,62 @@
+ }
+
+ fn blocked(path: &str, reason: &str) -> String {
+-    format!("改动保护：{path} {reason}。这次补丁未写入，可继续其他已允许的改动或只读检查。")
++    refusal(&format!("{} {reason}。这次补丁未写入。", diagnostic(path)))
++}
++
++// 回调已给出指引时不重复添加；真正执行中发生的变化也要让模型说明原因。
++pub(crate) fn finish_rejection(mut message: String) -> String {
++    if !message.contains(scope::NOTICE) { message.push_str(scope::NOTICE); }
++    message
+ }
+
+ async fn lock(session: &Session, turn: &TurnContext) -> Result<Option<OwnedMutexGuard<State>>, String> {
+     if !crate::studio_swarm::enabled() { return Ok(None); }
+     let state = Arc::clone(tree(session)).lock_owned().await;
+     if state.turn.is_empty() {
+-        return Err("改动保护：未取得根任务的写入边界。可继续只读检查。".into());
++        return Err(refusal("未取得根任务的写入边界，可继续只读检查。"));
+     }
+     if !state.enabled { return Ok(None); }
+     if state.config_error {
+-        return Err("改动保护：本机保护设置无法核验，未执行写入。可继续只读检查。".into());
++        return Err(refusal("本机保护设置无法核验，未执行写入。"));
+     }
+     if state.turn != turn.root_turn_id() {
+-        return Err("改动保护：本次操作不属于当前根任务，未执行写入。可继续只读检查。".into());
++        return Err(refusal("本次操作不属于当前根任务，未执行写入。"));
+     }
+     if state.damaged {
+-        return Err("改动保护：已登记的项目范围无法安全恢复，未执行写入。请用户重新确认范围，可继续只读检查。".into());
++        return Err(refusal("已登记的项目范围无法安全恢复，未执行写入。请用户重新确认范围。"));
+     }
+     Ok(Some(state))
+ }
+
+ impl State {
+-    fn path(&self, uri: &PathUri) -> Result<String, String> {
++    fn path(&self, uri: &PathUri) -> Result<(String, String), String> {
+         let full = uri.inferred_native_path_string();
+-        let Some(path) = relative(&self.root, &full) else {
++        let Some(name) = spelling(&self.root, &full) else {
+             return Err(blocked(&full, "不在所选项目内，或路径无法可靠定位"));
+         };
++        let path = name.to_ascii_lowercase();
+         if path.split('/').any(|p| matches!(p, ".git" | "edit-scope-v1")) {
+-            return Err(blocked(&path, "属于仓库内部状态或权限记录"));
++            return Err(blocked(&name, "属于仓库内部状态或权限记录"));
+         }
+         if !self.scope.allows(&path) {
+-            return Err(blocked(&path, &format!("超出用户限定范围；如确需修改，须由用户明确说“扩大范围：{path}”")));
+-        }
+-        Ok(path)
++            let tip = suggestion(literal(&name).map(|p| format!("扩大范围：{p}")));
++            return Err(blocked(&name, &format!("超出用户限定范围{tip}")));
++        }
++        Ok((path, name))
+     }
+
+     fn paths(&self, request: &ApplyPatchRequest) -> Result<(), String> {
+-        let mut touched = HashSet::new();
++        let mut touched = HashMap::new();
+         for path in &request.file_paths {
+-            let name = self.path(path)?;
+-            if !touched.insert(name.clone()) {
++            let (key, name) = self.path(path)?;
++            if let Some(name) = touched.insert(key, name) {
+                 return Err(blocked(&name, "同时是多个操作的源或目标，请拆成无冲突的补丁"));
+             }
+         }
+-        for path in &touched {
+-            if path.match_indices('/').any(|(i,_)| touched.contains(&path[..i])) {
+-                return Err(blocked(path, "与同一补丁中的文件和目录位置冲突"));
++        for (path, name) in &touched {
++            if path.match_indices('/').any(|(i,_)| touched.contains_key(&path[..i])) {
++                return Err(blocked(name, "与同一补丁中的文件和目录位置冲突"));
+             }
+         }
+         Ok(())
+@@ -225,7 +233,7 @@
+         HashMap::new()
+     } else {
+         repository::inspect(attempt, &req.file_paths, &state.root).await.map_err(|_| {
+-            let name = req.file_paths.first().and_then(|p| state.path(p).ok())
++            let name = req.file_paths.first().and_then(|p| state.path(p).ok()).map(|(_, name)| name)
+                 .unwrap_or_else(|| "本次目标".to_owned());
+             ToolError::Rejected(blocked(&name, "无法可靠核对 Git 索引与 HEAD，未将异常当作干净工作区"))
+         })?
+@@ -234,13 +242,14 @@
+     let mut symbols = Vec::new();
+     let mut blobs = repository::Batch::default();
+     for (uri, change) in req.action.changes() {
+-        let key = state.path(uri).map_err(ToolError::Rejected)?;
++        let (key, name) = state.path(uri).map_err(ToolError::Rejected)?;
+         let revision = versions.get(uri);
+         let allow = state.permit.dirty.contains(&key);
+-        let reject = |reason: &str| ToolError::Rejected(blocked(&key, reason));
++        let reject = |reason: &str| ToolError::Rejected(blocked(&name, reason));
+         let existing = |row: usize| {
+             let at = if row > 0 { format!("第 {row} 行") } else { String::new() };
+-            reject(&format!("{at}与已有改动冲突；请保留这些内容，如需覆盖须用户明确说“允许修改 {key} 的已有改动”"))
++            let tip = suggestion(literal(&name).map(|p| format!("允许修改 {p} 的已有改动")));
++            reject(&format!("{at}与已有改动冲突，请保留这些内容{tip}"))
+         };
+         let original = match change {
+             ApplyPatchFileChange::Add { .. } => None,
+@@ -280,7 +289,8 @@
+             ApplyPatchFileChange::Delete { .. } => {
+                 if !allow && protected.dirty() { return Err(existing(0)); }
+                 if created_in.as_deref() != Some(state.turn.as_str()) && !state.permit.remove.contains(&key) {
+-                    return Err(reject(&format!("删除已有文件需要用户明确说“允许删除 {key}”")));
++                    let tip = suggestion(literal(&name).map(|p| format!("允许删除 {p}")));
++                    return Err(reject(&format!("删除已有文件需要单独许可{tip}")));
+                 }
+                 (None, Protected::clean(""))
+             }
+@@ -293,25 +303,28 @@
+                             .map_err(|(old,new)| Conflict::Rename(old,new))
+                     }).map_err(|issue| match issue {
+                     Conflict::Existing(n) => existing(n),
+-                    Conflict::Formatting => reject(&format!("包含成片的格式改写；请改为定点修改，或由用户说“允许格式化 {key}”")),
++                    Conflict::Formatting => {
++                        let tip = suggestion(literal(&name).map(|p| format!("允许格式化 {p}")));
++                        reject(&format!("包含成片的格式改写，请改为定点修改{tip}"))
++                    }
+                     Conflict::Rewrite => reject("尚无可核实的原件，不能整份改写；请先用 studio_read 读取并缩小改动"),
+                     Conflict::Rename(old, new) => {
+-                        let name = if key.contains([' ', '、', '，', ',']) {
+-                            format!("\u{0060}{key}\u{0060}")
+-                        } else { key.clone() };
+-                        reject(&format!("含独立声明改名 {old} → {new}，请去掉这段；确需改名须用户明确说“允许将 {name} 中的 {old} 重命名为 {new}”"))
++                        let tip = suggestion(literal(&name).map(|p| format!("允许将 {p} 中的 {old} 重命名为 {new}")));
++                        reject(&format!("含独立声明改名 {old} → {new}，请去掉这段{tip}"))
+                     }
+                     Conflict::Unknown => reject("内容过大、含二进制或无法精确比较"),
+                 })?;
+                 let hash = Some(stamp(new_content, false));
+                 if let Some(dest) = move_path {
+-                    let target = state.path(dest).map_err(ToolError::Rejected)?;
++                    let (target, shown) = state.path(dest).map_err(ToolError::Rejected)?;
+                     if !allow && protected.dirty() { return Err(existing(0)); }
+                     if !state.permit.moves.contains(&(key.clone(), target.clone())) {
+-                        return Err(reject(&format!("移动已有文件须用户明确说“允许重命名 {key} 为 {target}”")));
++                        let tip = suggestion(literal(&name).zip(literal(&shown))
++                            .map(|(a,b)| format!("允许重命名 {a} 为 {b}")));
++                        return Err(reject(&format!("移动已有文件需要单独许可{tip}")));
+                     }
+                     if versions.get(dest).is_some_and(Revision::was_present) || state.seen.contains_key(&target) {
+-                        return Err(ToolError::Rejected(blocked(&target, "移动目标已经有过内容")));
++                        return Err(ToolError::Rejected(blocked(&shown, "移动目标已经有过内容")));
+                     }
+                     pending.insert(dest.clone(), (target, Written {
+                         hash, revision: versions.get(dest).cloned(), protected: mask,
+@@ -326,7 +339,7 @@
+         pending.insert(uri.clone(), (key, Written { hash, protected, revision: revision.cloned(), created_in }));
+     }
+     if ctx.cancellation_token.is_cancelled() {
+-        return Err(ToolError::Rejected("改动保护：本次改动已取消，未执行写入。".into()));
++        return Err(ToolError::Rejected(refusal("本次改动已取消，未执行写入。")));
+     }
+     Ok(Some(Lease { state, pending, local: !req.turn_environment.environment().is_remote(), symbols }))
+ }
+@@ -368,8 +381,8 @@
+ }
+
+ fn shell_block(reason: &str, path: Option<&str>) -> String {
+-    let part = path.map(|p| format!("{p}：")).unwrap_or_default();
+-    format!("改动保护：{part}{reason}。本条命令未执行，可继续其他允许的实现或检查。")
++    let part = path.map(|p| format!("{}：", diagnostic(p))).unwrap_or_default();
++    refusal(&format!("{part}{reason}。本条命令未执行。"))
+ }
+
+ fn command_policy(state: &State, effect: commands::Effect) -> Result<(), String> {
+@@ -400,13 +413,17 @@
+     let Effect::Format(file) = effect else { return command_policy(&state, effect) };
+     let denied = |why: &str| shell_block(why, Some(&file));
+     let uri = prepared.cwd.join(&file).map_err(|_| denied("目标路径无法核实"))?;
+-    let key = relative(&state.root, &uri.inferred_native_path_string())
++    let name = spelling(&state.root, &uri.inferred_native_path_string())
+         .ok_or_else(|| denied("格式化目标不在当前项目内"))?;
++    let key = name.to_ascii_lowercase();
++    let denied = |why: &str| shell_block(why, Some(&name));
+     if !state.scope.allows(&key) {
+-        return Err(denied("超出用户指定的本轮范围，格式化许可不扩大范围"));
++        let tip = suggestion(literal(&name).map(|p| format!("扩大范围：{p}")));
++        return Err(denied(&format!("超出用户指定的本轮范围，格式化许可不扩大范围{tip}")));
+     }
+     if !state.permit.format.contains(&key) {
+-        return Err(denied(&format!("写回会修改整份文件，须用户明确说“允许格式化 {file}”")));
++        let tip = suggestion(literal(&name).map(|p| format!("允许格式化 {p}")));
++        return Err(denied(&format!("写回会修改整份文件{tip}")));
+     }
+     let Some(attempt) = attempt else { return Ok(()) };
+     let env = &prepared.turn_environment;
+diff --git a/codex-rs/core/src/studio_edits/scope.rs b/codex-rs/core/src/studio_edits/scope.rs
+--- a/codex-rs/core/src/studio_edits/scope.rs
++++ b/codex-rs/core/src/studio_edits/scope.rs
+@@ -32,8 +32,32 @@
+
+ fn component(s: &str) -> bool {
+     !s.is_empty() && !s.ends_with([' ', '.']) && !s.contains([':', '*', '?', '"', '<', '>', '|'])
+-        && !s.chars().any(char::is_control) && s.encode_utf16().count() <= 255
++        && !s.chars().any(control) && s.encode_utf16().count() <= 255
+         && !s.as_bytes().windows(2).any(|p| p[0] == b'~' && p[1].is_ascii_digit())
++}
++
++fn control(c: char) -> bool {
++    c.is_control() || matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}'
++        | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
++}
++
++// 错误里只显示文件名，不插入控制序列、方向切换符或工具标签。
++pub(super) fn diagnostic(name: &str) -> String {
++    let mut out = String::new();
++    for c in name.chars() {
++        if control(c) || matches!(c, '<' | '>' | '\u{0060}') {
++            out.extend(c.escape_unicode());
++        } else {
++            out.push(c);
++        }
++    }
++    out
++}
++
++pub(super) const NOTICE: &str = "简短告知用户原因，继续其他已允许的工作，不要换工具重试。";
++
++pub(super) fn refusal(reason: &str) -> String {
++    format!("改动保护：{reason}{NOTICE}")
+ }
+
+ pub(super) fn normalized(raw: &str) -> String {
+@@ -43,11 +67,20 @@
+
+ // 相对路径用用户选定的工作区为基准，而不是补丁内临时 cd 后的目录。
+ pub(super) fn relative(root: &str, raw: &str) -> Option<String> {
+-    let full = normalized(raw);
++    let mut text = spelling(root, raw)?;
++    text.make_ascii_lowercase();
++    Some(text)
++}
++
++// 校验键仍按既有规则规整；反馈给用户的路径保留原有大小写和空格。
++pub(super) fn spelling(root: &str, raw: &str) -> Option<String> {
++    let native = raw.strip_prefix(r"\\?\").unwrap_or(raw).replace('\\', "/");
++    let full = native.trim_end_matches('/');
+     let text = if full.starts_with('/') || full.as_bytes().get(1) == Some(&b':') {
+-        full.strip_prefix(root)?.strip_prefix('/')?
++        if !full.get(..root.len())?.eq_ignore_ascii_case(root) { return None; }
++        full.get(root.len()..)?.strip_prefix('/')?
+     } else {
+-        full.strip_prefix("./").unwrap_or(&full)
++        full.strip_prefix("./").unwrap_or(full)
+     };
+     if text.len() > 4096 || !text.split('/').all(component) {
+         return None;
+@@ -120,6 +153,22 @@
+ fn file(root: &str, raw: &str) -> Option<String> {
+     let target = Target::parse(root, raw)?;
+     (!target.tree).then_some(target.path)
++}
++
++// 只为现有解析器能原样识别的路径建议授权语句。逗号、空格和句号不能拆成另一条许可。
++pub(super) fn literal(path: &str) -> Option<String> {
++    let needs_quotes = !path_like(path) || path.chars().any(char::is_whitespace)
++        || path.contains(['、', '，', ',', '；', ';', '。']);
++    let text = if needs_quotes { format!("\u{0060}{path}\u{0060}") } else { path.to_owned() };
++    (file("", &text)? == path.to_ascii_lowercase()).then_some(text)
++}
++
++pub(super) fn suggestion(command: Option<String>) -> String {
++    if let Some(command) = command.filter(|s| grant("",s).is_some()) {
++        format!("；确需操作须由用户明确说“{command}”")
++    } else {
++        "；该路径不能直接用文件名授权，请保留原内容".to_owned()
++    }
+ }
+
+ // 扩权要求整条消息仅由明确操作构成。引号、代码块、转发文件、示例和附加叙述不能夹带授权。
+@@ -159,51 +208,115 @@
+         .map(|v| v.trim_start().trim_start_matches([':', '：']).trim_start())
+ }
+
++// 下列同义词只用于收紧约束；授权仍只接受上面整条、明确的用户原话。
++fn qualifier(mut part: &str) -> &str {
++    for _ in 0..4 {
++        let Some(rest) = strip(part, &["本轮", "这次", "本次", "暂时", "请", "先"]) else { break };
++        part = rest;
++    }
++    part
++}
++
++fn restriction(part: &str) -> Option<(bool, &str)> {
++    let s = qualifier(part);
++    if let Some(tail) = strip(s, &["只允许", "仅允许", "只能", "只", "仅"])
++        && let Some(name) = strip(tail, &["修改", "改动", "改"])
++    {
++        return Some((true, name));
++    }
++    let tail = strip(s, &["不允许", "不要", "不能", "不许", "不准", "禁止", "不得", "勿", "别", "不"])?;
++    strip(tail, &["修改", "改动", "改", "动", "碰"]).map(|name| (false, name))
++}
++
++fn example(s: &str) -> bool {
++    ["示例", "例子", "例如", "比如", "举例", "转发", "引用", "原文", "文档内容", "文档示例",
++        "文档如下", "代码示例", "以下是示例", "以下是原文", "下面是示例", "下面是原文",
++        "假设", "假如", "请解释", "解释一下", "用户说", "他说", "代理说"]
++        .iter().any(|prefix| s.starts_with(prefix))
++        || s.starts_with("如果") && s.ends_with(['?', '？'])
++}
++
++// 引号里的逗号、分号和句号不能把文档里的片段变成新指令。反引号仍是字面路径。
++fn clauses<'a>(text: &'a str, separators: &str) -> Vec<&'a str> {
++    let mut words = Vec::new();
++    let mut start = 0;
++    let mut end = None;
++    for (i,c) in text.char_indices() {
++        if let Some(close) = end {
++            if c == close { end = None; }
++            continue;
++        }
++        end = match c {
++            '“' => Some('”'), '‘' => Some('’'), '「' => Some('」'), '『' => Some('』'), '《' => Some('》'),
++            '\u{0060}' | '\'' | '"' => Some(c),
++            _ => None,
++        };
++        if end.is_none() && separators.contains(c) {
++            words.push(text[start..i].trim());
++            start = i + c.len_utf8();
++        }
++    }
++    words.push(text[start..].trim());
++    words
++}
++
+ pub(super) fn parse(root: &str, text: &str, single: bool) -> Instructions {
+     if single && text.len() <= 16_384 && let Some(request) = grant(root, text.trim()) {
+         return request;
+     }
+     let mut out = Instructions::default();
+     let mut fence = false;
++    let mut cited = false;
+     for line in text.lines() {
+         let line = line.trim();
+         if line.starts_with("\u{0060}\u{0060}\u{0060}") || line.starts_with("~~~") {
+             fence = !fence;
++            cited = false;
+             continue;
+         }
+-        if fence || line.starts_with(['>', '"', '\'', '“', '「', '#']) { continue; }
+-        let parts = fields(line,"；;。").unwrap_or_else(|| vec![line]);
+-        for clause in parts {
+-            let s = clause.strip_prefix('请').unwrap_or(clause).trim();
+-            let s = strip(s,&["本轮", "这次", "本次"]).unwrap_or(s);
+-            let words = fields(s, "，,").unwrap_or_else(|| vec![s]);
++        if fence { continue; }
++        if line.is_empty() { cited = false; continue; }
++        if cited { continue; }
++        if example(line) {
++            cited = line.ends_with([':', '：']);
++            continue;
++        }
++        if line.starts_with(['>', '#']) { continue; }
++        for clause in clauses(line, "；;。！") {
++            if example(clause) { continue; }
++            let words = clauses(clause, "，,");
+             let mut i = 0;
+             while i < words.len() {
+                 let part = words[i];
+                 i += 1;
+-                if matches!(part, "只读" | "先只读" | "不要修改代码" | "不要改代码" |
+-                    "禁止修改代码" | "先不要改代码" | "不要改任何文件" | "不要修改任何文件") {
++                if matches!(qualifier(part), "只读" | "仅只读" | "只读检查" | "只读审查") {
+                     out.rules.push(Rule::Only(Vec::new()));
+                     continue;
+                 }
+-                let only = strip(part,&["只修改", "只能修改", "只能改", "仅修改", "只改", "仅改"]);
+-                let deny = strip(part,&["不要修改", "不要改动", "不要改", "不要动", "禁止修改",
+-                    "禁止改动", "禁止改", "不得修改", "不能修改", "不能改", "不许修改", "不许改", "不改", "别动"]);
+-                let Some(tail) = only.or(deny) else { continue };
++                let Some((only, tail)) = restriction(part) else { continue };
++                if !only && matches!(tail, "代码" | "源码" | "源代码" | "任何代码" | "任何文件"
++                    | "代码文件" | "文件" | "任何内容" | "任何代码文件")
++                {
++                    out.rules.push(Rule::Only(Vec::new()));
++                    continue;
++                }
+                 let explicit = tail.is_empty() || path_like(tail) || tail.contains(['*', '?', '、'])
+                     || part.strip_suffix(tail).is_some_and(|p| p.trim_end().ends_with([':', '：']))
+                     || tail.starts_with("文件：") || tail.starts_with("目录：");
+                 if !explicit { continue; }
+                 let tail = strip(tail,&["文件：","目录：","文件:","目录:"]).unwrap_or(tail);
+                 let mut paths = targets(root, tail);
+-                while i < words.len() && path_like(words[i])
+-                    && !words[i].starts_with(['禁','不','只','仅','请','勿'])
++                while i < words.len() && path_like(words[i]) && restriction(words[i]).is_none()
++                    && !words[i].starts_with(['禁','不','只','仅','请','勿','别'])
+                 {
+-                    let Some(extra) = targets(root, words[i]) else { break };
++                    let Some(extra) = targets(root, words[i]) else {
++                        if !words[i].chars().any(char::is_whitespace) { paths = None; }
++                        break;
++                    };
+                     if let Some(existing) = &mut paths { existing.extend(extra); }
+                     i += 1;
+                 }
+-                if only.is_some() {
++                if only {
+                     // 不确定的“只改”不是无限制；等待用户给出明确的文件或目录。
+                     out.rules.push(Rule::Only(paths.unwrap_or_default()));
+                 } else if let Some(paths) = paths {
+@@ -316,4 +429,86 @@
+             assert!(relative(ROOT, path).is_none());
+         }
+     }
+-}
++
++    #[test]
++    fn spoken_limits_do_not_create_new_forms_of_permission() {
++        for prefix in ["只允许修改", "请仅允许修改", "本次只允许改", "只允许改动",
++            "这次只改", "只能修改", "只修改", "本轮请先仅改"]
++        {
++            let mut s = Scope::default();
++            set(&mut s, &format!("{prefix}：\u{0060}src/Page.rs\u{0060}、tests/，别改 tests/private/"));
++            assert!(s.allows("src/page.rs") && s.allows("tests/a.rs"), "{prefix}");
++            assert!(!s.allows("docs/a.md") && !s.allows("tests/private/a.rs"), "{prefix}");
++            set(&mut s, "先处理功能，别改 src/Page.rs");
++            assert!(!s.allows("src/page.rs"));
++            set(&mut s, "只允许改 src/Page.rs");
++            assert!(!s.allows("src/page.rs"));
++        }
++        for verb in ["不能修改", "不允许改动", "别改", "不要碰", "先别动", "不要动", "请勿修改", "不许改"] {
++            let mut s = Scope::default();
++            set(&mut s, &format!("{verb} docs/！"));
++            assert!(!s.allows("docs/说明.md") && s.allows("src/app.rs"), "{verb}");
++        }
++        for sentence in ["先只读，不要改代码", "本次先别改代码", "先不要修改代码。",
++            "只读，不改代码", "不许改代码", "先处理问题，禁止修改任何文件", "仅修改：src/a.rs,../b.rs"]
++        {
++            let mut s = Scope::default();
++            set(&mut s, sentence);
++            assert!(!s.allows("src/a.rs") && !s.allows("src/b.rs"), "{sentence}");
++        }
++    }
++
++    #[test]
++    fn comments_examples_and_descriptions_are_not_file_lists() {
++        for sentence in [
++            "只改这个按钮，不要动布局", "不要改动其他逻辑，只改颜色", "先改颜色，别改布局",
++            "不要改逻辑，只允许改按钮", "> 只改 docs/\n以上是一段示例。",
++            "转发文档：\n只允许改 docs/\n不许改代码\n\n请处理实际问题。",
++            "示例：只改 docs/；别改 src/", "如果只改颜色，别改 src/，会怎样？",
++            "“不要动 src/”是什么意思？请处理页面。", "报告写着“先选文件，别改 src/；禁止改代码”。",
++            "\u{0060}\u{0060}\u{0060}text\n只改 docs/\n\u{0060}\u{0060}\u{0060}\n修改页面。",
++        ] {
++            let mut s = Scope::default();
++            set(&mut s, sentence);
++            assert!(!s.restricted(), "不能采用转述和普通内容：{sentence}");
++        }
++        let mut s = Scope::default();
++        set(&mut s, "文档示例：\n~~~\n只改 docs/\n~~~\n请只改 src/");
++        assert!(!s.allows("docs/a.md") && s.allows("src/page.rs"));
++    }
++
++    #[test]
++    fn authorization_example_round_trips_without_losing_spelling_or_control_characters() {
++        let shown = spelling(ROOT, r"C:\Project\Src\空 格.rs").unwrap();
++        assert_eq!(shown, "Src/空 格.rs");
++        let expected = "src/空 格.rs";
++        let quoted = literal(&shown).unwrap();
++        assert_eq!(quoted, "\u{0060}Src/空 格.rs\u{0060}");
++        let mut scope = Scope::default();
++        set(&mut scope, "只读");
++        let expand = format!("扩大范围：{quoted}");
++        let tip = suggestion(Some(expand.clone()));
++        assert!(tip.contains(&expand));
++        for text in [format!("例如：{expand}"),format!("“{expand}”"),format!("不要{expand}")] {
++            set(&mut scope, &text);
++            assert!(!scope.allows(expected));
++        }
++        set(&mut scope, &expand);
++        assert!(scope.allows(expected) && !scope.allows("src/other.rs"));
++        let edit = format!("允许修改 {quoted} 的已有改动");
++        assert!(parse(ROOT, &edit, true).dirty.contains(expected));
++        assert!(parse(ROOT, &edit, false).dirty.is_empty());
++        for p in ["src/空,格.rs", "src/空；格.rs", "src/空。格.rs", "没有后缀", "src/👨‍👩‍👦.md"] {
++            let arg = literal(p).unwrap();
++            let allow = parse(ROOT,&format!("允许修改 {arg} 的已有改动"),true);
++            assert_eq!(allow.dirty, BTreeSet::from([p.to_owned()]));
++        }
++        for value in ["a\nb.rs","a\u{202e}b.rs","a\u{0007}b.rs","a\u{0060}b.rs","a<tool>b.rs"] {
++            assert!(literal(value).is_none());
++            let out = diagnostic(value);
++            assert!(!out.chars().any(control) && !out.contains(['<','>','\u{0060}']));
++        }
++        let message = refusal("Src/空 格.rs 第 9 行与已有改动冲突。");
++        assert!(message.starts_with("改动保护：Src/空 格.rs 第 9 行") && message.ends_with(NOTICE));
++    }
++}
+diff --git a/codex-rs/core/src/studio_edits/links.rs b/codex-rs/core/src/studio_edits/links.rs
+--- a/codex-rs/core/src/studio_edits/links.rs
++++ b/codex-rs/core/src/studio_edits/links.rs
+@@ -1,6 +1,6 @@
+ //! 仅在原执行环境通过文件检查后核实本机目标的对象属性；不打开正文、不获取写权限。
+ //! 目录联接和硬链接都不是按文件名限定的独占修改，不自动跟随或断开。
+-use super::scope::{normalized, relative};
++use super::scope::{diagnostic, normalized, refusal, spelling};
+ use codex_utils_path_uri::PathUri;
+ use std::path::Path;
+
+@@ -69,10 +69,10 @@
+
+ pub(super) fn check(root: &str, path: &PathUri, existing: bool) -> Result<(), String> {
+     let name = path.inferred_native_path_string();
+-    let key = relative(root, &name).ok_or_else(|| "改动保护：文件不在当前项目内。".to_owned())?;
+-    let native = path.to_abs_path().map_err(|_| format!("改动保护：{key} 路径无法核实。"))?;
++    let key = diagnostic(&spelling(root, &name).ok_or_else(|| refusal("文件不在当前项目内。"))?);
++    let native = path.to_abs_path().map_err(|_| refusal(&format!("{key} 路径无法核实。")))?;
+     inspect(root, native.as_path(), existing)
+-        .map_err(|reason| format!("改动保护：{key} {reason}。已停止该项，可继续其他允许的操作。"))
++        .map_err(|reason| refusal(&format!("{key} {reason}。已停止该项。")))
+ }
+
+ #[cfg(test)]
+diff --git a/codex-rs/core/src/tools/runtimes/apply_patch.rs b/codex-rs/core/src/tools/runtimes/apply_patch.rs
+--- a/codex-rs/core/src/tools/runtimes/apply_patch.rs
++++ b/codex-rs/core/src/tools/runtimes/apply_patch.rs
+@@ -259,7 +259,7 @@
+         self.committed_delta.append(delta);
+         // 改动保护不是请求突破沙盒的理由；已有提交也不能自动再执行整份补丁。
+         if guarded && failed && (stderr.starts_with("改动保护：") || !self.committed_delta.is_empty()) {
+-            return Err(ToolError::Rejected(stderr));
++            return Err(ToolError::Rejected(crate::studio_edits::finish_rejection(stderr)));
+         }
+         let output = ExecToolCallOutput {
+             exit_code,
