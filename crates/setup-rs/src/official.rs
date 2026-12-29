@@ -15,9 +15,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const KNOWN_SIZE: u64 = 855231348;
-const KNOWN_TAG: &str = "\"0x8DF614B1C6697CB\"";
-const KNOWN_SHA: &str = "d98ac5f5b85e76103f81706838c31a6efb944c6ae358f1cfad10b2970bbdf912";
+const KNOWN_SIZE: u64 = 855219759;
+const KNOWN_TAG: &str = "\"0x8DF653DF71B933A\"";
+const KNOWN_SHA: &str = "616b57398349bc3585363302bf6033517cb80a796fa4b2ee545b9415c12f2fd4";
 const LOCK: &str = r"Local\CodexStudio-Official-X64-01774";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -486,6 +486,28 @@ mod cache_regressions {
     use super::*;
     use std::os::windows::fs::OpenOptionsExt;
 
+    const KNOWN_VERSION: &str = "26.1218.14179.0";
+    const PREVIOUS_SIZE: u64 = 855231348;
+    const PREVIOUS_TAG: &str = "\"0x8DF614B1C6697CB\"";
+
+    #[test]
+    fn known_requires_exact_size_and_tag() {
+        let mut head = Remote {
+            size: KNOWN_SIZE,
+            tag: KNOWN_TAG.into(),
+            ranges: true,
+        };
+        assert!(known(&head));
+        head.size = PREVIOUS_SIZE;
+        assert!(!known(&head));
+        head.tag = PREVIOUS_TAG.into();
+        assert!(!known(&head));
+        head.size = KNOWN_SIZE;
+        assert!(!known(&head));
+        head.tag = KNOWN_TAG.to_ascii_lowercase();
+        assert!(!known(&head));
+    }
+
     struct Fixture {
         parent: PathBuf,
         root: PathBuf,
@@ -556,6 +578,98 @@ mod cache_regressions {
     }
 
     #[test]
+    fn unsigned_cache_is_not_trusted_even_when_index_matches() {
+        let demo = Fixture::new();
+        let cache = &demo.cache;
+        fs::write(&cache.local, b"not-msix").unwrap();
+        let head = Remote {
+            size: 8,
+            tag: "\"external\"".into(),
+            ranges: false,
+        };
+        let mut index = Receipt {
+            source: CHANNEL.into(),
+            version: KNOWN_VERSION.into(),
+            bytes: head.size,
+            etag: Some(head.tag.clone()),
+            sha256: files::digest(&cache.local).unwrap(),
+            modified: None,
+        };
+        cache.remember(&mut index).unwrap();
+        let prior = cache.read().unwrap().unwrap();
+        let error = cache
+            .current(Some(&prior), Mode::Install, Some(&demo.out), None, &head)
+            .err()
+            .unwrap();
+        assert_eq!(error.phase, "核验 MSIX 签名");
+        assert!(files::directory_empty(&demo.out).unwrap());
+    }
+
+    #[test]
+    #[ignore = "需显式提供新原包；无缓存索引时仍要核对预置摘要和签名"]
+    fn signed_current_cache_without_index() {
+        let mut demo = Fixture::new();
+        let cache = &mut demo.cache;
+        cache.local =
+            PathBuf::from(std::env::var_os("STUDIO_QA_PACKAGE").expect("缺少已核验的官方样本"));
+        let head = Remote {
+            size: KNOWN_SIZE,
+            tag: KNOWN_TAG.into(),
+            ranges: true,
+        };
+        assert!(cache.read().unwrap().is_none());
+        let checked = cache
+            .current(None, Mode::Install, None, None, &head)
+            .unwrap()
+            .unwrap()
+            .package
+            .unwrap();
+        assert_eq!(checked.version, KNOWN_VERSION);
+        assert_eq!(checked.sha256, KNOWN_SHA);
+        assert_eq!(cache.read().unwrap().unwrap().etag, Some(head.tag));
+    }
+
+    #[test]
+    #[ignore = "需显式提供上一版已签名原包；只读原件，索引只写入临时目录"]
+    fn signed_previous_cache_requires_reverification() {
+        let mut demo = Fixture::new();
+        let cache = &mut demo.cache;
+        cache.local = PathBuf::from(
+            std::env::var_os("STUDIO_QA_PREVIOUS_PACKAGE").expect("缺少已核验的上一版原包"),
+        );
+        let old = Remote {
+            size: PREVIOUS_SIZE,
+            tag: PREVIOUS_TAG.into(),
+            ranges: true,
+        };
+        let mut index = Receipt {
+            source: CHANNEL.into(),
+            version: "26.1218.6710.0".into(),
+            bytes: old.size,
+            etag: Some(old.tag.clone()),
+            sha256: "d98ac5f5b85e76103f81706838c31a6efb944c6ae358f1cfad10b2970bbdf912".into(),
+            modified: None,
+        };
+        cache.remember(&mut index).unwrap();
+        let prior = cache.read().unwrap().unwrap();
+        let lookup = |head: &Remote| {
+            cache
+                .current(Some(&prior), Mode::Install, None, None, head)
+                .unwrap()
+        };
+        let fresh = Remote {
+            size: KNOWN_SIZE,
+            tag: KNOWN_TAG.into(),
+            ranges: true,
+        };
+        assert!(lookup(&fresh).is_none());
+        let checked = lookup(&old).unwrap().package.unwrap();
+        assert_eq!(checked.version, index.version);
+        assert_eq!(checked.sha256, index.sha256);
+        assert_eq!(checked.etag, index.etag);
+    }
+
+    #[test]
     #[ignore = "显式指定已核验原包，只在临时目录复现 c7 原来的共享冲突"]
     fn signed_file_in_use() {
         let original =
@@ -578,7 +692,7 @@ mod cache_regressions {
             if case == "索引占用" {
                 let old = Receipt {
                     source: CHANNEL.into(),
-                    version: "26.1218.6710.0".into(),
+                    version: KNOWN_VERSION.into(),
                     bytes: KNOWN_SIZE,
                     etag: Some(KNOWN_TAG.into()),
                     sha256: KNOWN_SHA.into(),
@@ -625,7 +739,7 @@ mod cache_regressions {
             drop(lock);
             let agreed = returned.package.unwrap();
             assert_eq!(agreed.sha256, KNOWN_SHA);
-            assert_eq!(agreed.version, "26.1218.6710.0");
+            assert_eq!(agreed.version, KNOWN_VERSION);
             let another = matches!(case, "旧缓存占用" | "缓存独占");
             assert_eq!(transfers, if another { 1 } else { 0 });
             assert_eq!(returned.cache_deferred, another || case == "索引占用");
