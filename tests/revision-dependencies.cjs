@@ -12,7 +12,7 @@ function segment(start,end) {
   return source.slice(a,b)
 }
 const program=new vm.Script([
-  ...['revisionHint','updateRevisionState','filterRevisions','clearRevisionFilter','focusSetting',
+  ...['implicitUsage','revisionHint','updateRevisionState','filterRevisions','clearRevisionFilter','focusSetting',
     'locateDependency','syncRevision','reflectSetting','rememberSetting','value','act','editSetting',
     'writeSetting','drainSettings'].map(name=>{
       const start='function '+name+'(', at=source.indexOf(start)
@@ -69,6 +69,7 @@ function fixture(initial={},spec=rules) {
       'F09','usageStats','cacheDiagnostics','routeMonitor','taskMemory','subagentTools','workspaceRead','deduplicate']) {
     const id=name(key), def=key!=='V01', on=initial[key]??def
     const item=el(id,{type:'checkbox',checked:on,defaultChecked:on})
+    if (id==='usageStats') item.setAttribute('aria-label','后台用量统计')
     const action=id===key?{call:'studio_settings_update',setting:key}:{call:'studio_revision',args:{id:key,enabled:!on}}
     item.dataset.bind=JSON.stringify(action)
     if(key===id)continue
@@ -224,20 +225,50 @@ test('外观仍只有一个 V01 开关；不可用时不提供假入口，V03 �
   assert.equal(f.writes.length,0)
 })
 
-test('只读模式条件没有虚构按钮；缺省用量与控件矛盾时说明未确认，不诱导切换',async()=>{
+test('旧配置未明确开启用量：只定位默认勾选项，拒绝保存后保持提示，成功确认才更新状态',async()=>{
   const f=fixture({},{
     B14:{...rules.B14,usageRecorded:false},B23:{...rules.B23,blocked:'归档已关闭。'}
   })
   assert.match(f.text('B23'),/归档已关闭/)
   assert.deepEqual(f.keys('B23'),[])
-  assert.match(f.text('B14'),/未确认记录用量/)
-  assert.deepEqual(f.keys('B14'),[])
+  assert.match(f.text('B14'),/旧配置未明确开启用量记录，开关当前显示默认值。查看后台用量统计（只定位，手动切换才会保存）/)
+  assert.doesNotMatch(f.text('B14'),/定位未开启项/)
+  assert.deepEqual(f.keys('B14'),['usageStats'])
+  const link=f.button('B14','usageStats')
+  f.click(link)
+  assert.equal(f.root.activeElement,f.$('usageStats'))
+  assert.ok(f.$('usageStats').checked)
+  assert.equal(f.writes.length,0)
   f.toggle('usageStats');f.writes[0].fail();await idle()
-  assert.match(f.text('B14'),/未确认记录用量/)
+  assert.match(f.text('B14'),/开关当前显示默认值/)
   f.toggle('usageStats');f.writes[1].ok();await idle()
   assert.deepEqual(f.keys('B14'),['usageStats'])
+  assert.match(f.text('B14'),/定位未开启项：后台用量统计/)
+  assert.doesNotMatch(f.text('B14'),/默认值/)
   f.toggle('usageStats');f.writes[2].ok();await idle()
   assert.equal(f.hint('B14').hidden,true)
+  f.click(link)
+  assert.equal(f.writes.length,3)
+})
+
+test('切换 F08、查看 B20 的缺省用量提示均不写用量；普通依赖仍只允许定位已关闭项',async()=>{
+  const f=fixture({routeMonitor:false},{B20:{...rules.B20,usageRecorded:false}})
+  assert.deepEqual(f.keys('B20'),['usageStats','routeMonitor'])
+  f.click(f.button('B20','usageStats'))
+  assert.equal(f.root.activeElement,f.$('usageStats'))
+  f.toggle('F08');f.writes[0].ok();await idle()
+  assert.equal(f.hint('B20').hidden,true)
+  f.toggle('F08');f.writes[1].ok();await idle()
+  assert.match(f.text('B20'),/旧配置未明确开启用量记录/)
+  f.click(f.button('B20','usageStats'))
+  assert.equal(f.root.activeElement,f.$('usageStats'))
+  assert.ok(f.$('usageStats').checked)
+  assert.deepEqual(f.writes.map(w=>[w.method,w.args]),[
+    ['studio_revision',{id:'F08',enabled:false}],['studio_revision',{id:'F08',enabled:true}]
+  ])
+  f.$('routeMonitor').defaultChecked=true
+  f.click(f.button('B20','routeMonitor'))
+  assert.equal(f.root.activeElement,f.$('usageStats'))
 })
 
 test('缺失控制项不推断关闭；错配、已过期或被弹窗挡住的定位不抢焦点',()=>{

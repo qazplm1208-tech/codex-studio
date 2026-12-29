@@ -566,6 +566,10 @@
     const button=part.querySelector('button#feedback-entry')
     if (button) $('actions').prepend(button)
   }
+  // 旧配置的默认勾选不等于引擎已获准记录。只有此项自己的成功回执才能替代读页时的判断。
+  function implicitUsage(rule) {
+    return rule.usageRecorded===false && $('usageStats')?.defaultChecked===true && !saves.patches.has('usageStats')
+  }
   // 模板只声明依赖关系。用本页最后确认的值判断，不能把排队中的操作或另一项的整份回执当作结果。
   function revisionHint(slot,enabled) {
     if (!enabled && slot.hidden) return
@@ -577,9 +581,8 @@
     let paths=rule.paths?.map(path=>path.filter(off)) || []
     if (paths.some(path=>!path.length)) paths=[]
     let blocked=rule.blocked || ''
-    if (rule.usageRecorded===false && $('usageStats')?.defaultChecked && !saves.patches.has('usageStats')) {
-      blocked+='当前配置未确认记录用量。'
-    }
+    const implicit=implicitUsage(rule)
+    if (implicit) blocked+='旧配置未明确开启用量记录，开关当前显示默认值。'
     const visible=enabled && control.defaultChecked && (blocked || keys.length || paths.length) &&
       (!rule.appearance || ($('appearance-settings')?.hidden===false && !$('revision-V01')?.disabled))
     const signature=visible ? JSON.stringify([blocked,keys,paths]) : ''
@@ -590,7 +593,7 @@
     slot.replaceChildren()
     control.setAttribute('aria-describedby','revision-tip-'+id+(visible?' '+slot.id:''))
     if (!visible) return
-    function links(items,separator) {
+    function links(items,separator,prefix='') {
       items.forEach((key,index)=>{
         const input=$(key), button=document.createElement('button')
         const label=input.getAttribute('aria-label')
@@ -599,7 +602,7 @@
         button.className='link'
         button.dataset.dependency=key
         // 窄窗不挤占右侧开关；悬停和读屏仍给出完整设置名。
-        button.textContent=code || (key==='subagentTools'?'子代理工具':label)
+        button.textContent=prefix+(code || (key==='subagentTools'?'子代理工具':label))
         button.setAttribute('aria-label','定位 '+(code?code+' · ':'')+label)
         button.title=button.getAttribute('aria-label')+'，不更改开关'
         if (index) slot.append(separator)
@@ -608,6 +611,10 @@
     }
     if (!rule.appearance) slot.append(rule.status || '已开启，暂未生效。')
     if (blocked) slot.append(blocked)
+    if (implicit) {
+      links(['usageStats'],'','查看')
+      slot.append('（只定位，手动切换才会保存）。')
+    }
     if (keys.length) {
       slot.append(rule.appearance?'定位：':'定位未开启项：')
       links(keys,'、')
@@ -794,8 +801,9 @@
     const slot=button.closest('[data-dependencies]')
     if (!slot) return
     const target=$(button.dataset.dependency)
-    if (!target || !main.contains(target) || target.type!=='checkbox' || target.disabled || target.defaultChecked) return
+    if (!target || !main.contains(target) || target.type!=='checkbox' || target.disabled) return
     const rule=JSON.parse(slot.dataset.dependencies)
+    if (target.defaultChecked && !(target.id==='usageStats' && implicitUsage(rule))) return
     if (!rule.keys.includes(target.id) && !rule.paths?.some(path=>path.includes(target.id))) return
     if (target.id==='revision-V01') return appearance.locate()
     // 不清空原筛选，也不把另显的依赖算作命中。重新输入、清除或关闭提示时取消另显。
