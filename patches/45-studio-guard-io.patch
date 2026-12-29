@@ -1,0 +1,508 @@
+diff --git a/codex-rs/core/src/studio_edits.rs b/codex-rs/core/src/studio_edits.rs
+--- a/codex-rs/core/src/studio_edits.rs
++++ b/codex-rs/core/src/studio_edits.rs
+@@ -232,6 +232,7 @@
+     };
+     let mut pending = HashMap::new();
+     let mut symbols = Vec::new();
++    let mut blobs = repository::Batch::default();
+     for (uri, change) in req.action.changes() {
+         let key = state.path(uri).map_err(ToolError::Rejected)?;
+         let revision = versions.get(uri);
+@@ -259,8 +260,7 @@
+         let mut created_in = prior.and_then(|w| w.created_in.clone());
+         let protected = match (prior, original, revision) {
+             (Some(known), _, _) => known.protected.clone(),
+-            (_, Some(text), Some(git)) => git.protect(attempt, text).await
+-                .map_err(|_| reject("无法核实 Git 原始内容，已保留现状"))?,
++            (_, Some(text), Some(git)) => git.protect(attempt, text, &mut blobs).await.map_err(reject)?,
+             (_, Some(text), None) if state.external.contains(&key) => Protected::owned(text),
+             (_, Some(text), None) => Protected::clean(text),
+             _ => Protected::clean(""),
+@@ -435,7 +435,8 @@
+     {
+         known.protected.dirty()
+     } else if let Some(git) = revision {
+-        git.protect(attempt, &current).await.map_err(|_| denied("原始版本无法核实"))?.dirty()
++        git.protect(attempt, &current, &mut repository::Batch::default())
++            .await.map_err(denied)?.dirty()
+     } else {
+         !state.seen.contains_key(&key) || state.external.contains(&key)
+     };
+diff --git a/codex-rs/core/src/studio_edits/repository.rs b/codex-rs/core/src/studio_edits/repository.rs
+--- a/codex-rs/core/src/studio_edits/repository.rs
++++ b/codex-rs/core/src/studio_edits/repository.rs
+@@ -1,11 +1,13 @@
+ //! 仅读取本批文件的 HEAD、索引和原始 blob，不运行工作树 diff、过滤器或用户脚本。
+ //! 由补丁本身的 SandboxAttempt 准备执行请求，不因核对失败而切换到更高权限。
+-use super::protect::{LIMIT, Protected};
++use super::protect::Protected;
+ use crate::exec::{ExecCapturePolicy, ExecExpiration};
+ use crate::sandboxing::ExecOptions;
+ use crate::tools::sandboxing::SandboxAttempt;
++use codex_protocol::exec_output::ExecToolCallOutput;
+ use codex_sandboxing::SandboxCommand;
+ use codex_utils_path_uri::PathUri;
++use codex_utils_pty::DEFAULT_OUTPUT_BYTES_CAP;
+ use sha2::{Digest, Sha256};
+ use std::collections::{HashMap, HashSet};
+ use std::path::{Path, PathBuf};
+@@ -13,9 +15,68 @@
+
+ #[derive(Clone, PartialEq, Eq, Debug)]
+ pub(super) struct Revision {
++    source: Source,
++    head: Option<Blob>,
++    index: Option<Blob>,
++}
++
++#[derive(Clone, PartialEq, Eq, Debug)]
++struct Source {
+     cwd: PathBuf,
+-    head: Option<String>,
+-    index: Option<String>,
++    root: PathBuf,
++}
++
++#[derive(Clone, PartialEq, Eq, Debug)]
++struct Blob {
++    oid: String,
++    size: Option<u64>,
++}
++
++// 仅在一次审批后的同批核验中借用已经重新计算过 Git 对象编号的原件。
++// 不保存工作树读数，不跨仓库、跨补丁或跨沙盒重试复用。
++#[derive(Default)]
++pub(super) struct Batch {
++    bodies: HashMap<(PathBuf, String), String>,
++    bytes: usize,
++}
++
++impl Batch {
++    fn remember(&mut self, key: (PathBuf, String), text: String) {
++        if self.bytes + text.len() <= 4 * 1024 * 1024 {
++            self.bytes += text.len();
++            self.bodies.insert(key, text);
++        }
++    }
++}
++
++// 不把无法探测、损坏或重定向的 .git 当作不存在。普通 worktree 的 .git 是文件，
++// 仍由原权限下的 Git 自己解析；这里既不打开其正文，也不指定绕过仓库校验的 --git-dir。
++fn repository_root(start: &Path) -> Result<Option<PathBuf>, ()> {
++    fn plain(metadata: &std::fs::Metadata) -> bool {
++        #[cfg(windows)]
++        {
++            use std::os::windows::fs::MetadataExt;
++            if metadata.file_attributes() & windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT != 0 {
++                return false;
++            }
++        }
++        metadata.is_file() || metadata.is_dir()
++    }
++    for dir in start.ancestors() {
++        let marker = dir.join(".git");
++        let info = match std::fs::symlink_metadata(&marker) {
++            Ok(info) => info,
++            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
++            Err(_) => return Err(()),
++        };
++        if !plain(&info) { return Err(()); }
++        if info.is_dir() {
++            let head = std::fs::symlink_metadata(marker.join("HEAD")).map_err(|_| ())?;
++            if !plain(&head) || !head.is_file() { return Err(()); }
++        }
++        return Ok(Some(dir.to_owned()));
++    }
++    Ok(None)
+ }
+
+ fn program() -> Option<PathBuf> {
+@@ -38,13 +99,19 @@
+     }
+ }
+
+-async fn run(
+-    attempt: &SandboxAttempt<'_>, root: &Path, argv: &[&str], unborn: bool,
+-) -> Result<String, ()> {
++async fn probe(
++    attempt: &SandboxAttempt<'_>, source: &Source, argv: &[&str],
++) -> Result<ExecToolCallOutput, ()> {
+     let executable = program().ok_or(())?;
+     let mut env = HashMap::new();
+     for key in ["SystemRoot", "WINDIR", "SystemDrive", "ProgramFiles", "ProgramW6432", "TEMP", "TMP"] {
+         if let Ok(value) = std::env::var(key) { env.insert(key.to_string(), value); }
++    }
++    // 若选中的仓库损坏或在检查时失效，禁止 Git 悄悄找到更外层的另一份仓库。
++    if let Some(parent) = source.root.parent() {
++        let ceiling = parent.to_str().ok_or(())?;
++        if ceiling.contains(if cfg!(windows) { ';' } else { ':' }) { return Err(()); }
++        env.insert("GIT_CEILING_DIRECTORIES".into(), ceiling.to_owned());
+     }
+     let null = if cfg!(windows) { "NUL" } else { "/dev/null" };
+     for (key, value) in [
+@@ -52,6 +119,7 @@
+         ("GIT_OPTIONAL_LOCKS", "0"), ("GIT_TERMINAL_PROMPT", "0"),
+         ("GIT_NO_LAZY_FETCH", "1"), ("GIT_NO_REPLACE_OBJECTS", "1"),
+         ("GIT_LITERAL_PATHSPECS", "1"), ("GIT_ALLOW_PROTOCOL", ""),
++        ("LC_ALL", "C"), ("LANG", "C"),
+     ] {
+         env.insert(key.to_owned(), value.to_owned());
+     }
+@@ -63,7 +131,7 @@
+     args.extend(argv.iter().map(|s| (*s).to_owned()));
+     let command = SandboxCommand {
+         program: executable.into_os_string(), args, env,
+-        cwd: PathUri::from_host_native_path(root).map_err(|_| ())?,
++        cwd: PathUri::from_host_native_path(&source.cwd).map_err(|_| ())?,
+         managed_network: None, additional_permissions: None,
+     };
+     let options = ExecOptions {
+@@ -73,12 +141,81 @@
+     let request = attempt.env_for(command, options, attempt.network_proxy, None).await.map_err(|_| ())?;
+     let output = crate::sandboxing::execute_env(request, None).await.map_err(|_| ())?;
+     if output.timed_out || output.stdout.truncated_after_lines.is_some()
+-        || !output.stderr.text.trim().is_empty()
+-        || output.exit_code != 0 && !(unborn && output.exit_code == 1 && output.stdout.text.is_empty())
++        || output.stderr.truncated_after_lines.is_some()
++        // 原执行器可能仅截字节，未标注截断行数。原件另有真实字节数和对象编号核验。
++        || output.stdout.text.len() >= DEFAULT_OUTPUT_BYTES_CAP && !argv.starts_with(&["cat-file", "blob"])
+     {
+         return Err(());
+     }
+-    Ok(output.stdout.text)
++    Ok(output)
++}
++
++fn success(result: ExecToolCallOutput) -> Result<String, ()> {
++    (result.exit_code == 0 && result.stderr.text.trim().is_empty()).then_some(result.stdout.text).ok_or(())
++}
++
++async fn run(attempt: &SandboxAttempt<'_>, source: &Source, args: &[&str]) -> Result<String, ()> {
++    success(probe(attempt, source, args).await?)
++}
++
++fn old_format(result: &ExecToolCallOutput) -> bool {
++    let message = result.stderr.text.lines().next().unwrap_or_default();
++    result.stdout.text.is_empty() && match result.exit_code {
++        129 => message.starts_with("error: unknown option \u{0060}format=")
++            || message.starts_with("error: unknown option 'format="),
++        128 => message == "fatal: bad ls-files format: %(objectsize)",
++        _ => false,
++    }
++}
++
++async fn list_index(
++    attempt: &SandboxAttempt<'_>, source: &Source, paths: &[&str],
++) -> Result<String, ()> {
++    let mut args = vec!["ls-files", "--full-name", "-z",
++        "--format=%(objectmode) %(objectname) %(stage) %(objectsize)%x09%(path)", "--"];
++    args.extend_from_slice(paths);
++    let output = probe(attempt, source, &args).await?;
++    if !old_format(&output) { return success(output); }
++    // 旧 Git 只退回相同沙盒内的原有逐目标查询，不把权限或配置错误当成能力差异。
++    let mut args = vec!["ls-files", "--stage", "--full-name", "-z", "--"];
++    args.extend_from_slice(paths);
++    run(attempt, source, &args).await
++}
++
++fn absent(output: &ExecToolCallOutput) -> bool {
++    output.exit_code == 1 && output.stdout.text.is_empty() && output.stderr.text.trim().is_empty()
++}
++
++async fn resolve_head(attempt: &SandboxAttempt<'_>, source: &Source) -> Result<String, ()> {
++    let result = probe(attempt, source, &["rev-parse", "--verify", "--quiet", "HEAD"]).await?;
++    if !absent(&result) {
++        let head = success(result)?.trim().to_owned();
++        return valid_oid(&head).then_some(head).ok_or(());
++    }
++    // 只有指向尚不存在的本地分支才是未提交的空仓；损坏的 HEAD 不能替代这个证据。
++    let reference = run(attempt, source, &["symbolic-ref", "-q", "HEAD"]).await?;
++    let name = reference.trim();
++    if !name.starts_with("refs/heads/") || name.chars().any(char::is_whitespace) {
++        return Err(());
++    }
++    let result = probe(attempt, source, &["show-ref", "--verify", "--quiet", name]).await?;
++    absent(&result).then(String::new).ok_or(())
++}
++
++async fn list_tree(
++    attempt: &SandboxAttempt<'_>, source: &Source, head: &str, paths: &[&str],
++) -> Result<Option<String>, ()> {
++    if head.is_empty() { return Ok(None); }
++    let mut args = vec!["ls-tree", "--full-name", "-z", "-l", head, "--"];
++    args.extend_from_slice(paths);
++    let tree = probe(attempt, source, &args).await?;
++    if head == "HEAD" && tree.exit_code == 128 && tree.stdout.text.is_empty()
++        && tree.stderr.text.trim() == "fatal: Not a valid object name HEAD"
++        && resolve_head(attempt, source).await?.is_empty()
++    {
++        return Ok(None);
++    }
++    success(tree).map(Some)
+ }
+
+ fn valid_oid(id: &str) -> bool {
+@@ -106,11 +243,16 @@
+     if !text.is_empty() && !text.ends_with('\0') { return Err(()); }
+     for row in text.split_terminator('\0') {
+         let (fields, name) = row.split_once('\t').ok_or(())?;
+-        let mut fields = fields.split(' ');
++        let mut fields = fields.split_ascii_whitespace();
+         let mode = fields.next().ok_or(())?;
+         let second = fields.next().ok_or(())?;
+         let last = fields.next().ok_or(())?;
+         let id = if index { second } else { last };
++        let size = match fields.next() {
++            Some(n) if n.bytes().all(|b| b.is_ascii_digit()) => Some(n.parse::<u64>().map_err(|_| ())?),
++            None if index => None,
++            _ => return Err(()),
++        };
+         if !matches!(mode, "100644" | "100755") || fields.next().is_some()
+             || !valid_oid(id) || index && last != "0" || !index && second != "blob"
+         {
+@@ -118,8 +260,14 @@
+         }
+         let path = paths.get(&name.to_ascii_lowercase()).ok_or(())?;
+         let entry = out.get_mut(path).ok_or(())?;
++        let other = if index { &entry.head } else { &entry.index };
++        if other.as_ref().is_some_and(|prior| prior.oid == id
++            && size.zip(prior.size).is_some_and(|(a,b)| a != b))
++        {
++            return Err(());
++        }
+         let slot = if index { &mut entry.index } else { &mut entry.head };
+-        if slot.replace(id.to_owned()).is_some() { return Err(()); }
++        if slot.replace(Blob { oid: id.to_owned(), size }).is_some() { return Err(()); }
+     }
+     Ok(())
+ }
+@@ -127,13 +275,14 @@
+ // 仓库本身可能高于选定工作区。从子项目内核验，不能为了查父仓把进程 cwd 向上挪。
+ // HEAD 中的树足以证明子项目归属；新建且仅暂存的目录只查索引是否有项，不获取其他名称。
+ async fn tracked_project(
+-    attempt: &SandboxAttempt<'_>, cwd: &Path, root: &Path, head: &str,
++    attempt: &SandboxAttempt<'_>, source: &Source, head: &str,
+ ) -> Result<bool, ()> {
++    let Source { cwd, root } = source;
+     if cwd == root { return Ok(true); }
+     let project = cwd.strip_prefix(root).map_err(|_| ())?
+         .to_str().ok_or(())?.replace('\\', "/");
+     if !head.is_empty() {
+-        let tree = run(attempt, cwd, &["ls-tree", "--full-tree", "-d", "-z", head, "--", &project], false).await?;
++        let tree = run(attempt, source, &["ls-tree", "--full-tree", "-d", "-z", head, "--", &project]).await?;
+         if !tree.is_empty() {
+             let (meta, name) = tree.strip_suffix('\0').and_then(|s| s.split_once('\t')).ok_or(())?;
+             if name != project || !meta.strip_prefix("040000 tree ").is_some_and(valid_oid) {
+@@ -142,7 +291,10 @@
+             return Ok(true);
+         }
+     }
+-    let index = run(attempt, cwd, &["ls-files", "--cached", "--format=x", "-z", "--", "."], false).await?;
++    let result = probe(attempt, source, &["ls-files", "--cached", "--format=x", "-z", "--", "."]).await?;
++    let index = if old_format(&result) {
++        run(attempt, source, &["ls-files", "--cached", "-z", "--", "."]).await?
++    } else { success(result)? };
+     Ok(!index.is_empty())
+ }
+
+@@ -163,7 +315,7 @@
+     let mut groups: HashMap<(PathBuf, PathBuf), Vec<(String, String, PathUri)>> = HashMap::new();
+     for path in paths {
+         let native = path.to_abs_path().map_err(|_| ())?;
+-        let Some(root) = codex_git_utils::get_git_repo_root(native.as_path().parent().ok_or(())?) else {
++        let Some(root) = repository_root(native.as_path().parent().ok_or(())?)? else {
+             continue;
+         };
+         let cwd = working_dir(&root, native.as_path(), project)?;
+@@ -175,13 +327,15 @@
+     }
+     let mut records = HashMap::new();
+     for ((root, cwd), group) in groups {
+-        let head = run(attempt, &cwd, &["rev-parse", "--verify", "--quiet", "HEAD"], true).await?;
+-        let head = head.trim();
+-        if !head.is_empty() && !valid_oid(head) { return Err(()); }
++        let source = Source { root, cwd };
++        // 单批由 ls-tree 自行解析 HEAD。多批仍先核对固定提交，不能混用前后两个提交。
++        let mut head = if group.iter().map(|(_, spec, _)| spec.len() + 3).sum::<usize>() > 12_000 {
++            resolve_head(attempt, &source).await?
++        } else { "HEAD".to_owned() };
+         let mut names = HashMap::new();
+         for (name, _, path) in &group {
+             if names.insert(name.to_ascii_lowercase(), path.clone()).is_some() { return Err(()); }
+-            records.insert(path.clone(), Revision { cwd: cwd.clone(), head: None, index: None });
++            records.insert(path.clone(), Revision { source: source.clone(), head: None, index: None });
+         }
+         let mut files = group.iter().peekable();
+         while files.peek().is_some() {
+@@ -194,19 +348,18 @@
+                 files.next();
+             }
+             if batch.is_empty() { return Err(()); }
+-            let mut argv = vec!["ls-files", "--stage", "--full-name", "-z", "--"];
+-            argv.extend_from_slice(&batch);
+-            let text = run(attempt, &cwd, &argv, false).await?;
+-            parse_entries(&text, true, &names, &mut records)?;
+-            if !head.is_empty() {
+-                let mut argv = vec!["ls-tree", "--full-name", "-z", head, "--"];
+-                argv.extend_from_slice(&batch);
+-                let text = run(attempt, &cwd, &argv, false).await?;
++            // 读索引和读提交树互不依赖；最多两条命令，共用本次原权限，不另开后台任务。
++            let (index, tree) = tokio::join!(
++                list_index(attempt, &source, &batch),
++                list_tree(attempt, &source, &head, &batch),
++            );
++            parse_entries(&index?, true, &names, &mut records)?;
++            if let Some(text) = tree? {
+                 parse_entries(&text, false, &names, &mut records)?;
+-            }
+-        }
+-        if cwd != root && !names.values().any(|p| records.get(p).is_some_and(Revision::was_present))
+-            && !tracked_project(attempt, &cwd, &root, head).await?
++            } else { head.clear(); }
++        }
++        if source.cwd != source.root && !names.values().any(|p| records.get(p).is_some_and(Revision::was_present))
++            && !tracked_project(attempt, &source, &head).await?
+         {
+             // 例如只存在外层宿主仓库的独立临时项目；按无仓库处理，不假装目标已经纳入版本库。
+             for path in names.values() { records.remove(path); }
+@@ -219,22 +372,41 @@
+     pub(super) fn was_present(&self) -> bool { self.index.is_some() || self.head.is_some() }
+
+     pub(super) async fn protect(
+-        &self, attempt: &SandboxAttempt<'_>, current: &str,
+-    ) -> Result<Protected, ()> {
++        &self, attempt: &SandboxAttempt<'_>, current: &str, batch: &mut Batch,
++    ) -> Result<Protected, &'static str> {
++        const INVALID: &str = "无法核实 Git 原始内容，已保留现状";
+         let (Some(head), Some(index)) = (&self.head, &self.index) else {
+             return Ok(Protected::owned(current));
+         };
+         let mut mask = Protected::clean(current);
+         let mut seen = HashSet::new();
+-        for id in [head, index] {
++        for blob in [head, index] {
++            let id = &blob.oid;
+             if !seen.insert(id) || matches_oid(id, current)
+                 || current.contains("\r\n") && matches_oid(id, &current.replace("\r\n", "\n"))
+             {
+                 continue;
+             }
+-            let base = run(attempt, &self.cwd, &["cat-file", "blob", id], false).await?;
+-            if base.len() > LIMIT || base.contains('\0') || !matches_oid(id, &base) { return Err(()); }
++            let key = (self.source.cwd.clone(), id.clone());
++            if let Some(text) = batch.bodies.get(&key) {
++                if blob.size.is_some_and(|n| n != text.len() as u64) { return Err(INVALID); }
++                mask.include(text, current);
++                continue;
++            }
++            let size = if let Some(size) = blob.size {
++                size
++            } else {
++                // 不支持 --format 的旧 Git 不知道索引对象大小，先查长度再决定是否读取。
++                run(attempt, &self.source, &["cat-file", "-s", id]).await.map_err(|_| INVALID)?
++                    .trim().parse::<u64>().map_err(|_| INVALID)?
++            };
++            if size > DEFAULT_OUTPUT_BYTES_CAP as u64 {
++                return Err("Git 原件超过单次读取上限，无法可靠核对已有改动");
++            }
++            let base = run(attempt, &self.source, &["cat-file", "blob", id]).await.map_err(|_| INVALID)?;
++            if base.len() as u64 != size || base.contains('\0') || !matches_oid(id, &base) { return Err(INVALID); }
+             mask.include(&base, current);
++            batch.remember(key, base);
+         }
+         Ok(mask)
+     }
+@@ -251,14 +423,91 @@
+         let dir = std::env::temp_dir();
+         let path = PathUri::from_host_native_path(dir.join("空 格.rs")).unwrap();
+         let paths = HashMap::from([("空 格.rs".to_owned(), path.clone())]);
+-        let mut rows = HashMap::from([(path.clone(), Revision { cwd:dir, head:None, index:None })]);
++        let source = Source { cwd: dir.clone(), root: dir };
++        let mut rows = HashMap::from([(path.clone(), Revision { source, head: None, index: None })]);
+         let file = "100644 ce013625030ba8dba906f756967f9e9ca394464a 0\t空 格.rs\0";
+         for bad in [file.trim_end_matches('\0').to_owned(), file.replace(" 0\t"," 2\t"),
+             file.replace("100644","120000"),file.replace("空 格.rs","外部.rs")] {
+             assert!(parse_entries(&bad, true, &paths, &mut rows).is_err());
+         }
+         assert!(parse_entries(file, true, &paths, &mut rows).is_ok());
++        assert_eq!(rows[&path].index.as_ref().unwrap().size, None);
+         assert!(parse_entries(file, true, &paths, &mut rows).is_err());
++    }
++
++    #[test]
++    fn index_and_tree_keep_both_versions_and_reject_malformed_lengths() {
++        let dir = std::env::temp_dir();
++        let path = PathUri::from_host_native_path(dir.join("空 格.rs")).unwrap();
++        let source = Source { cwd: dir.clone(), root: dir };
++        let paths = HashMap::from([("空 格.rs".to_owned(), path.clone())]);
++        let mut rows = HashMap::from([(path.clone(), Revision { source, head: None, index: None })]);
++        let id = "ce013625030ba8dba906f756967f9e9ca394464a";
++        let staged = "8bb73dff862ccfa095d7b4467f9845ccbecf3538";
++        for bad in ["-1", "-", "18446744073709551616", "6 7"] {
++            assert!(parse_entries(&format!("100644 {id} 0 {bad}\t空 格.rs\0"), true, &paths, &mut rows).is_err());
++        }
++        parse_entries(&format!("100644 blob {id}       6\t空 格.rs\0"), false, &paths, &mut rows).unwrap();
++        assert!(parse_entries(&format!("100644 {id} 0 90\t空 格.rs\0"), true, &paths, &mut rows).is_err());
++        parse_entries(&format!("100755 {staged} 0 90\t空 格.rs\0"), true, &paths, &mut rows).unwrap();
++        let row = &rows[&path];
++        assert_eq!(row.head, Some(Blob { oid: id.to_owned(), size: Some(6) }));
++        assert_eq!(row.index, Some(Blob { oid: staged.to_owned(), size: Some(90) }));
++    }
++
++    #[test]
++    fn empty_repository_and_old_git_need_an_explicit_signal() {
++        let mut output = ExecToolCallOutput { exit_code: 1, ..Default::default() };
++        assert!(absent(&output));
++        output.stderr.text = "fatal: bad config line 1".to_owned();
++        assert!(!absent(&output));
++        for (code, message) in [(128, "fatal: bad config line 1"),
++                (129, "error: permission denied"), (128, "fatal: not a git repository")] {
++            output.exit_code = code;
++            output.stderr.text = message.to_owned();
++            assert!(!old_format(&output));
++            assert!(success(output.clone()).is_err());
++        }
++        output.stderr.text = "fatal: bad ls-files format: %(objectsize)\n".to_owned();
++        assert!(old_format(&output));
++        output.exit_code = 129;
++        output.stderr.text = "error: unknown option \u{0060}format=x'\nusage: git ls-files".to_owned();
++        assert!(old_format(&output));
++        output.stdout.text = "partial".to_owned();
++        assert!(!old_format(&output));
++    }
++
++    #[test]
++    fn local_batch_has_a_byte_limit_and_does_not_survive_another_check() {
++        let key = (std::env::temp_dir(), "abc".to_owned());
++        let mut one = Batch { bytes: 4 * 1024 * 1024 - 6, ..Default::default() };
++        one.remember(key.clone(), "hello\n".to_owned());
++        one.remember((key.0.clone(), "other".to_owned()), "no".to_owned());
++        assert_eq!(one.bodies.len(), 1);
++        assert_eq!(one.bodies[&key], "hello\n");
++        assert!(Batch::default().bodies.is_empty());
++    }
++
++    #[test]
++    fn missing_git_marker_is_different_from_an_unreadable_repository() {
++        let root = std::env::temp_dir().join(format!("marker-{}", uuid::Uuid::new_v4().simple()));
++        let file = root.join("项目").join("src");
++        std::fs::create_dir_all(&file).unwrap();
++        // 测试目录本身可能位于开发仓内，因此无标记应等同于查找它的父级。
++        assert_eq!(repository_root(&file), repository_root(root.parent().unwrap()));
++        let marker = root.join(".git");
++        std::fs::create_dir(&marker).unwrap();
++        assert!(repository_root(&file).is_err());
++        std::fs::write(marker.join("HEAD"), "ref: refs/heads/main\n").unwrap();
++        assert_eq!(repository_root(&file), Ok(Some(root.clone())));
++        std::fs::remove_file(marker.join("HEAD")).unwrap();
++        std::fs::remove_dir(&marker).unwrap();
++        std::fs::write(&marker, "gitdir: ../worktrees/project\n").unwrap();
++        assert_eq!(repository_root(&file), Ok(Some(root.clone())));
++        std::fs::remove_file(marker).unwrap();
++        std::fs::remove_dir(&file).unwrap();
++        std::fs::remove_dir(file.parent().unwrap()).unwrap();
++        std::fs::remove_dir(root).unwrap();
+     }
+     #[test]
+     fn parent_repository_uses_only_the_selected_subproject() {
