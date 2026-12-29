@@ -481,7 +481,10 @@
           if (data.revisions) filterRevisions()
         }
         let target = key ? $(key) : null
-        if (enhanced && navFocused && changed) target = $('nav').querySelector('[aria-current=page]') || $('actions').querySelector('.current,[aria-current=page]')
+        // 设置齿轮重建后，F02 关闭时也把焦点留在 Studio 内，便于直接按 /。
+        if (navFocused && changed && (enhanced || (view==='settings' && $('revision-filter')))) {
+          target = $('nav').querySelector('[aria-current=page]') || $('actions').querySelector('.current,[aria-current=page]')
+        }
         if (toPreview) target = main.querySelector('.taskbar button')
         if (paging) {
           const buttons = main.querySelectorAll('.task-pages button')
@@ -569,6 +572,14 @@
     const query=$('revision-query'), changed=$('revision-changed'), count=$('revision-count')
     // defaultChecked 是最后一次确认的值；出厂值另由每行的 data-default 提供。
     const enabled=gate.defaultChecked || (saves.pending.has(gate.id) && !bar.hidden)
+    const shortcut=enabled ? query : gate
+    if (!shortcut.hasAttribute('aria-keyshortcuts')) {
+      const other=enabled ? gate : query
+      other.removeAttribute('aria-keyshortcuts')
+      other.removeAttribute('title')
+      shortcut.setAttribute('aria-keyshortcuts','/')
+      shortcut.title=enabled ? '按 / 定位筛选，按 Esc 清除筛选' : '按 / 定位分项回退筛选开关'
+    }
     const focus=root.activeElement
     const pin=!enabled && !bar.hidden && focus===gate ? gate.getBoundingClientRect().top : null
     if (!enabled) {
@@ -611,6 +622,25 @@
     changed.checked=false
     filterRevisions()
     query.focus()
+    return true
+  }
+  // 只响应 Studio 自己的按键。文本与数字输入、下拉选择和组合输入保留原行为。
+  function focusRevisionFilter(e) {
+    if (e.defaultPrevented || e.repeat || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey ||
+        locked || reading || $('confirm')?.open || root.activeElement!==e.target || e.target.isContentEditable ||
+        e.target.closest('textarea,select,input:not([type=checkbox]):not([type=range]),[role=textbox],[role=combobox],dialog')) return false
+    const bar=$('revision-filter')
+    if (!bar) return false
+    const next=$(bar.hidden ? 'revision-F07' : 'revision-query')
+    if (!next || next.disabled || !main.contains(next) || next.closest('[hidden],[inert]')) return false
+    next.focus({preventScroll:true})
+    if (root.activeElement!==next) return false
+    e.preventDefault();e.stopPropagation()
+    if (!bar.hidden) next.select()
+    // 焦点仍在开关上时，滚轮也可能已将它移出视口。只滚动 Studio，避开固定导航。
+    const shell=root.querySelector('.shell'), rect=next.getBoundingClientRect()
+    const top=shell.querySelector('header').getBoundingClientRect().bottom, bottom=shell.getBoundingClientRect().bottom
+    if (rect.top<top+4 || rect.bottom>bottom-4) shell.scrollTop+=(rect.top+rect.bottom-top-bottom)/2
     return true
   }
   function reflectSetting(id,saved,wanted=saved,previous) {
@@ -1106,6 +1136,7 @@
     },{signal})
     root.addEventListener('keydown',e=>{
       if (!e.isTrusted || e.isComposing || (route==='settings' && e.keyCode===229)) return
+      if (route==='settings' && (e.key==='/' || e.key==='／') && focusRevisionFilter(e)) return
       if(route==='feedback' && e.key==='Enter' && e.target.id==='feedback-code'){
         e.preventDefault();e.stopPropagation()
         if(!e.repeat)void feedback.perform($('feedback-query'))

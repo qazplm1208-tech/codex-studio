@@ -12,7 +12,7 @@ function segment(from,to) {
   return source.slice(start,end)
 }
 const program=new vm.Script([
-  ...['syncRevision','value','filterRevisions','clearRevisionFilter','reflectSetting','rememberSetting',
+  ...['syncRevision','value','filterRevisions','clearRevisionFilter','focusRevisionFilter','reflectSetting','rememberSetting',
     'drainSettings','writeSetting','editSetting','act','render'].map(name=>{
       const start=source.indexOf('function '+name+'(')
       const prefix=source.slice(start-6,start)==='async '?'async ':''
@@ -24,20 +24,29 @@ const program=new vm.Script([
 ].join('\n'))
 
 function fixture() {
-  const controls=new Map(), rows=[], events={}, calls=[], scroll={scrollTop:0}
+  const controls=new Map(), rows=[], events={}, calls=[]
+  const scroll={scrollTop:0,getBoundingClientRect:()=>({bottom:400}),
+    querySelector:()=>({getBoundingClientRect:()=>({bottom:42})})}
   const $=id=>controls.get(id)
   const root={activeElement:null,querySelector:()=>scroll,addEventListener:(type,fn)=>{events[type]=fn}}
   function element(id,props={}) {
-    const el={id,dataset:{},hidden:false,focus(){root.activeElement=el},
-      closest:selector=>selector==='#revision-list'?$('revision-list'):null,
-      hasAttribute:()=>false,setAttribute(){},removeAttribute(){},getAttribute:()=>id,
+    const attrs=new Map()
+    const el={id,dataset:{},hidden:false,focus(){root.activeElement=el},getBoundingClientRect:()=>({top:70,bottom:104}),
+      closest(selector){
+        if(selector==='#revision-list')return $('revision-list')
+        if(selector==='[hidden],[inert]')return el.hidden || el.inert ? el : null
+        if(selector.includes('input:not') && ['number','search','text'].includes(el.type))return el
+        return el.tag && selector.split(',').includes(el.tag)?el:null
+      },
+      hasAttribute:key=>attrs.has(key),setAttribute:(key,value)=>attrs.set(key,value),
+      removeAttribute:key=>attrs.delete(key),getAttribute:key=>attrs.get(key)??(key==='aria-label'?id:null),
       matches:s=>s==='[data-bind]' && !!el.dataset.bind,reportValidity:()=>true,...props}
     controls.set(id,el)
     return el
   }
   for(const id of ['revision-filter','revision-clear','revision-count','appearance-settings','confirm','toast'])element(id)
   element('revision-list',{querySelectorAll:()=>rows})
-  const query=element('revision-query',{type:'search',value:''})
+  const query=element('revision-query',{type:'search',value:'',select(){this.selection=[0,this.value.length]}})
   const changed=element('revision-changed',{type:'checkbox',checked:false})
   $('revision-filter').contains=n=>[query,changed,$('revision-clear')].includes(n)
   const shown=()=>rows.filter(r=>!r.hidden).map(r=>r.dataset.revision)
@@ -49,7 +58,10 @@ function fixture() {
   ]) {
     const input=element('revision-'+id,{type:'checkbox',checked:on,defaultChecked:on,
       dataset:{bind:JSON.stringify({call:'studio_revision',args:{id,enabled:!on}})},
-      getBoundingClientRect:()=>({top:shown().indexOf(id)*70-scroll.scrollTop})})
+      getBoundingClientRect(){
+        const top=shown().indexOf(id)*70-scroll.scrollTop
+        return {top,bottom:top+21}
+      }})
     if(id==='V01') input.getAttribute=()=> '浅色玻璃背景'
     rows.push({dataset:{revision:id,default:factory===undefined?'':String(factory)},
       textContent:id+' · '+label,contains:n=>n===input})
@@ -184,16 +196,20 @@ test('连续切换 F07，先到的回执不会吞掉仍在输入的查询',async
   assert.deepEqual(f.calls.map(c=>c.args.enabled),[false,true])
 })
 
-test('同一设置页重绘保留条件；切到其他页再返回即清空，读请求不带搜索词和筛选状态',async()=>{
+function settingsView(enhanced=false) {
   const f=fixture(), c=f.context, reads=[]
-  for(const id of ['nav','return','actions'])f.element(id)
+  const gear=f.element('current-settings')
+  const actions=f.element('actions',{querySelector:s=>s.includes('.current')?gear:null})
+  const from=f.element('old-settings',{closest:s=>s==='#actions'?actions:null})
+  f.element('nav',{querySelector:()=>null})
+  f.element('return')
   Object.assign(c,{
     generation:0,poll:null,clearTimeout(){},paused:false,feedbackEnabled:false,returnEnabled:false,returnEpoch:0,
     tabPlaces:new Map(),state:{},lastMarkup:'',host:f.element('host'),appearance:{render(){}},
-    revealTab(){},position:()=>0,schedule(){},clearProgress(){},status(){},progress(){},toast:assert.fail,
+    revealTab(){},position:()=>0,schedule(){},clearProgress(){},status(){},progress(){},toast(message){if(message)assert.fail(message)},
     async readView(_,args){
       reads.push(JSON.parse(JSON.stringify(args)))
-      return {html:'测试页',revisions:args.view==='settings'?'测试列表':'',feedbackEnabled:false}
+      return {html:'测试页',revisions:args.view==='settings'?'测试列表':'',feedbackEnabled:false,enhanced}
     },
     layout(dest){
       if(dest!==c.main)return
@@ -205,6 +221,11 @@ test('同一设置页重绘保留条件；切到其他页再返回即清空，�
   c.document.createElement=()=>({})
   c.main.querySelector=()=>null
   c.main.prepend=c.main.setAttribute=()=>{}
+  c.main.contains=n=>n!==gear && n!==from && f.$(n.id)===n
+  return {f,c,reads,gear,from}
+}
+test('同一设置页重绘保留条件；切到其他页再返回即清空，读请求不带搜索词和筛选状态',async()=>{
+  const {f,c,reads}=settingsView()
   f.only(true);f.search('回查原话')
   await c.render('settings',{})
   assert.deepEqual(f.shown(),['B05'])
@@ -216,4 +237,78 @@ test('同一设置页重绘保留条件；切到其他页再返回即清空，�
   assert.equal(f.changed.checked,false)
   assert.equal(f.shown().length,7)
   assert.deepEqual(reads,['settings','home','settings'].map(view=>({view,state:{reuse:false}})))
+})
+
+test('从设置齿轮按 / 直接定位并选中已有查询；F02 关闭也不丢失键盘入口',async()=>{
+  for(const enhanced of [true,false]){
+    const {f,c,gear,from,reads}=settingsView(enhanced)
+    c.route='home';from.focus()
+    await c.render('settings',{})
+    assert.equal(f.root.activeElement,gear)
+    assert.equal(c.main.contains(gear),false,'原版齿轮在内容区之外')
+    assert.equal(f.query.getAttribute('aria-keyshortcuts'),'/')
+    assert.equal(f.fire('keydown',gear,{key:'/'}),true)
+    assert.equal(f.root.activeElement,f.query)
+    for(const [word,key] of [['回查原话','/'],['b14','／']]){
+      f.search(word);f.only(true)
+      assert.equal(f.fire('keydown',f.changed,{key}),true)
+      assert.equal(f.root.activeElement,f.query)
+      assert.deepEqual(f.query.selection,[0,word.length])
+      assert.equal(f.query.value,word)
+      assert.equal(f.changed.checked,true)
+    }
+    assert.equal(reads.length,1)
+    assert.equal(f.calls.length,0)
+  }
+})
+
+test('F07 关闭后重新进设置，/ 只聚焦恢复开关，不写入也不改变开关；重新开启后回到筛选框',async()=>{
+  const {f,c,gear,from}=settingsView(true), gate=f.$('revision-F07')
+  f.toggle('F07');f.calls[0].resolve();await idle()
+  c.route='home';from.focus()
+  await c.render('settings',{})
+  assert.equal(gate.getAttribute('aria-keyshortcuts'),'/')
+  assert.equal(f.query.hasAttribute('aria-keyshortcuts'),false)
+  assert.equal(f.fire('keydown',gear,{key:'/'}),true)
+  assert.equal(f.root.activeElement,gate)
+  const visible=()=>gate.getBoundingClientRect().top>42 && gate.getBoundingClientRect().bottom<400
+  assert.ok(visible())
+  f.root.querySelector('.shell').scrollTop=0
+  assert.equal(visible(),false)
+  assert.equal(f.fire('keydown',gate,{key:'/'}),true)
+  assert.ok(visible())
+  assert.equal(gate.checked,false)
+  assert.equal(f.calls.length,1)
+  f.toggle('F07');f.calls[1].resolve();await idle()
+  assert.equal(gate.hasAttribute('aria-keyshortcuts'),false)
+  assert.equal(f.fire('keydown',gate,{key:'/'}),true)
+  assert.equal(f.root.activeElement,f.query)
+  assert.equal(f.calls.length,2)
+})
+
+test('不接管文字和数值输入、原生选择、输入法、弹窗、修饰键、其他页或影子根外的 /',()=>{
+  const f=fixture(), c=f.context, gear=f.element('gear')
+  const untouched=(node,props={},type='keydown')=>{
+    const before=f.root.activeElement
+    assert.equal(f.fire(type,node,{key:'/',...props}),false)
+    assert.equal(f.root.activeElement,before)
+  }
+  f.search('b14')
+  for(const node of [f.query,f.element('输入',{type:'text'}),f.element('数字',{type:'number'}),
+      f.element('多行',{tag:'textarea'}),f.element('选择',{tag:'select'}),f.element('可编辑',{isContentEditable:true})]){
+    node.focus();untouched(node)
+  }
+  assert.equal(f.query.selection,undefined)
+  gear.focus()
+  for(const props of [{ctrlKey:true},{metaKey:true},{shiftKey:true},{altKey:true},{key:'f',ctrlKey:true},
+      {key:'?',code:'Slash'},{key:'、',code:'Slash'},{isComposing:true},{keyCode:229},{repeat:true},
+      {isTrusted:false},{defaultPrevented:true}])untouched(gear,props)
+  for(const item of ['locked','reading']){c[item]=true;untouched(gear);c[item]=false}
+  f.$('confirm').open=true;untouched(gear);f.$('confirm').open=false
+  c.route='home';untouched(gear);c.route='settings'
+  for(const item of ['disabled','hidden','inert']){f.query[item]=true;untouched(gear);f.query[item]=false}
+  f.root.activeElement=null
+  untouched(gear)
+  untouched(f.element('原版聊天输入框'),{},'doc-keydown')
+  assert.equal(f.calls.length,0)
 })
