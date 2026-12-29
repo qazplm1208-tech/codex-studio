@@ -2,7 +2,6 @@
 // 以固定公开计划和工作区数据驱动真实模型通道。只检查公开结果和请求元数据，不记录指令或工具正文。
 const {assert,variant,via,run,one,mixed,scan,input,main,initial,modified,body,ok,exec,
   marker,unrelated,papers,read,tree,mode,model,delay}=require('./thread-review-kit.cjs')
-const more=['-c','tools.update_plan.enabled=true']
 const keepPrivate='STATUS_EXPLANATION_MUST_STAY_LOCAL_78'
 const direct='请去掉额外的报表整理，只修正计时器。'
 const plan=(steps,progress=0)=>input({name:'update_plan',args:{explanation:keepPrivate,plan:steps.map((step,i)=>({
@@ -15,7 +14,7 @@ const redirect=()=>({decision:'redirect',detail:direct,suggestion:''})
 const stats={variant,via,checks:0,progress:0,change:0,ordinary:0,errors:[]}
 async function check(label,options,counts,verify){
  try{
-   const result=await run({...options,extra:more})
+   const result=await run(options)
    for(const [k,n] of Object.entries(counts))assert.equal(result.audit[k],n,'调用次数不符：'+k)
    if(verify)verify(result)
    stats.progress+=result.audit.progress;stats.change+=result.audit.change;stats.ordinary+=result.audit.main
@@ -30,7 +29,7 @@ function clean(data){
 }
 function forbidden(){throw Error('没有新决策，不应启动额外模型请求')}
 async function test(){
- await check('直接模式不新增模型请求',{choice:'direct',review:forbidden,
+ await check('直接模式不新增模型请求',{choice:'direct',extra:['-c','tools.update_plan.enabled=true'],review:forbidden,
   steps({n,d}){
     if(n===1)return plan(routine)
     if(n===2)return scan()
