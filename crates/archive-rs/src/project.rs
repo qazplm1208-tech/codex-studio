@@ -141,6 +141,54 @@ fn repeats(
     changes
 }
 
+// B23 先检查整批，再按原序跳过放不下的项。禁止从混合计划中单独摘出预览，
+// 也不能把仅凭首尾对上的隐藏原件、继承结果或已经投影过的内容当成新读取。
+fn fit_ingress(
+    cfg: &Settings,
+    q: &Request,
+    docs: &[Doc],
+    changes: &mut Vec<Candidate>,
+    mut room: usize,
+) -> bool {
+    if room == 0
+        || !cfg.studioRevisions.B23
+        || !cfg.studioRevisions.B17
+        || q.wire != 2
+        || q.agent
+        || changes.len() < 2
+    {
+        return false;
+    }
+    if !changes.iter().all(|item| {
+        let d = &docs[item.seq];
+        item.kind == "ingress"
+            && item.basis.is_none()
+            && d.fresh
+            && d.captured
+            && d.old.is_none()
+            && d.current.is_none()
+            && d.hidden.is_none()
+            && !d.protected
+            && d.w.group == q.group
+            && d.w.round == q.round
+            && d.w.read
+            && d.w.verified
+            && !d.w.failed
+            && !d.w.inherited
+            && crate::util::valid_sig(&d.w.source)
+    }) {
+        return false;
+    }
+    changes.retain(|item| {
+        let Some(left) = room.checked_sub(docs[item.seq].raw().len()) else {
+            return false;
+        };
+        room = left;
+        true
+    });
+    !changes.is_empty()
+}
+
 fn stage(
     docs: &[Doc],
     cfg: &Settings,
@@ -451,17 +499,36 @@ impl Projector {
                 }
             }
         }
-        let size = phase.bytes(&docs)
+        let phase_bytes = phase.bytes(&docs);
+        let size = phase_bytes
             + changes
                 .iter()
                 .map(|c| docs[c.seq].raw().len())
                 .sum::<usize>();
-        let capacity = size != 0 && size + db.total_bytes()? > cfg.maxMB * 1024 * 1024;
+        let room = if size == 0 {
+            0
+        } else {
+            (cfg.maxMB * 1024 * 1024).saturating_sub(db.total_bytes()?)
+        };
+        let capacity = size > room;
+        let partial = capacity
+            && !state.force
+            && !phase.marked()
+            && phase_bytes == 0
+            && q.budget["stageEvent"] != "queued"
+            && notice.is_none()
+            && !resume.hold
+            && fit_ingress(cfg, q, &docs, &mut changes, room);
         if capacity {
-            stats["reason"] = json!("归档已达到上限，本轮保留新原文");
+            stats["reason"] = json!(if partial {
+                "归档余量不足，仅缩短部分独立读取，其余保留原文"
+            } else {
+                "归档已达到上限，本轮保留新原文"
+            });
             stats["stage"] = json!(false);
             notice = None;
-        } else {
+        }
+        if !capacity || partial {
             let mut removed = 0usize;
             for item in changes {
                 let doc = &docs[item.seq];
@@ -504,13 +571,15 @@ impl Projector {
                 }
                 edits.insert(doc.w.index, item.text);
             }
-            if let Some(cost) = charge {
+            if !capacity && let Some(cost) = charge {
                 session.budget.commit(total, q.round, cost)
             }
             if removed > 0 {
                 session.policy.retired(total, removed, mid)
             }
-            phase.publish(db, thread, q, &docs, &mut edits)?;
+            if !capacity {
+                phase.publish(db, thread, q, &docs, &mut edits)?;
+            }
         }
         stats["used"] = json!(edits.len());
         stats["earliest"] = json!(edits.keys().min());
@@ -601,5 +670,120 @@ impl Projector {
         }
         tx.commit()?;
         Ok(result)
+    }
+}
+
+#[cfg(test)]
+mod capacity_tests {
+    use super::*;
+    use crate::model::Wire;
+
+    fn batch() -> (Request, Vec<Doc>) {
+        let temp = tempfile::tempdir().unwrap();
+        let db = Vault::open(&temp.path().join("live-compact")).unwrap();
+        let mut bank = Bank::default();
+        let q = Request {
+            wire: 2,
+            group: 1,
+            round: 3,
+            ..Default::default()
+        };
+        let rows = [36_000, 19_000, 16_500]
+            .into_iter()
+            .enumerate()
+            .map(|(index, bytes)| Wire {
+                id: format!("read_{index}"),
+                name: "read_file".into(),
+                group: q.group,
+                round: q.round,
+                index,
+                bytes,
+                text: Some("x".repeat(bytes)),
+                signature: "a".repeat(32),
+                source: "b".repeat(32),
+                inline: true,
+                read: true,
+                verified: true,
+                ..Default::default()
+            })
+            .collect();
+        let Packet::Ready(all, ..) = bank.hydrate("test", 2, q.round, rows, true).unwrap() else {
+            unreachable!();
+        };
+        let docs = documents(
+            &db,
+            &mut bank,
+            &Session::default(),
+            "test",
+            &q,
+            all,
+            &Settings::default(),
+        )
+        .unwrap();
+        (q, docs)
+    }
+
+    fn candidates(docs: &[Doc]) -> Vec<Candidate> {
+        docs.iter()
+            .map(|d| Candidate::new(d, "ingress", "可回读预览".into()))
+            .collect()
+    }
+
+    #[test]
+    fn partial_fits_in_original_order_and_never_exceeds_room() {
+        let (q, docs) = batch();
+        for (room, expected) in [
+            (0, vec![]),
+            (16_499, vec![]),
+            (16_500, vec![2]),
+            (35_499, vec![1]),
+            (35_500, vec![1, 2]),
+            (52_500, vec![0, 2]),
+        ] {
+            let mut items = candidates(&docs);
+            let partial = fit_ingress(&Settings::default(), &q, &docs, &mut items, room);
+            assert_eq!(partial, !expected.is_empty());
+            if partial {
+                assert_eq!(items.iter().map(|c| c.seq).collect::<Vec<_>>(), expected);
+                assert!(items.iter().map(|c| docs[c.seq].raw().len()).sum::<usize>() <= room);
+            }
+        }
+    }
+
+    #[test]
+    fn unsafe_or_dependent_batch_stays_whole() {
+        let (mut q, mut docs) = batch();
+        for flags in [json!({"B17":false}), json!({"B23":false}), json!({"B17":null})] {
+            let cfg = Settings::default().patch(&json!({"studioRevisions":flags}));
+            let mut items = candidates(&docs);
+            assert!(!fit_ingress(&cfg, &q, &docs, &mut items, 35_500));
+            assert_eq!(items.len(), 3);
+        }
+        let reject = |q: &Request, docs: &[Doc], mut items: Vec<Candidate>| {
+            assert!(!fit_ingress(&Settings::default(), q, docs, &mut items, 35_500));
+            assert_eq!(items.len(), 3, "拒绝拆批前不能先丢掉超额项");
+        };
+        for kind in ["basis", "delta", "stage", "cut", "fold", "repeat", "overlap"] {
+            let mut items = candidates(&docs);
+            items[0].kind = kind;
+            reject(&q, &docs, items);
+        }
+        let mut items = candidates(&docs);
+        items[2].basis = Some(1);
+        reject(&q, &docs, items);
+        q.agent = true;
+        reject(&q, &docs, candidates(&docs));
+        q.agent = false;
+        q.wire = 1;
+        reject(&q, &docs, candidates(&docs));
+        q.wire = 2;
+        docs[0].hidden = Some(std::rc::Rc::new("不可推断的被截断正文".into()));
+        reject(&q, &docs, candidates(&docs));
+        docs[0].hidden = None;
+        docs[0].w.verified = false;
+        reject(&q, &docs, candidates(&docs));
+        docs[0].w.verified = true;
+        docs[0].w.source.clear();
+        reject(&q, &docs, candidates(&docs));
     }
 }
