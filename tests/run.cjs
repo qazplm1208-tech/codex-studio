@@ -18,7 +18,7 @@ function main(){
  for(const f of ['host','sidebar','sidebar-appearance','sidebar-feedback'])files.push('crates/studio-rs/resources/'+f+'.js')
  files.push('crates/studio-rs/src/background/snapshot.js')
  for(const f of files)check(process.execPath,['--check',f])
- check(process.execPath,['--test','tests/sidebar-navigation.cjs','tests/sidebar-appearance.cjs','tests/sidebar-feedback.cjs','tests/sidebar-settings.cjs','tests/revision-filter.cjs','tests/compact-upstream.cjs','tests/trial-scope-test.cjs'])
+ check(process.execPath,['--test','tests/sidebar-navigation.cjs','tests/sidebar-appearance.cjs','tests/sidebar-feedback.cjs','tests/sidebar-settings.cjs','tests/revision-filter.cjs','tests/revision-dependencies.cjs','tests/compact-upstream.cjs','tests/trial-scope-test.cjs'])
  const config=path.resolve(process.env.LC_RUN_ROOT||path.join(root,'dist/Codex-0.177.4'))
  const runtime=path.resolve(process.env.LC_RUNTIME_EXE||path.join(config,'desktop/resources/app/StudioRuntime.exe'))
  if(!fs.existsSync(runtime))throw Error('请提供 LC_RUNTIME_EXE 或安装到隔离的 LC_RUN_ROOT')
@@ -27,6 +27,7 @@ function main(){
  Object.assign(env,{LC_RUN_ROOT:config,LC_RUNTIME_EXE:runtime})
  const test=(name,...flags)=>check(process.execPath,['--no-warnings','tests/'+name+'.cjs',...flags],env)
  test('workspace-contract')
+ test('usage-spikes')
  for(const name of ['style-contract','studio-test','sidebar-computer','usage-test','usage-coverage','usage-page-equivalence','usage-cache-screen','usage-phase','resume-preview','history-index-test','cache-health','economy-usage','route-state','quota-guard','memory-governor'])test(name)
  // 离线出题器编译在原生服务里，不在独立的 StudioRuntime.exe 中。集成模式必须实跑。
  const engine=fs.existsSync(path.join(config,'engine/bin/codex-studio-native.exe'))
@@ -46,6 +47,24 @@ function main(){
  for(const flags of [[],['--custom']]){
    test('overlap-wire',...flags)
    test('windows-read-encoding',...flags)
+   for(const format of [[],['--code']]){
+     test('workspace-overlap',...flags,...format)
+     if(args.includes('--stress'))test('workspace-overlap-bench',...flags,...format)
+   }
+   test('edit-guard',...flags)
+   test('edit-guard-turns',...flags)
+   test('edit-guard-files',...flags)
+   test('edit-guard-integrity',...flags)
+   test('edit-guard-git',...flags)
+   test('edit-guard-permissions',...flags)
+   test('edit-guard-tree',...flags)
+   test('edit-guard-isolate',...flags)
+   test('edit-scope-language',...flags)
+   test('edit-guard-rename',...flags)
+   test('edit-commands',...flags)
+   test('tool-reviews',...flags,...(args.includes('--stress')?['--stress']:[]))
+   test('tool-reviews','--code',...flags)
+   if(args.includes('--stress'))test('edit-guard-bench',...flags)
  }
  for(const flags of [[],['--custom']])test('workspace-hygiene',...flags)
  for(const flag of ['--official','--custom'])test('compact-semantics',flag)
