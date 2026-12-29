@@ -76,6 +76,7 @@ const LAYOUT: &[Target] = &[
             "44-studio-local-rename.patch",
             "45-studio-guard-io.patch",
             "46-studio-scope-language.patch",
+            "47-studio-exact-bytes.patch",
         ],
     },
     Target {
@@ -125,6 +126,7 @@ const LAYOUT: &[Target] = &[
             "44-studio-local-rename.patch",
             "45-studio-guard-io.patch",
             "46-studio-scope-language.patch",
+            "47-studio-exact-bytes.patch",
         ],
     },
     Target {
@@ -467,6 +469,7 @@ mod tests {
             "44-studio-local-rename.patch",
             "45-studio-guard-io.patch",
             "46-studio-scope-language.patch",
+            "47-studio-exact-bytes.patch",
         ];
         for name in ["official", "custom"] {
             let target = LAYOUT.iter().find(|t| t.name == name).unwrap();
