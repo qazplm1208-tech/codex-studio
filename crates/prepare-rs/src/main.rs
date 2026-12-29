@@ -71,6 +71,7 @@ const LAYOUT: &[Target] = &[
             "39-windows-read-encoding.patch",
             "40-workspace-overlap.patch",
             "41-studio-edit-boundary.patch",
+            "42-studio-command-boundary.patch",
         ],
     },
     Target {
@@ -115,6 +116,7 @@ const LAYOUT: &[Target] = &[
             "39-windows-read-encoding.patch",
             "40-workspace-overlap.patch",
             "41-studio-edit-boundary.patch",
+            "42-studio-command-boundary.patch",
         ],
     },
     Target {
@@ -452,6 +454,7 @@ mod tests {
             "39-windows-read-encoding.patch",
             "40-workspace-overlap.patch",
             "41-studio-edit-boundary.patch",
+            "42-studio-command-boundary.patch",
         ];
         for name in ["official", "custom"] {
             let target = LAYOUT.iter().find(|t| t.name == name).unwrap();
