@@ -14,8 +14,8 @@ function reply(res,n,item,meter,transformations){
  const id='reader_'+n,call_id='readcall_'+n
  if(item?.compact){
     item={type:'compaction',encrypted_content:'local_fixture_checkpoint_'+n}
- }else if(item?.exec){
-    item={id,call_id,name:'exec',type:'custom_tool_call',status:'in_progress',input:item.exec}
+ }else if(item?.exec||item?.patch){
+    item={id,call_id,name:item.patch?'apply_patch':'exec',type:'custom_tool_call',status:'in_progress',input:item.patch||item.exec}
     write({type:'response.output_item.added',output_index:0,item:{...item,input:''}})
     write({type:'response.custom_tool_call_input.delta',item_id:id,output_index:0,delta:item.input})
  }else if(item?.search){
