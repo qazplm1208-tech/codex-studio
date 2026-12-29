@@ -68,6 +68,7 @@ const LAYOUT: &[Target] = &[
             "36-stage-bundled.patch",
             "37-quiet-identity.patch",
             "38-workspace-hygiene.patch",
+            "39-windows-read-encoding.patch",
         ],
     },
     Target {
@@ -109,6 +110,7 @@ const LAYOUT: &[Target] = &[
             "36-stage-bundled.patch",
             "37-quiet-identity.patch",
             "38-workspace-hygiene.patch",
+            "39-windows-read-encoding.patch",
         ],
     },
     Target {
@@ -443,6 +445,7 @@ mod tests {
             "36-stage-bundled.patch",
             "37-quiet-identity.patch",
             "38-workspace-hygiene.patch",
+            "39-windows-read-encoding.patch",
         ];
         for name in ["official", "custom"] {
             let target = LAYOUT.iter().find(|t| t.name == name).unwrap();
