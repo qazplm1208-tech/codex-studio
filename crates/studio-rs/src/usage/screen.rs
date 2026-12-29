@@ -88,6 +88,7 @@ impl Statistics {
             "开始日期":r.from,"结束日期":r.to,"按日期":dates,"额度快照":bounded(windows,12),
             "统计覆盖":coverage,"忽略异常":failures.malformed,"无法读取的文件":failures.unreadable
         });
+        self.add_review_breakdown(&mut report);
         if let Some(idx) = index {
             report["历史加速"] = idx.count.json();
         }

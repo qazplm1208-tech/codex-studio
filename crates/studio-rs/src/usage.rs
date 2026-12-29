@@ -229,6 +229,8 @@ struct Statistics {
     brief: bool,
     top: usize,
     all: Total,
+    review: Total,
+    review_requests: [u64;3],
     compact: Total,
     after: Total,
     pre: u64,
@@ -332,6 +334,15 @@ fn market(x: &Row) -> &str {
     }
 }
 impl Statistics {
+    fn add_review_breakdown(&self, report: &mut V) {
+        if self.review.n == 0 { return; }
+        let [progress, scope, change] = self.review_requests;
+        let mut review = self.review.totals();
+        review["进展判断"] = json!(progress);
+        review["范围审核"] = json!(scope);
+        review["补丁审查"] = json!(change);
+        report["审查用量"] = review;
+    }
     fn count(&mut self, item: &Combined) {
         self.counts[if item.shared && item.native {
             2
@@ -344,6 +355,19 @@ impl Statistics {
             self.counts[3] += 1
         }
         self.all.add(&item.row);
+        // 同一批已经筛选、去重的记录。审查费用是总数中的一部分，不再累加进总计。
+        let row = &item.row;
+        if !self.brief && item.native && row.role == "agent" && row.kind == "sample" {
+            use crate::history::ReviewKind;
+            let stage = match row.review_kind {
+                Some(ReviewKind::Progress) => 0,
+                Some(ReviewKind::Scope) => 1,
+                Some(ReviewKind::Change) => 2,
+                _ => return,
+            };
+            self.review_requests[stage] += 1;
+            self.review.add(row);
+        }
     }
 
     fn accept(
@@ -922,6 +946,7 @@ fn collect_inner(ctx: &App, query: &V, whole: bool, view: View) -> Res<V> {
   "任务轮数":task_count,"用户轮次及子任务轮次":stats.turns.len(),"会话数":stats.threads.len(),"忽略重复":stats.dup,"忽略异常":failures.malformed,"无法读取的文件":failures.unreadable,
   "最后响应时间戳":stats.all.last,"开始日期":r.from,"结束日期":r.to,"异常数":stats.errors,"读取来源":names,"模式":r.mode,"detail":r.detail,"resumeEnabled":config["checkpointResume"],"largeInput":config["resumeMinTokens"],
   "单次响应均值":{"输入":stats.all.avg(stats.all.input,2),"输出":stats.all.avg(stats.all.out,2),"未命中":stats.all.avg_known(stats.all.lost(),2)}});
+    stats.add_review_breakdown(&mut report);
     report["新增输入"] = stats.fresh.report();
     report["未命中会话排行"] = economy::hot(&stats);
     report["显示上限"] = json!(query["top"].as_u64().unwrap_or(10));

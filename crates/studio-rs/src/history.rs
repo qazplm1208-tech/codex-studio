@@ -17,6 +17,15 @@ use std::{
 const LIMIT: usize = 80 * 1024 * 1024;
 const CACHE_LIMIT: usize = 16 * 1024 * 1024;
 const CAP: i64 = 96 * 1024 * 1024;
+#[derive(Deserialize, Serialize, Debug, Clone, Copy)]
+#[serde(rename_all = "lowercase")]
+pub enum ReviewKind {
+    Change,
+    Scope,
+    Progress,
+    #[serde(other)]
+    Unknown,
+}
 #[derive(Deserialize, Serialize, Default, Debug, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct Row {
@@ -28,6 +37,9 @@ pub struct Row {
     pub response: String,
     pub role: String,
     pub kind: String,
+    // 只认引擎的固定审查分类。旧版记录和普通子代理不靠名字猜测来源。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_kind: Option<ReviewKind>,
     pub client: String,
     pub build: String,
     pub model: String,

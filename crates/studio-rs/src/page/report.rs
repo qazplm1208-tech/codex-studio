@@ -146,6 +146,17 @@ fn headline(r: &V, has_phase: bool) -> String {
         );
     }
     out.push_str("</div>");
+    if let Some(reviews) = r.get("审查用量") {
+        let missed = if millis(&reviews["缺少缓存读数"]) > 0 {
+            "缓存明细不全".to_owned()
+        } else {
+            format!("未命中 {}",num(&reviews["未命中输入"]))
+        };
+        let _ = write!(out,
+            r#"<div class="line caption overview-line" id="review-usage"><span>其中审查代理 {} 次</span><span>进展 {} · 范围 {} · 补丁 {}</span><span>输入 {} · {} · 输出 {}</span></div>"#,
+            num(&reviews["请求"]),num(&reviews["进展判断"]),num(&reviews["范围审核"]),num(&reviews["补丁审查"]),
+            num(&reviews["输入"]),missed,num(&reviews["输出"]));
+    }
     if unknown {
         out += &note(
             &format!(
