@@ -66,7 +66,7 @@ function fixture(initial={},spec=rules) {
   $('revision-filter').hidden=true
   $('revision-filter').contains=n=>[query,$('revision-changed'),$('revision-clear')].includes(n)
   for(const key of ['B03','B11','B12','B14','B17','B18','B20','B23','B24','B25','B26','V01','V02','V03','F04','F07','F08',
-      'usageStats','cacheDiagnostics','routeMonitor','taskMemory','subagentTools','workspaceRead','deduplicate']) {
+      'F09','usageStats','cacheDiagnostics','routeMonitor','taskMemory','subagentTools','workspaceRead','deduplicate']) {
     const id=name(key), def=key!=='V01', on=initial[key]??def
     const item=el(id,{type:'checkbox',checked:on,defaultChecked:on})
     const action=id===key?{call:'studio_settings_update',setting:key}:{call:'studio_revision',args:{id:key,enabled:!on}}
@@ -255,5 +255,15 @@ test('缺失控制项不推断关闭；错配、已过期或被弹窗挡住的�
   f.click(link)
   assert.equal(f.root.activeElement,f.$('revision-query'))
   assert.deepEqual(f.shown(),['B24'])
+  assert.equal(f.writes.length,0)
+})
+
+test('F07 关闭时 F08 仍能从已开启的 F09 定位原筛选开关，不会代为恢复',()=>{
+  const f=fixture({F07:false},{F09:{keys:['revision-F07']}})
+  assert.deepEqual(f.keys('F09'),['revision-F07'])
+  f.click(f.button('F09','F07'))
+  assert.equal(f.root.activeElement,f.$('revision-F07'))
+  assert.equal(f.$('revision-F07').checked,false)
+  assert.equal(f.$('revision-F09').checked,true)
   assert.equal(f.writes.length,0)
 })

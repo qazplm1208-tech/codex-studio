@@ -417,6 +417,7 @@ fn revision_dependencies(id: &str, conditions: &V) -> Option<V> {
         ],
         "B23" | "B25" => &["revision-B17"],
         "B24" => &["revision-B17", "deduplicate"],
+        "F09" => return Some(json!({"keys":["revision-F07"]})),
         "N01" => return Some(json!({"keys":["revision-F03"]})),
         // 原外观区域负责区分无图、图片不可用和深色主题，这里只补上定位入口。
         "V02" | "F04" => return Some(json!({"keys":["revision-V01"],"appearance":true})),
@@ -472,6 +473,11 @@ fn render_revisions(data: &V) -> String {
 <button type="button" id="revision-clear" class="link" aria-label="清除筛选" disabled>清除</button></span>
 </div>"#,
         );
+        if items.iter().any(|item| item["id"] == "F09") {
+            body.push_str(
+                r#"<div class="line help" id="setting-locations" role="group" aria-label="普通设置位置" hidden></div>"#,
+            );
+        }
         r#"<span id="revision-count" class="caption" role="status" aria-atomic="true" hidden></span>"#
     } else {
         ""
@@ -602,6 +608,7 @@ fn revision_dependencies_distinguish_archive_ingress_and_optional_phase_paths() 
     }
     assert_eq!(rule("V03")["keys"], json!(["revision-V01", "revision-V02"]));
     assert_eq!(rule("F04")["keys"], json!(["revision-V01"]));
+    assert_eq!(rule("F09")["keys"], json!(["revision-F07"]));
     for id in ["F07", "F08", "B17", "X99"] {
         assert!(revision_dependencies(id, &enabled).is_none());
     }
@@ -729,6 +736,15 @@ pub fn settings_page(ctx: &App) -> Res<String> {
             let value = &values[key];
             let title = text(&spec["title"]);
             let desc = text(&spec["description"]);
+            // 只标记内置普通设置的静态标题。分组跳转、维护操作、选项值与说明不参与匹配。
+            let alias = match key {
+                "deduplicate" => "去重",
+                "routeMonitor" => "路由监测",
+                "cacheDiagnostics" => "未命中 缓存未命中",
+                "usageStats" => "用量",
+                "autoBackup" => "备份",
+                _ => "",
+            };
             let mut action =
                 json!({"setting":key,"call":"studio_settings_update","notice":"设置已保存。"});
             match key {
@@ -789,7 +805,7 @@ pub fn settings_page(ctx: &App) -> Res<String> {
             };
             let _ = write!(
                 rows,
-                "<div class=\"row\"><div><h3><label for=\"{key}\">{title}</label></h3><p>{desc}</p></div>{control}</div>"
+                "<div class=\"row\"><div><h3><label for=\"{key}\" data-setting-alias=\"{alias}\">{title}</label></h3><p>{desc}</p></div>{control}</div>"
             );
         }
         out += &group(

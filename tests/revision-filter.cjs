@@ -13,7 +13,7 @@ function segment(from,to) {
 }
 const program=new vm.Script([
   ...['syncRevision','value','updateRevisionState','filterRevisions','clearRevisionFilter','focusRevisionFilter','focusSetting','reflectSetting','rememberSetting',
-    'drainSettings','writeSetting','editSetting','act','render'].map(name=>{
+    'settingLocations','locateSetting','drainSettings','writeSetting','editSetting','act','render'].map(name=>{
       const start=source.indexOf('function '+name+'(')
       const prefix=source.slice(start-6,start)==='async '?'async ':''
       return prefix+segment('function '+name+'(','\n  }')+'\n  }'
@@ -328,4 +328,149 @@ test('不截获原版 /；组合输入、编辑、其他按钮、弹窗、修饰
   untouched(gear)
   untouched(f.element('原版聊天输入框'),{key:'/'},'doc-keydown')
   assert.equal(f.calls.length,0)
+})
+
+function ordinaryView(duplicate=false) {
+  const f=fixture(), c=f.context, labels=[], items=[]
+  let back
+  const box=f.element('setting-locations',{hidden:true,
+    replaceChildren(...parts){items.splice(0,items.length,...parts)},append(item){items.push(item)},
+    contains:item=>items.includes(item),querySelector:()=>buttons()[0]})
+  const buttons=()=>items.filter(item=>item.dataset?.settingTarget)
+  const keys=()=>buttons().map(item=>item.dataset.settingTarget)
+  c.$=id=>id==='setting-return'?back:f.$(id)
+  c.main.contains=node=>c.$(node.id)===node || items.includes(node)
+  c.main.querySelectorAll=selector=>{
+    assert.equal(selector,'label[data-setting-alias]')
+    return labels
+  }
+  f.element('revision-F09',{type:'checkbox',checked:true,defaultChecked:true,
+    dataset:{bind:JSON.stringify({call:'studio_revision',args:{id:'F09',enabled:false}})}})
+  const focus=node=>{
+    const old=f.root.activeElement
+    if(old?.type==='number' && old.dataset.settingDraft)f.fire('change',old)
+    f.root.activeElement=node
+  }
+  f.query.focus=()=>focus(f.query)
+  c.document.createElement=()=>{
+    const button=f.element('',{focus(){focus(this)},remove(){if(back===this)back=undefined}})
+    return button
+  }
+  const aliases={deduplicate:'去重',routeMonitor:'路由监测',cacheDiagnostics:'未命中 缓存未命中',usageStats:'用量',autoBackup:'备份'}
+  const settings=require('../crates/studio-rs/resources/settings.json')
+  for(const section of settings.layout)for(const {property:id} of section.items){
+    if(!id)continue
+    const spec=settings.schema.properties[id]
+    const group={querySelector:s=>s==='h2'?{textContent:section.title}:null}
+    const field={append(item){back=item}}
+    const label={htmlFor:id,textContent:spec.title,dataset:{settingAlias:aliases[id]||''},
+      closest:s=>s==='section'?group:null,parentElement:{parentElement:field}}
+    const row={querySelector:s=>s==='label[data-setting-alias]'?label:null,firstElementChild:field}
+    labels.push(label)
+    const input=f.element(id,{type:{boolean:'checkbox',integer:'number',string:'select-one'}[spec.type],
+      dataset:{bind:JSON.stringify({call:'studio_settings_update',setting:id})},closest:s=>s==='.row'?row:null})
+    if(id==='quotaFloor')input.value=input.defaultValue='10'
+    else Object.defineProperty(input,'value',{get(){assert.fail('定位不得读取普通设置的值')}})
+    Object.defineProperty(row,'textContent',{get(){assert.fail('定位不得读取整行、路径或配置说明')}})
+  }
+  if(duplicate)for(const label of labels.slice(0,2))label.textContent='重名选项'
+  const press=props=>f.fire('keydown',f.root.activeElement,{key:'Enter',...props})
+  return {f,c,box,keys,buttons,press,back:()=>back}
+}
+
+test('F09 只匹配公开标题、组名和固定别名，编号保持唯一，不计入非默认项',()=>{
+  const {f,box,keys}=ordinaryView()
+  for(const [word,id] of [['缩短重复的工具结果','deduplicate'],['去重','deduplicate'],['路由监测','routeMonitor'],
+    ['未命中','cacheDiagnostics'],['用量','usageStats'],['备份','autoBackup'],['缓存 去重','deduplicate']]){
+    f.search(word)
+    assert.equal(keys()[0],id)
+    assert.ok(keys().length<=3)
+  }
+  f.search('缓存与工具结果')
+  assert.equal(keys().length,3)
+  f.search('b14')
+  assert.deepEqual(f.shown(),['B14'])
+  assert.equal(box.hidden,true)
+  for(const word of ['gpt-6.3-astra','probeModel','C:\\文档\\私人位置','清理统计索引','不会匹配的文字','']){
+    f.search(word);assert.deepEqual(keys(),[])
+  }
+  f.search('去重')
+  assert.match(f.$('revision-count').textContent,/分项 0 \//)
+  f.only(true);assert.equal(box.hidden,true)
+  f.only(false);assert.deepEqual(keys(),['deduplicate'])
+  assert.equal(f.calls.length,0)
+})
+
+test('F09 唯一结果可按 Enter 定位，按住不激活目标；返回时选中原词，Esc 仍清条件',()=>{
+  const {f,press,back}=ordinaryView()
+  for(const [query,id] of [['去重','deduplicate'],['自动订阅抽测','autoProbe'],['不打扰工作','quietComputer'],['桌面性能模式','performanceMode']]){
+    f.search(query)
+    for(const extra of [{isComposing:true},{keyCode:229},{ctrlKey:true},{isTrusted:false}])assert.equal(press(extra),false)
+    assert.equal(f.root.activeElement,f.query)
+    assert.equal(press(),true)
+    assert.equal(f.root.activeElement,f.$(id))
+    assert.equal(press({repeat:true}),true)
+    f.fire('click',back())
+    assert.equal(f.root.activeElement,f.query)
+    assert.deepEqual(f.query.selection,[0,query.length])
+    assert.equal(f.query.value,query)
+    assert.equal(back(),undefined)
+    f.esc()
+    assert.equal(f.query.value,'')
+  }
+  assert.equal(f.calls.length,0)
+})
+
+test('F09 多个同名结果先停在候选；重复 Enter 不代选，输入变化后旧按钮无法再定位',()=>{
+  const {f,buttons,press}=ordinaryView(true)
+  f.search('重名选项')
+  const first=buttons()[0], second=buttons()[1]
+  assert.equal(press(),true)
+  assert.equal(f.root.activeElement,first)
+  assert.equal(press({repeat:true}),true)
+  assert.equal(f.root.activeElement,first)
+  f.fire('click',second)
+  assert.equal(f.root.activeElement,f.$('usageRetentionDays'))
+  f.search('备份')
+  f.fire('click',first)
+  assert.equal(f.root.activeElement,f.query)
+  assert.equal(f.calls.length,0)
+})
+
+test('F09 数字编辑通过鼠标或 Shift+Tab 返回不提交，草稿只留在本页原控件',()=>{
+  for(const keyboard of [true,false]){
+    const {f,back,press}=ordinaryView()
+    f.search('剩余额度保护线');press()
+    const number=f.$('quotaFloor')
+    assert.equal(f.root.activeElement,number)
+    number.value='33'
+    f.fire('input',number)
+    assert.match(back().textContent,/暂不保存/)
+    if(keyboard){
+      assert.equal(press({key:'Tab',shiftKey:true}),true)
+      assert.equal(f.root.activeElement,back())
+    }else assert.equal(f.fire('pointerdown',back(),{button:0}),true)
+    f.fire('click',back())
+    assert.equal(f.root.activeElement,f.query)
+    assert.equal(number.value,'33')
+    assert.equal(number.defaultValue,'10')
+    assert.equal(f.calls.length,0)
+  }
+})
+
+test('F09 可单独回退，F07 关闭时也不保留普通设置位置',async()=>{
+  const {f,box,keys}=ordinaryView()
+  f.search('F09');f.toggle('F09');f.search('去重')
+  f.calls[0].resolve();await idle()
+  assert.equal(box.hidden,true)
+  assert.equal(f.$('revision-filter').hidden,false)
+  f.search('F09');f.toggle('F09');f.search('去重')
+  f.calls[1].resolve();await idle()
+  assert.deepEqual(keys(),['deduplicate'])
+  f.search('F07');f.toggle('F07');f.search('去重')
+  f.calls[2].resolve();await idle()
+  assert.equal(box.hidden,true)
+  assert.equal(f.query.value,'')
+  assert.equal(f.$('revision-F09').checked,true)
+  assert.deepEqual(f.calls.map(c=>c.args.id),['F09','F09','F07'])
 })

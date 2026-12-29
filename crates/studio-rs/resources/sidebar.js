@@ -653,6 +653,8 @@
     bar.hidden=count.hidden=!enabled
     $('revision-clear').disabled=!query.value && !changed.checked
     const words=query.value.normalize('NFKC').toLowerCase().split(/\s+/).filter(Boolean)
+    const locations=$('setting-locations')
+    if (locations) settingLocations(locations,enabled && !changed.checked ? words : [],resetLocation)
     let shown=0, total=0, lostFocus=false, extra=''
     for (const row of list.querySelectorAll('[data-revision]')) {
       const id=row.dataset.revision, input=$('revision-'+id)
@@ -675,7 +677,8 @@
       else if (row.contains(focus)) lostFocus=true
       row.hidden=!show && !located
     }
-    const summary=!shown ? (changed.checked && !words.length ? '没有非默认项' : '没有匹配项') :
+    const summary=!shown && locations?.hidden===false ? '分项 0 / '+total+' 项' :
+      !shown ? (changed.checked && !words.length ? '没有非默认项' : '没有匹配项') :
       changed.checked || words.length ? shown+' / '+total+' 项' : '共 '+total+' 项'
     if (count.textContent!==summary+extra) count.textContent=summary+extra
     // 还原默认值后不把键盘焦点转交给相邻开关；关闭筛选自身时保持该开关在原位置。
@@ -692,20 +695,91 @@
     query.focus()
     return true
   }
-  // 仅当前设置齿轮上的 Enter 改为定位。再次点击齿轮、空格和独立刷新按钮仍按原方式读页。
+  function settingLocations(box,words,reset) {
+    const candidates=[]
+    if ($('revision-F09')?.defaultChecked && words.length && !words.some(word=>/^[a-z]\d+$/.test(word))) {
+      // 只读模板标记的标题、组名和固定别名，不读字段值、描述、路径或下拉选项。
+      const phrase=words.join(' ')
+      for (const label of main.querySelectorAll('label[data-setting-alias]')) {
+        const name=label.textContent, group=label.closest('section')?.querySelector('h2')?.textContent
+        if (!name || !group || !label.htmlFor) continue
+        const title=name.normalize('NFKC').toLowerCase(), section=group.normalize('NFKC').toLowerCase()
+        const aliases=label.dataset.settingAlias.split(' ')
+        if (!words.every(w=>title.includes(w) || section.includes(w) || aliases.includes(w))) continue
+        const rank=title===phrase ? 0 : aliases.includes(phrase) ? 1 : title.includes(phrase) ? 2 : 3
+        candidates.push({id:label.htmlFor,name,group,rank})
+      }
+    }
+    if (reset || !candidates.length) $('setting-return')?.remove()
+    if (!candidates.length) {
+      box.hidden=true
+      box.replaceChildren()
+      return
+    }
+    candidates.sort((a,b)=>a.rank-b.rank)
+    const top=candidates.slice(0,3)
+    const direct=top.length===1 || (top[0].rank<2 && top[0].rank!==top[1].rank)
+    const signature=[direct,candidates.length,...top.map(item=>item.id)].join(':')
+    if (!box.hidden && box.dataset.options===signature) return
+    box.dataset.options=signature
+    box.dataset.direct=String(direct)
+    box.hidden=false
+    box.replaceChildren(top.length===1?'设置位置 · Enter 定位':direct?'设置位置 · Enter 定位首项':'设置位置 · Enter 选择')
+    for (const item of top) {
+      const button=document.createElement('button')
+      button.type='button'
+      button.className='link'
+      button.dataset.settingTarget=item.id
+      button.textContent=item.name
+      button.title=item.group+' · '+item.name+'（只定位，不更改）'
+      button.setAttribute('aria-label','定位 '+item.group+' · '+item.name)
+      box.append(button)
+    }
+    if (candidates.length>top.length) box.append('另有 '+(candidates.length-top.length)+' 项，可继续输入')
+  }
+  function locateSetting(button) {
+    const box=$('setting-locations')
+    if (!box || box.hidden || !box.contains(button) || !$('revision-F09')?.defaultChecked ||
+        locked || reading || suspended || $('confirm')?.open) return false
+    const next=$(button.dataset.settingTarget)
+    if (!next || next.disabled || !main.contains(next) || !['checkbox','number','select-one'].includes(next.type)) return false
+    const row=next.closest('.row'), label=row?.querySelector('label[data-setting-alias]')
+    if (!label || label.htmlFor!==next.id || label.textContent!==button.textContent) return false
+    $('setting-return')?.remove()
+    const back=document.createElement('button')
+    back.id='setting-return'
+    back.type='button'
+    back.className='link'
+    back.dataset.settingFrom=next.id
+    back.textContent=next.dataset.settingDraft ? '返回搜索（暂不保存）' : '返回搜索结果'
+    back.title='按 Shift+Tab 选中返回按钮，再按 Enter 返回搜索结果'
+    row.firstElementChild.append(back)
+    if (focusSetting(next)) return true
+    back.remove()
+    return false
+  }
+  // 仅在当前设置齿轮或有普通设置匹配的搜索框中响应 Enter。模糊命中先聚焦候选，不代选。
   function focusRevisionFilter(e) {
     if (e.defaultPrevented || e.repeat || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey ||
-        locked || reading || suspended || document.hidden || $('confirm')?.open || root.activeElement!==e.target ||
-        e.target!==$('actions')?.querySelector('button.iconbtn.current')) return false
-    const bar=$('revision-filter')
+        locked || reading || suspended || document.hidden || $('confirm')?.open || root.activeElement!==e.target) return false
+    const bar=$('revision-filter'), box=$('setting-locations')
     if (!bar) return false
-    if (!focusSetting($(bar.hidden ? 'revision-F07' : 'revision-query'),!bar.hidden)) return false
+    if (e.target===$('revision-query') && box?.hidden===false) {
+      const first=box.querySelector('button[data-setting-target]')
+      if (!first || !(box.dataset.direct==='true' ? locateSetting(first) : focusSetting(first))) return false
+    } else if (e.target!==$('actions')?.querySelector('button.iconbtn.current') ||
+               !focusSetting($(bar.hidden ? 'revision-F07' : 'revision-query'),!bar.hidden)) return false
     e.preventDefault();e.stopPropagation()
     return true
   }
   function focusSetting(next,select=false) {
     if (!next || next.disabled || !main.contains(next) || next.closest('[hidden],[inert]')) return false
-    next.focus({preventScroll:true})
+    const from=root.activeElement, back=$('setting-return')
+    // 数字框失焦会同步触发 change。只有经临时返回入口离开时保留本页草稿，不代为提交。
+    const draft=from?.type==='number' && from.id===back?.dataset.settingFrom && (next===back || next===$('revision-query'))
+    if (draft) from.dataset.returning='true'
+    try {next.focus({preventScroll:true})}
+    finally {if (draft) delete from.dataset.returning}
     if (root.activeElement!==next) return false
     if (select) next.select()
     // 焦点仍在开关上时，滚轮也可能已将它移出视口。只滚动 Studio，避开固定导航。
@@ -1202,6 +1276,15 @@
     root.addEventListener('click',e=>{
       e.stopPropagation()
       if (!e.isTrusted) return
+      if (route==='settings' && e.target.dataset.settingTarget) return locateSetting(e.target)
+      if (route==='settings' && e.target===$('setting-return')) {
+        const from=$(e.target.dataset.settingFrom)
+        if (focusSetting($('revision-query'),true)) {
+          e.target.remove()
+          if (from?.dataset.settingDraft) toast('数值未保存，草稿只保留在当前设置页。')
+        }
+        return
+      }
       if (route==='settings' && e.target.dataset.dependency) return locateDependency(e.target)
       if (route==='settings' && e.target.id==='revision-clear') return clearRevisionFilter()
       if(e.target.id==='glass-reset'){appearance.adjust(e.target);void appearance.saveGlass();return}
@@ -1211,8 +1294,16 @@
       const n=e.target.closest?.('button[data-bind],#copy-swarm')
       if(n) void act(n)
     },{signal})
+    root.addEventListener('pointerdown',e=>{
+      if (e.isTrusted && route==='settings' && e.button===0 && e.target===$('setting-return') &&
+          root.activeElement?.type==='number' && root.activeElement.id===e.target.dataset.settingFrom) e.preventDefault()
+    },{signal})
     root.addEventListener('input',e=>{
       if (!e.isTrusted) return
+      if (route==='settings' && e.target.type==='number' && e.target.id===$('setting-return')?.dataset.settingFrom) {
+        e.target.dataset.settingDraft='true'
+        $('setting-return').textContent='返回搜索（暂不保存）'
+      }
       if (route==='settings' && ['revision-query','revision-changed'].includes(e.target.id)) return filterRevisions(true)
       if(e.target.hasAttribute('data-glass-tune')){appearance.adjust(e.target);return}
       if (route==='feedback'){feedback.input(e.target);return}
@@ -1224,12 +1315,26 @@
     },{signal})
     root.addEventListener('change',e=>{
       if (!e.isTrusted)return
+      if (route==='settings' && e.target.type==='number') {
+        if (e.target.dataset.returning) return
+        delete e.target.dataset.settingDraft
+        const back=$('setting-return')
+        if (back?.dataset.settingFrom===e.target.id) back.textContent='返回搜索结果'
+      }
       if(e.target.hasAttribute('data-glass-tune')){void appearance.saveGlass();return}
       if (route==='feedback'){feedback.input(e.target);return}
       if(e.target.matches('[data-bind]'))void act(e.target)
     },{signal})
     root.addEventListener('keydown',e=>{
       if (!e.isTrusted || e.isComposing || (route==='settings' && e.keyCode===229)) return
+      if (route==='settings' && e.key==='Enter' && e.repeat && $('setting-locations')?.hidden===false &&
+          (e.target.id==='revision-query' || e.target.dataset.settingTarget || e.target.id===$('setting-return')?.dataset.settingFrom)) {
+        e.preventDefault();e.stopPropagation();return
+      }
+      if (route==='settings' && e.key==='Tab' && e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey &&
+          e.target.type==='number' && e.target.id===$('setting-return')?.dataset.settingFrom && focusSetting($('setting-return'))) {
+        e.preventDefault();e.stopPropagation();return
+      }
       if (route==='settings' && e.key==='Enter' && focusRevisionFilter(e)) return
       if(route==='feedback' && e.key==='Enter' && e.target.id==='feedback-code'){
         e.preventDefault();e.stopPropagation()
