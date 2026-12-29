@@ -27,19 +27,21 @@ diff --git a/codex-rs/core/src/unified_exec/mod.rs b/codex-rs/core/src/unified_e
 diff --git a/codex-rs/core/src/unified_exec/process.rs b/codex-rs/core/src/unified_exec/process.rs
 --- a/codex-rs/core/src/unified_exec/process.rs
 +++ b/codex-rs/core/src/unified_exec/process.rs
-@@ -47,10 +47,16 @@
+@@ -47,10 +47,18 @@
  pub(crate) struct OutputBuffers<const MAX_BYTES: usize = UNIFIED_EXEC_OUTPUT_MAX_BYTES> {
      pub(super) pending: HeadTailBuffer<MAX_BYTES>,
      pub(super) transcript: HeadTailBuffer<MAX_BYTES>,
 +    #[cfg(windows)]
-+    pub(super) studio_stderr: bool,
++    pub(super) studio_stderr: usize,
  }
 
  impl<const MAX_BYTES: usize> OutputBuffers<MAX_BYTES> {
      pub(super) fn push_chunk(&mut self, _stream: ExecOutputStream, chunk: &[u8]) {
 +        #[cfg(windows)]
 +        if _stream == ExecOutputStream::Stderr && !chunk.is_empty() {
-+            self.studio_stderr = true;
++            self.studio_stderr = super::studio_read_encoding::append_stderr(
++                self.studio_stderr, self.transcript.total_bytes(), chunk.len(),
++            );
 +        }
          self.pending.push_chunk(chunk);
          self.transcript.push_chunk(chunk);
@@ -47,16 +49,26 @@ diff --git a/codex-rs/core/src/unified_exec/process.rs b/codex-rs/core/src/unifi
 diff --git a/codex-rs/core/src/unified_exec/output.rs b/codex-rs/core/src/unified_exec/output.rs
 --- a/codex-rs/core/src/unified_exec/output.rs
 +++ b/codex-rs/core/src/unified_exec/output.rs
-@@ -11,6 +11,8 @@
+@@ -7,10 +7,18 @@
+ use codex_utils_output_truncation::formatted_truncate_text;
+ use codex_utils_output_truncation::truncate_text;
+
++// 已核实为有损的本机读取。只有完整且可复核的显示副本才能替代模型看到的文字。
++#[derive(Clone, Debug, PartialEq)]
++pub(crate) struct StudioReading {
++    pub(crate) display: Option<String>,
++}
++
+ #[derive(Clone, Debug, Default, PartialEq)]
  pub(crate) struct CapturedStream {
      pub(crate) text: String,
      pub(crate) omitted_bytes: usize,
 +    // 仅用于模型的显示副本，不替代事件、遥测、审批或后置钩子使用的原结果。
-+    pub(crate) studio_reading: Option<String>,
++    pub(crate) studio_reading: Option<StudioReading>,
  }
 
  impl From<&str> for CapturedStream {
-@@ -18,6 +20,7 @@
+@@ -18,6 +26,7 @@
          Self {
              text: text.to_string(),
              omitted_bytes: 0,
@@ -64,7 +76,7 @@ diff --git a/codex-rs/core/src/unified_exec/output.rs b/codex-rs/core/src/unifie
          }
      }
  }
-@@ -27,6 +30,7 @@
+@@ -27,11 +36,16 @@
          Self {
              text: String::from_utf8_lossy(&buffer.to_bytes_with_omission_marker()).into_owned(),
              omitted_bytes: buffer.omitted_bytes(),
@@ -72,6 +84,15 @@ diff --git a/codex-rs/core/src/unified_exec/output.rs b/codex-rs/core/src/unifie
          }
      }
  }
+
+ impl CapturedStream {
++    pub(crate) fn studio_display(&self) -> Option<&str> {
++        self.studio_reading.as_ref()?.display.as_deref()
++    }
++
+     pub(crate) fn render(
+         &self,
+         policy: Option<TruncationPolicy>,
 diff --git a/codex-rs/core/src/tools/handlers/unified_exec/exec_command.rs b/codex-rs/core/src/tools/handlers/unified_exec/exec_command.rs
 --- a/codex-rs/core/src/tools/handlers/unified_exec/exec_command.rs
 +++ b/codex-rs/core/src/tools/handlers/unified_exec/exec_command.rs
@@ -167,8 +188,8 @@ diff --git a/codex-rs/core/src/tools/context.rs b/codex-rs/core/src/tools/contex
 -            output: match self.max_output_tokens {
 -                Some(max_tokens) => self.truncated_output(max_tokens),
 -                None => self.raw_output.text.clone(),
-+            output: match (&self.raw_output.studio_reading, self.max_output_tokens) {
-+                (Some(text), _) => text.clone(),
++            output: match (self.raw_output.studio_display(), self.max_output_tokens) {
++                (Some(text), _) => text.to_owned(),
 +                (None, Some(max_tokens)) => self.truncated_output(max_tokens),
 +                (None, None) => self.raw_output.text.clone(),
              },
@@ -188,7 +209,7 @@ diff --git a/codex-rs/core/src/tools/context.rs b/codex-rs/core/src/tools/contex
 +
      fn response_text(&self) -> String {
          let header = self.response_header();
-+        if let Some(output) = &self.raw_output.studio_reading {
++        if let Some(output) = self.raw_output.studio_display() {
 +            return format!("{header}\n{output}");
 +        }
          let output_budget = with_serialization_allowance(self.truncation_policy)
@@ -229,18 +250,18 @@ diff --git a/codex-rs/core/src/unified_exec/process_manager.rs b/codex-rs/core/s
 +                    crate::studio_usage::revision(&cfg, "B17") && crate::studio_usage::revision(&cfg, "B25")
 +                })
 +            {
-+                let complete = {
++                let (complete, stderr) = {
 +                    let output = process.output_handles().output_buffer.lock().await;
-+                    !output.studio_stderr
-+                        && output.pending.total_bytes() == 0
-+                        && output.transcript.total_bytes() == collected_output.total_bytes()
++                    let complete = output.pending.total_bytes() == 0
++                        && output.transcript.total_bytes() == collected_output.total_bytes();
++                    (complete, output.studio_stderr)
 +                };
-+                if complete {
++                if complete && (stderr == 0 || stderr <= 1024
++                    && process.sandbox_type() == Some(SandboxType::WindowsMxc))
++                {
 +                    let budget = response.studio_reading_budget();
-+                    if collected_output.total_bytes() <= budget {
-+                        response.raw_output.studio_reading = encoding::reading(&collected_output.to_bytes())
-+                            .filter(|s| s.len() <= budget);
-+                    }
++                    response.raw_output.studio_reading =
++                        encoding::reading(&collected_output.to_bytes(), stderr, budget);
 +                }
 +            }
 +            response
@@ -253,9 +274,10 @@ diff --git a/codex-rs/core/src/unified_exec/studio_read_encoding.rs b/codex-rs/c
 new file mode 100644
 --- /dev/null
 +++ b/codex-rs/core/src/unified_exec/studio_read_encoding.rs
-@@ -0,0 +1,207 @@
+@@ -0,0 +1,298 @@
 +//! 只为模型生成受限 PowerShell 中文输出的阅读副本，不执行命令、不读取目标文件。
 +//! 文件输入编码和管道输出编码不同；往返相等也只证明管道字节，不证明文件原文。
++use super::output::StudioReading;
 +use std::path::Path;
 +use windows_sys::Win32::Globalization::{
 +    GetACP, GetOEMCP, MB_ERR_INVALID_CHARS, MultiByteToWideChar, WC_NO_BEST_FIT_CHARS,
@@ -324,12 +346,66 @@ new file mode 100644
 +    utf8 && valid_drive && !file.trim().is_empty() && !file.starts_with('-')
 +}
 +
-+pub(super) fn reading(bytes: &[u8]) -> Option<String> {
++// 只记录最前面连续的 stderr 总长，不复制分块。stdout 后再出现 stderr 时永久拒绝。
++pub(super) fn append_stderr(prefix: usize, total: usize, added: usize) -> usize {
++    if prefix == total { total.saturating_add(added) } else { usize::MAX }
++}
++
++fn startup_warning(text: &str, local: &str) -> bool {
++    if text.len() > 1024 || !text.is_ascii() || !Path::new(local).is_absolute() {
++        return false;
++    }
++    let Some(line) = text.strip_suffix("\r\n").or_else(|| text.strip_suffix('\n')) else {
++        return false;
++    };
++    let Some((base, guid)) = line
++        .strip_prefix("The specified drive root \"")
++        .and_then(|v| v.strip_suffix("}\\AC\\Temp\\\" either does not exist, or it is not a folder."))
++        .and_then(|v| v.rsplit_once("\\Packages\\sandbox.{"))
++    else {
++        return false;
++    };
++    !line.chars().any(char::is_control)
++        && base.eq_ignore_ascii_case(local.trim_end_matches('\\'))
++        && guid.len() == 36
++        && guid.bytes().enumerate().all(|(i, c)| match i {
++            8 | 13 | 18 | 23 => c == b'-',
++            _ => c.is_ascii_hexdigit(),
++        })
++}
++
++pub(super) fn reading(bytes: &[u8], stderr: usize, budget: usize) -> Option<StudioReading> {
 +    // 父控制台可以是 UTF-8，不能据此断言沙盒管道编码。两个本机默认代码页都必须为 936。
 +    if unsafe { GetACP() != 936 || GetOEMCP() != 936 } {
 +        return None;
 +    }
-+    decode(bytes)
++    let (prefix, stdout) = bytes.split_at_checked(stderr)?;
++    // MXC 沙盒的临时驱动器警告可能分成多个分块。只接受完整且唯一的已知启动行，
++    // 前缀原样保留；其余 stderr 一律不解码，也不能被输出正文里的相似文字替代。
++    let warning = std::str::from_utf8(prefix).ok()?;
++    if !prefix.is_empty() && !startup_warning(warning, &std::env::var("LOCALAPPDATA").ok()?) {
++        return None;
++    }
++    classify(warning, stdout, budget)
++}
++
++fn classify(warning: &str, stdout: &[u8], budget: usize) -> Option<StudioReading> {
++    if std::str::from_utf8(stdout).is_ok() {
++        return None;
++    }
++    // 管道字节已证明原显示有损。即使不能可靠解码或者装不进现有预算，也不能
++    // 给有损原显示签发精确回读凭据；不追加任何内容，仍按原有流程截断。
++    let display = if warning.len() + stdout.len() > budget {
++        None
++    } else {
++        decode(stdout)
++            .filter(|s| warning.len() + s.len() <= budget)
++            .map(|mut s| {
++                s.insert_str(0, warning);
++                s
++            })
++    };
++    Some(StudioReading { display })
 +}
 +
 +fn decode(bytes: &[u8]) -> Option<String> {
@@ -437,6 +513,42 @@ new file mode 100644
 +        ] {
 +            assert!(!permitted(script));
 +        }
++    }
++
++    #[test]
++    fn only_one_local_mxc_warning_can_precede_stdout() {
++        let path = r"C:\Private\Home";
++        let warning = "The specified drive root \"C:\\Private\\Home\\Packages\\sandbox.{2816cd3c-93bc-4889-b90e-80ca6d4aca5b}\\AC\\Temp\\\" either does not exist, or it is not a folder.\r\n";
++        assert!(startup_warning(warning, path));
++        assert!(!startup_warning(warning, r"C:\Other\Home"));
++        for invalid in [
++            warning.repeat(2), warning.replace("2816cd3c", "z816cd3c"),
++            warning.replace("93bc-", ""), warning.replace("AC\\Temp", "AC\\Other"),
++            format!("Error:\r\n{warning}"), format!("{warning}Other\r\n"),
++            warning.replace("Home", "中文"), warning.replace("\r\n", ""),
++        ] {
++            assert!(!startup_warning(&invalid, path));
++        }
++        let n = append_stderr(0, 0, 73);
++        let n = append_stderr(n, 73, warning.len() - 73);
++        assert_eq!(n, warning.len());
++        let bad = append_stderr(n, n + 1, 24);
++        assert_eq!(bad, usize::MAX);
++        assert_eq!(append_stderr(bad, n + 25, 12), usize::MAX);
++        assert_eq!(append_stderr(0, 15, n), usize::MAX);
++    }
++
++    #[test]
++    fn budget_or_ambiguity_never_certifies_a_lossy_read() {
++        let raw = b"\xd6\xd0\xce\xc4\xb2\xe2\xca\xd4";
++        let warning = "synthetic\r\n";
++        let shown = classify(warning, raw, 4096).unwrap().display.unwrap();
++        assert_eq!(shown, format!("{warning}{}", decode(raw).unwrap()));
++        assert!(classify(warning, raw, shown.len()).unwrap().display.is_some());
++        assert!(classify(warning, raw, shown.len() - 1).unwrap().display.is_none());
++        assert!(classify(warning, raw, 1).unwrap().display.is_none());
++        assert!(classify("", b"\xff\x81", 4096).unwrap().display.is_none());
++        assert!(classify("", "原文含 �".as_bytes(), 4096).is_none());
 +    }
 +
 +    #[test]
