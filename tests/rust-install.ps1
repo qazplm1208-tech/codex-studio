@@ -1,4 +1,4 @@
-# c23 安装与回退验收。仅向新建的便携测试目录安装，不接受已有用户安装目录。
+# c24 安装与回退验收。仅向新建的便携测试目录安装，不接受已有用户安装目录。
 # smoke 保留可测的独立副本；cleanup 只运行同一份已核验的测试卸载器。
 [CmdletBinding()]
 param(
@@ -88,11 +88,13 @@ if($Mode -ne 'cleanup'){
     if($Mode -eq 'rollback'){
         if(!$Previous){throw '回退验收需要指定已核验的旧版。'}
         $previousFile=(Resolve-Path -LiteralPath $Previous).Path
-        if((Split-Path -Leaf $previousFile) -cnotmatch '^Codex-Studio-Setup-(0\.177\.4-c(?:[6789]|1[0-8]|2[0-2]))-x64\.exe$'){
-            throw '只接受 c6 至 c18、c20 至 c22 的已核验安装器。'
+        if((Split-Path -Leaf $previousFile) -cnotmatch '^Codex-Studio-Setup-(0\.177\.4-c(?:[6789]|1[0-8]|2[0-3]))-x64\.exe$'){
+            throw '只接受 c6 至 c18、c20 至 c23 的已核验安装器。'
         }
         $previousVersion=$Matches[1]
-        $previousDigest=if($previousVersion -eq '0.177.4-c22'){
+        $previousDigest=if($previousVersion -eq '0.177.4-c23'){
+            '0184fd219495b2f436f73cc966cce1b1e21fdba1af2f09a75f2ddc4e2ba2cd7a'
+        }elseif($previousVersion -eq '0.177.4-c22'){
             '4d6f850c52b2f519105b14da49220d3b9897d1755de18e6cbc2d028acc31ca2b'
         }elseif($previousVersion -eq '0.177.4-c21'){
             'fdf9709e9567143c38f5beadaca42da932e7c7f02a63b79e44e756b5451f30b0'
@@ -263,7 +265,7 @@ function Invoke-RustTrialProcess([string]$Executable,[string[]]$ProcessArguments
     $processEnv=$envTrial
     # 旧安装器不支持长路径下的 Chromium 临时资料。仅搭建旧版基线时传入同一目录的系统短名。
     # 新版安装、交互升级与回退仍使用原长路径，不能用试验脚本替新版绕开长路径验收。
-    if($Mode -eq 'rollback' -and $previousVersion -ne '0.177.4-c22' -and $Tag -ceq "install-$previousVersion" -and $local.Length+59 -gt 185){
+    if($Mode -eq 'rollback' -and $previousVersion -notin '0.177.4-c22','0.177.4-c23' -and $Tag -ceq "install-$previousVersion" -and $local.Length+59 -gt 185){
         Confirm-RustPlainPath $local
         $aliasPath=(New-Object -ComObject Scripting.FileSystemObject).GetFolder($local).ShortPath
         if($aliasPath -and $aliasPath.Length -lt $local.Length){
@@ -479,7 +481,7 @@ if($Mode -eq 'smoke'){
     if($options.ExitCode){throw '安装后的分项列表不可读。'}
     $flags=Get-Content -LiteralPath $outPath -Raw -Encoding utf8|ConvertFrom-Json
     $expected=@('F01','F02','F03','F04','F05','F06','F07','F08','F09','F10','B01','B02','B03','B04','B05','B07','B09','B10','B11','B12','B13',
-        'B14','B15','B16','B17','B18','B19','B20','B21','B22','B23','B24','B25','B26','B27','B28','B29','V01','V02','V03','N01')
+        'B14','B15','B16','B17','B18','B19','B20','B21','B22','B23','B24','B25','B26','B27','B28','B29','B30','V01','V02','V03','N01')
     if(Compare-Object -ReferenceObject $expected -DifferenceObject @($flags.items.id)){throw '安装后分项列表与试用范围不符。'}
     foreach($entry in $flags.items){
         $on=$entry.id -notin @('B04','B05','B29','V01')
@@ -505,7 +507,7 @@ if($Mode -eq 'smoke'){
     Write-Output '安装、来源核对、连接、卸载及保留外来文件完成。'
 }else{
     Install-IsolatedStudio $previousFile $previousVersion
-    $withoutPlugin=$previousVersion -in '0.177.4-c15','0.177.4-c16','0.177.4-c17','0.177.4-c18','0.177.4-c20','0.177.4-c21','0.177.4-c22'
+    $withoutPlugin=$previousVersion -in '0.177.4-c15','0.177.4-c16','0.177.4-c17','0.177.4-c18','0.177.4-c20','0.177.4-c21','0.177.4-c22','0.177.4-c23'
     if($withoutPlugin){
         if(Test-Path -LiteralPath "$destination\$pluginFile"){throw '上个样本不应登记 Studio 插件。'}
     }else{
