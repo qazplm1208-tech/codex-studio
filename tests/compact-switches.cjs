@@ -29,8 +29,7 @@ async function run() {
     else active.add(id)
     const settings = (await status()).options.studioRevisions
     assert.equal(settings.B11,false)
-    for (let n = 14; n <= 20; n++) {
-      const key = 'B' + n
+    for (const key of ['B14','B15','B16','B17','B18','B19','B20','B23']) {
       assert.equal(settings[key],!active.has(key),'常驻归档未正确热切换 '+key)
     }
     const stored = JSON.parse(fs.readFileSync(ctx.prefs,'utf8')).studioRevisions
@@ -41,8 +40,8 @@ async function run() {
     const initial = await status()
     assert.equal('v'+initial.version.upstreamReviewed,reviewed.tag)
     assert.equal(initial.version.active,initial.version.bundled)
-    for (const id of ['B14','B15','B16','B17','B18','B19','B20']) await toggle(id,false)
-    for (const id of ['B19','B15','B20','B17','B18','B16','B14']) await toggle(id,true)
+    for (const id of ['B14','B15','B16','B17','B18','B19','B20','B23']) await toggle(id,false)
+    for (const id of ['B19','B15','B20','B17','B23','B18','B16','B14']) await toggle(id,true)
     const query = 'QA_Needle_Marker_007'
     const prefix = '明文回读合成行🪐'.repeat(3050)
     const raw = '合成首行\n'+prefix+query+' 值=0.0100 ms\n末行'

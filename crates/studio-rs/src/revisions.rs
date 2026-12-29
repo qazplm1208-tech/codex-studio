@@ -142,6 +142,20 @@ const CATALOG: &[Entry] = &[
         restart: true,
     },
     Entry {
+        id: "B22",
+        default_on: true,
+        title: "后台网页临时目录回收",
+        description: "独立后台浏览器意外中断时，等该会话的进程退出后，尝试回收它自己创建的临时目录。不会扫描旧目录。",
+        restart: false,
+    },
+    Entry {
+        id: "B23",
+        default_on: true,
+        title: "归档余量利用",
+        description: "整批长读取放不下时，优先为能独立回读的结果生成预览。其余结果保留全文，不删除已有归档。",
+        restart: false,
+    },
+    Entry {
         id: "B03",
         default_on: true,
         title: "工作区原页复用",
@@ -226,6 +240,14 @@ const CATALOG: &[Entry] = &[
         description: "主区域未就绪时说明如何重试，窄窗完整显示缓存开销。",
         restart: false,
     },
+    #[cfg(feature = "storage")]
+    Entry {
+        id: "F07",
+        default_on: true,
+        title: "分项回退筛选",
+        description: "按编号或关键词查找开关，也可只看与默认值不同的项。筛选内容不保存。",
+        restart: false,
+    },
 ];
 
 fn entry(id: &str) -> Res<&'static Entry> {
@@ -258,6 +280,7 @@ fn effect(item: &Entry) -> &'static str {
         _ if item.restart => "完全退出并重新打开 Studio 后生效。",
         "V01" | "V02" | "V03" | "F04" => "仅用于浅色窗口。",
         "F05" | "F06" => "下次打开 Studio 页时生效。",
+        "F07" => "当前窗口保存后立即生效，其他窗口下次打开设置时生效。",
         "B03" => "从下一次读取生效，已发送的内容不改写。",
         "B04" => "下一次压缩、新会话或重新打开会话后生效。",
         "B05" => "下一次任务生效。",
@@ -273,6 +296,8 @@ fn effect(item: &Entry) -> &'static str {
         "B18" => "下次评估整理时生效，不依赖反馈调节。",
         "B19" => "需开启归档。下次原生压缩时生效。",
         "B20" => "需开启 B14、用量统计、缓存诊断和路由监测。关闭 B14 时暂停，不更改本开关。",
+        "B22" => "下次打开独立后台网页时生效，已打开的会话不受影响。",
+        "B23" => "下次归档新结果时生效。关闭后，超出容量的整批新结果保留全文。",
         _ => "下次打开相关页面时生效。",
     }
 }
@@ -410,9 +435,11 @@ mod tests {
         assert_eq!(update("F03", false)["feedbackEntry"], "");
         let shown = update("F03", true);
         assert_eq!(shown["feedbackEntry"], crate::page::feedback_entry(false));
-        assert_eq!(shown["items"].as_array().unwrap().len(), 29);
+        assert_eq!(shown["items"].as_array().unwrap().len(), 32);
         let html = controls();
-        for id in ["B14", "B15", "B16", "B17", "B18", "B19", "B20", "B21"] {
+        for id in [
+            "B14", "B15", "B16", "B17", "B18", "B19", "B20", "B21", "B22", "B23", "F07",
+        ] {
             assert_eq!(html.matches(&format!(r#"id="revision-{id}""#)).count(), 1);
             assert!(html.contains(&format!("{id} · {}", entry(id).unwrap().title)));
         }

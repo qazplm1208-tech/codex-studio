@@ -39,7 +39,7 @@ macro_rules! revisions {
     };
 }
 
-revisions!(B11, B12, B14, B15, B16, B17, B18, B19, B20);
+revisions!(B11, B12, B14, B15, B16, B17, B18, B19, B20, B23);
 
 macro_rules! settings {
     ($($flag:ident=$bool:literal,)* ; $($key:ident=$value:literal[$min:literal,$max:literal],)*) => {
@@ -202,7 +202,8 @@ mod tests {
         assert_eq!(baseline["B11"], false);
         assert_eq!(baseline["B12"], true);
         assert!(baseline.get("B13").is_none() && baseline.get("X99").is_none());
-        for n in 14..=20 {
+        assert!(baseline.get("B21").is_none() && baseline.get("B22").is_none());
+        for n in (14..=20).chain([23]) {
             let key = format!("B{n}");
             assert_eq!(baseline[&key], true);
             for disabled in [json!(false), Value::Null, json!("true"), json!(1)] {
