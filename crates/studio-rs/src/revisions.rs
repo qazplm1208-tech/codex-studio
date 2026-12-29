@@ -177,6 +177,20 @@ const CATALOG: &[Entry] = &[
         restart: false,
     },
     Entry {
+        id: "B27",
+        default_on: true,
+        title: "补丁改动保护",
+        description: "拦住越界补丁和覆盖已有修改的操作，其他工作继续。在消息中单独写「仅修改：src/app.rs」或「不要动 docs/」。",
+        restart: false,
+    },
+    Entry {
+        id: "B28",
+        default_on: true,
+        title: "高影响命令保护",
+        description: "拦住能识别的越界写入、整库格式化、批量修复和覆盖还原命令。不会改系统权限，也不隔离任意脚本。",
+        restart: false,
+    },
+    Entry {
         id: "B03",
         default_on: true,
         title: "工作区原页复用",
@@ -285,6 +299,14 @@ const CATALOG: &[Entry] = &[
         description: "在分项回退搜索框中查找设置名称，直接跳到原来的控件。定位不保存或更改设置。",
         restart: false,
     },
+    #[cfg(feature = "storage")]
+    Entry {
+        id: "F10",
+        default_on: true,
+        title: "大额未命中占比",
+        description: "在缓存诊断中查看单次未命中超过 5 万 Token 的请求，占有明确读数的未命中输入的比例。不改变原有记录方式。",
+        restart: false,
+    },
 ];
 
 fn entry(id: &str) -> Res<&'static Entry> {
@@ -319,6 +341,7 @@ fn effect(item: &Entry) -> &'static str {
         "F05" | "F06" => "下次打开 Studio 页时生效。",
         "F07" | "F08" => "当前窗口保存后立即生效，其他窗口下次打开设置时生效。",
         "F09" => "需开启 F07。当前窗口保存后立即生效，其他窗口下次打开设置时生效。",
+        "F10" => "下次进入缓存诊断时生效。",
         "B03" => "从下一次读取生效，已发送的内容不改写。",
         "B04" => "下一次压缩、新会话或重新打开会话后生效。",
         "B05" => "下一次任务生效。",
@@ -339,6 +362,8 @@ fn effect(item: &Entry) -> &'static str {
         "B24" => "需开启 B17、归档和去重。下次读取生效，已发结果和原文回读不变。",
         "B25" => "需开启 B17 和归档。下次执行读取命令时生效，不改变系统或终端编码。",
         "B26" => "需启用工作区阅读、去重和混合或入站归档模式。下次读取生效，与 B03、B24 独立。",
+        "B27" => "下一次主任务开始时生效。限制范围只接受用户更改，关闭本项时 B28 暂停。",
+        "B28" => "需开启 B27。下一次主任务开始时生效。",
         _ => "下次打开相关页面时生效。",
     }
 }
@@ -518,11 +543,11 @@ mod tests {
         assert_eq!(update("F03", false)["feedbackEntry"], "");
         let shown = update("F03", true);
         assert_eq!(shown["feedbackEntry"], crate::page::feedback_entry(false));
-        assert_eq!(shown["items"].as_array().unwrap().len(), 37);
+        assert_eq!(shown["items"].as_array().unwrap().len(), 40);
         let html = controls();
         for id in [
             "B14", "B15", "B16", "B17", "B18", "B19", "B20", "B21", "B22", "B23", "B24",
-            "B25", "B26", "F07", "F08", "F09",
+            "B25", "B26", "B27", "B28", "F07", "F08", "F09", "F10",
         ] {
             assert_eq!(html.matches(&format!(r#"id="revision-{id}""#)).count(), 1);
             assert!(html.contains(&format!("{id} · {}", entry(id).unwrap().title)));
