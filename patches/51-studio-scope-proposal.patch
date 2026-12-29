@@ -1,0 +1,569 @@
+diff --git a/codex-rs/core/src/studio_edits.rs b/codex-rs/core/src/studio_edits.rs
+--- a/codex-rs/core/src/studio_edits.rs
++++ b/codex-rs/core/src/studio_edits.rs
+@@ -11,6 +11,7 @@
+ mod review;
+ mod review_contract;
+ mod review_model;
++pub(crate) mod proposal;
+ #[allow(dead_code)]
+ mod gate {
+     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../../../crates/studio-rs/src/review_gate.rs"));
+@@ -61,6 +62,7 @@
+     ephemeral: bool,
+     reviewer: std::sync::Weak<review_model::Reviewer>,
+     tasks: review_contract::Tasks,
++    grants: proposal::Grants,
+ }
+
+ fn root_turn(turn: &TurnContext) -> bool {
+@@ -100,6 +102,7 @@
+     state.permit = Instructions::default();
+     state.ephemeral = turn.config.ephemeral;
+     state.tasks = review_contract::Tasks::default();
++    state.grants = proposal::Grants::default();
+     let reviewer = (!state.ephemeral).then(|| review_model::Reviewer::attach(session, turn));
+     state.reviewer = reviewer.as_ref().map(Arc::downgrade).unwrap_or_default();
+     reviewer
+@@ -244,6 +247,13 @@
+ pub(crate) async fn check_scope(request: &ApplyPatchRequest, ctx: &ToolCtx) -> Result<(), String> {
+     if let Some(state) = lock(&ctx.session, &ctx.step_context.turn).await? {
+         state.paths(request)?;
++        if ctx.step_context.extension_data.get::<proposal::Offer>().is_some() {
++            let mode = review::mode(&state)?;
++            proposal::admitted(&state, &mode, request, ctx, |path| {
++                state.path(path).ok().and_then(|(key, _)| state.written.get(&key))
++                    .and_then(|w| w.created_in.as_deref()) == Some(state.turn.as_str())
++            })?;
++        }
+     }
+     Ok(())
+ }
+@@ -398,6 +408,9 @@
+         return Err(ToolError::Rejected(refusal("本次改动已取消，未执行写入。")));
+     }
+     let mode = review::mode(&state).map_err(ToolError::Rejected)?;
++    proposal::admitted(&state, &mode, req, ctx, |path| {
++        pending.get(path).and_then(|(_, w)| w.created_in.as_deref()) == Some(state.turn.as_str())
++    }).map_err(ToolError::Rejected)?;
+     Ok(Some(Lease { state, pending, local: !req.turn_environment.environment().is_remote(),
+         symbols, mode, reviewer: None, advice: None }))
+ }
+diff --git a/codex-rs/core/src/studio_edits/review.rs b/codex-rs/core/src/studio_edits/review.rs
+--- a/codex-rs/core/src/studio_edits/review.rs
++++ b/codex-rs/core/src/studio_edits/review.rs
+@@ -20,20 +20,27 @@
+ #[derive(Clone, Default, PartialEq, Eq)]
+ pub(super) struct Mode {
+     review: Option<String>,
++    pub(super) scope: Option<String>,
+ }
+
+ impl Mode {
+     pub(super) fn active(&self) -> bool { self.review.is_some() }
+
+     fn read(thread: &str) -> Result<Self, String> {
++        Self::configured(thread, None)
++    }
++
++    pub(super) fn configured(thread: &str, cfg: Option<&serde_json::Value>) -> Result<Self, String> {
+         let home = std::env::var_os("CODEX_STUDIO_LC_HOME").map(PathBuf::from)
+             .ok_or_else(|| refusal(gate::UNAVAILABLE))?;
+         let current = gate::current(&home, thread).map_err(refusal)?;
+-        if current.scope.is_some() { return Err(refusal("当前引擎无法核实已选的范围授权模式")); }
+-        let mode = Self { review: current.review };
+-        if mode.active() && !crate::studio_usage::options().is_some_and(|cfg|
+-            crate::studio_usage::revision(&cfg,"B27") && crate::studio_usage::revision(&cfg,"B28"))
+-        {
++        if current.scope.as_ref().is_some_and(|s| !s.starts_with("user:") || current.review.is_none()) {
++            return Err(refusal("当前引擎无法核实已选的范围授权模式"));
++        }
++        let mode = Self { review: current.review, scope: current.scope };
++        let controls = |cfg: &serde_json::Value| crate::studio_usage::revision(cfg, "B27")
++            && crate::studio_usage::revision(cfg, "B28");
++        if mode.active() && !cfg.map_or_else(|| crate::studio_usage::options().as_ref().is_some_and(controls), controls) {
+             return Err(refusal(CONTROLS));
+         }
+         Ok(mode)
+diff --git a/codex-rs/core/src/studio_compact.rs b/codex-rs/core/src/studio_compact.rs
+--- a/codex-rs/core/src/studio_compact.rs
++++ b/codex-rs/core/src/studio_compact.rs
+@@ -62,15 +62,16 @@
+     t: &TurnContext,
+     thread: codex_protocol::ThreadId,
+     tools: Arc<[DynamicToolSpec]>,
+-) -> (Arc<[DynamicToolSpec]>, Option<Arc<crate::studio_ratings::Ledger>>) {
++) -> (Arc<[DynamicToolSpec]>, Option<Arc<crate::studio_ratings::Ledger>>, Option<crate::studio_edits::proposal::Offer>) {
+     let cfg = crate::studio_usage::options().unwrap_or(Value::Null);
+     let enabled = |key: &str| cfg.is_object() && cfg.get(key).is_none_or(|x| x == true);
+     let archive = active(t);
+     let extra = crate::studio_background::spec(t, &cfg);
+     let swarm = enabled("agentSwarm") && crate::studio_swarm::visible(t);
+     let ratings = crate::studio_ratings::prepare(t, thread, &cfg, &tools);
+-    if !archive && extra.is_none() && !swarm && ratings.is_none() {
+-        return (tools, None);
++    let proposal = crate::studio_edits::proposal::offer(t, thread, &cfg, &tools);
++    if !archive && extra.is_none() && !swarm && ratings.is_none() && proposal.is_none() {
++        return (tools, None, None);
+     }
+     let taken = |name: &str| {
+         tools.iter().any(|s| match s {
+@@ -89,7 +90,8 @@
+     }
+     if !archive {
+         if ratings.is_some() { list.push(crate::studio_ratings::spec()); }
+-        return (Arc::from(list), ratings);
++        if proposal.is_some() { list.push(crate::studio_edits::proposal::spec()); }
++        return (Arc::from(list), ratings, proposal);
+     }
+     let read = !taken(crate::studio_read::NAME) && enabled("workspaceRead");
+     if !taken(NAME) {
+@@ -139,7 +141,8 @@
+         list.push(crate::studio_read::spec());
+     }
+     if ratings.is_some() { list.push(crate::studio_ratings::spec()); }
+-    (Arc::from(list), ratings)
++    if proposal.is_some() { list.push(crate::studio_edits::proposal::spec()); }
++    (Arc::from(list), ratings, proposal)
+ }
+
+ // 归档进程只在需要读取或投影时保留。计时器只释放自己创建的空闲实例。
+diff --git a/codex-rs/core/src/session/mod.rs b/codex-rs/core/src/session/mod.rs
+--- a/codex-rs/core/src/session/mod.rs
++++ b/codex-rs/core/src/session/mod.rs
+@@ -4800,7 +4800,7 @@
+                 settings = Arc::new(inherited_settings);
+             }
+         }
+-        let (dynamic_tools, ratings) = crate::studio_compact::with_recall(
++        let (dynamic_tools, ratings, proposal) = crate::studio_compact::with_recall(
+             &turn_context, self.thread_id(), self.dynamic_tools().await,
+         );
+         let token_budget = token_budget::resolve_token_budget(
+@@ -4863,6 +4863,7 @@
+             extension_data.insert(Arc::clone(&dynamic_tools));
+             // 只在本次采样确实附带评价工具时保留内存凭据，不进入模型输入或持久化会话。
+             if let Some(ratings) = ratings { extension_data.insert_arc(ratings); }
++            if let Some(proposal) = proposal { extension_data.insert(proposal); }
+             // Standalone and hosted search must use the same turn-scoped permission mode.
+             extension_data.insert(turn_context.config.web_search_mode.value());
+             if turn_context.config.use_search_mcp == Some(true) {
+diff --git a/codex-rs/core/src/tools/handlers/dynamic.rs b/codex-rs/core/src/tools/handlers/dynamic.rs
+--- a/codex-rs/core/src/tools/handlers/dynamic.rs
++++ b/codex-rs/core/src/tools/handlers/dynamic.rs
+@@ -126,6 +126,13 @@
+         &self,
+         invocation: ToolInvocation,
+     ) -> Result<Box<dyn crate::tools::context::ToolOutput>, FunctionCallError> {
++        if self.tool_name.namespace.is_none() && self.tool_name.name == crate::studio_edits::proposal::NAME
++            && !crate::studio_edits::proposal::collision(&invocation.session.dynamic_tools().await)
++        {
++            let result = crate::studio_edits::proposal::submit(&invocation).await;
++            let ok = result.is_ok();
++            return Ok(boxed_tool_output(FunctionToolOutput::from_text(result.unwrap_or_else(|e| e), Some(ok))));
++        }
+         if self.tool_name.namespace.is_none() && self.tool_name.name == crate::studio_ratings::NAME
+             && !crate::studio_ratings::collision(&invocation.session.dynamic_tools().await)
+         {
+diff --git a/codex-rs/core/src/studio_edits/proposal.rs b/codex-rs/core/src/studio_edits/proposal.rs
+new file mode 100644
+--- /dev/null
++++ b/codex-rs/core/src/studio_edits/proposal.rs
+@@ -0,0 +1,397 @@
++//! 主代理只提交提案。授权来源是当前根轮在官方界面挂起的唯一问题答复，
++//! 与普通聊天、工具输出和子代理消息分离；并不授予覆盖已有内容的权限。
++use super::review::Mode;
++use super::{ApplyPatchFileChange, ApplyPatchRequest, State, ToolCtx, gate, review, scope};
++use crate::session::turn_context::TurnContext;
++use crate::tools::context::{ToolCallSource, ToolInvocation, ToolPayload};
++use codex_protocol::ThreadId;
++use codex_protocol::dynamic_tools::{DynamicToolFunctionSpec, DynamicToolNamespaceTool, DynamicToolSpec};
++use codex_protocol::request_user_input::{
++    RequestUserInputArgs, RequestUserInputQuestion, RequestUserInputQuestionOption, RequestUserInputResponse,
++};
++use codex_utils_path_uri::PathUri;
++use serde::{Deserialize, Serialize};
++use serde_json::{Value, json};
++use std::collections::BTreeSet;
++use std::sync::{Arc, Weak};
++use uuid::Uuid;
++
++pub(crate) const NAME: &str = "studio_propose_scope";
++const APPROVE: &str = "同意本轮这份范围";
++const REFUSE: &str = "拒绝，保持只读";
++const CHANGED: &str = "提案期间任务或会话设置已变，原答复不能用于新的范围";
++const BUSY: &str = "已有一份范围提案在等待确认，请先等待答复";
++const INVALID: &str = "请列明每个项目相对文件名、动作、作用及必要理由；移动必须写清两端，不支持目录或通配符";
++const LARGE: &str = "提案过大，请拆成每批不超过 8 项的简短文件清单";
++
++fn stop(reason: &str) -> String {
++    scope::refusal(&format!("范围授权：{}。",reason.trim_end_matches('。')))
++}
++
++pub(crate) struct Offer {
++    owner: ThreadId,
++    turn: String,
++    mode: Mode,
++}
++
++pub(crate) fn collision(tools: &[DynamicToolSpec]) -> bool {
++    tools.iter().any(|s| match s {
++        DynamicToolSpec::Function(f) => f.name == NAME,
++        DynamicToolSpec::Namespace(n) => n.name == NAME || n.tools.iter()
++            .any(|entry| matches!(entry, DynamicToolNamespaceTool::Function(f) if f.name == NAME)),
++    })
++}
++
++pub(crate) fn offer(turn: &TurnContext, owner: ThreadId, cfg: &Value, tools: &[DynamicToolSpec]) -> Option<Offer> {
++    if !crate::studio_swarm::enabled() || !super::root_turn(turn) || turn.root_capabilities_restricted
++        || turn.config.ephemeral || collision(tools)
++    {
++        return None;
++    }
++    let mode = Mode::configured(&owner.to_string(), Some(cfg)).ok()?;
++    mode.scope.as_ref()?;
++    Some(Offer { owner, turn: turn.root_turn_id(), mode })
++}
++
++pub(crate) fn spec() -> DynamicToolSpec {
++    DynamicToolSpec::Function(DynamicToolFunctionSpec {
++        name: NAME.to_owned(),
++        description: "本轮启用范围授权。实现任务先只读定位，首次写入前主动提交必要文件和动作给用户确认，新增范围先补报。每项写项目相对路径、作用 purpose、必要理由 reason；移动另写 to。未同意不得写。问答和纯检查不提案。".into(),
++        input_schema: json!({"type":"object","additionalProperties":false,"required":["files"],"properties":{
++            "files":{"type":"array","minItems":1,"maxItems":8,"items":{
++                "type":"object","additionalProperties":false,"required":["path","op","purpose","reason"],
++                "properties":{"path":{"type":"string"},"op":{"type":"string","enum":["update","add","delete","move"]},
++                    "to":{"type":"string"},"purpose":{"type":"string","maxLength":72},"reason":{"type":"string","maxLength":72}}
++            }}
++        }}),
++        output_schema: None, defer_loading: false,
++    })
++}
++
++#[derive(Clone, Copy, PartialEq, Eq, Ord, PartialOrd, Serialize, Deserialize)]
++#[serde(rename_all = "lowercase")]
++enum Op { Update, Add, Delete, Move }
++
++impl Op {
++    fn label(self) -> &'static str {
++        match self {
++            Self::Update => "修改",
++            Self::Add => "新增（含本轮继续修改此自建文件）",
++            Self::Delete => "删除",
++            Self::Move => "移动",
++        }
++    }
++}
++
++#[derive(Deserialize)]
++#[serde(deny_unknown_fields)]
++struct Proposal { files: Vec<File> }
++
++#[derive(Deserialize, Serialize)]
++#[serde(deny_unknown_fields)]
++struct File {
++    path: String,
++    op: Op,
++    to: Option<String>,
++    purpose: String,
++    reason: String,
++}
++
++type Key = (String, Op, Option<String>);
++
++impl File {
++    fn key(&self) -> Key {
++        (self.path.to_ascii_lowercase(), self.op, self.to.as_ref().map(|p| p.to_ascii_lowercase()))
++    }
++
++    fn permitted(&self, state: &State) -> Result<(), String> {
++        let (key, op, to) = self.key();
++        for (path, shown) in std::iter::once((&key, &self.path)).chain(to.as_ref().zip(self.to.as_ref())) {
++            if !state.scope.allows(path) {
++                return Err(stop(&format!("{shown} 超出已有用户限制，提案不能扩大这项限制")));
++            }
++        }
++        if op == Op::Delete && !state.permit.remove.contains(&key)
++            && state.written.get(&key).and_then(|item| item.created_in.as_ref()) != Some(&state.turn)
++        {
++            return Err(stop(&format!("{} 的删除仍需用户单项许可",self.path)));
++        }
++        if let Some(to) = to && !state.permit.moves.contains(&(key, to)) {
++            return Err(stop(&format!("{} 的移动仍需用户单项许可",self.path)));
++        }
++        Ok(())
++    }
++}
++
++fn path(raw: &str) -> Result<String, String> {
++    if raw.is_empty() || raw != raw.trim() || raw.len() > 512 || raw.starts_with(['/', '\\'])
++        || raw.ends_with(['/', '\\']) || raw.contains(['「','」','\u{0060}',':'])
++    {
++        return Err(stop(INVALID));
++    }
++    let shown = scope::spelling("", raw).ok_or_else(|| stop(INVALID))?;
++    if shown.to_ascii_lowercase().split('/').any(|s| matches!(s, ".git" | "edit-scope-v1" | gate::DIRECTORY)) {
++        return Err(stop("不能申请改动内部记录或仓库管理文件"));
++    }
++    Ok(shown)
++}
++
++fn details(s: &str) -> bool {
++    !s.trim().is_empty() && s.chars().count() <= 72 && scope::diagnostic(s) == s
++        && !s.contains([ '「', '」' ]) && !s.contains(APPROVE) && !s.contains(REFUSE)
++}
++
++fn parse(raw: &str) -> Result<Vec<File>, String> {
++    if raw.len() > 16 * 1024 { return Err(stop(LARGE)); }
++    let shape: Value = serde_json::from_str(raw).map_err(|_|stop(INVALID))?;
++    if !shape["files"].as_array().is_some_and(|a| !a.is_empty() && a.iter().all(Value::is_object)) {
++        return Err(stop(INVALID));
++    }
++    let Proposal { mut files } = serde_json::from_str(raw).map_err(|_|stop(INVALID))?;
++    if files.len() > 8 { return Err(stop(LARGE)); }
++    let mut touched = BTreeSet::new();
++    for file in &mut files {
++        if !details(&file.purpose) || !details(&file.reason) || (file.op == Op::Move) != file.to.is_some() {
++            return Err(stop(INVALID));
++        }
++        file.path = path(&file.path)?;
++        file.to = file.to.as_deref().map(path).transpose()?;
++        for p in std::iter::once(&file.path).chain(&file.to) {
++            let k = p.to_ascii_lowercase();
++            if touched.iter().any(|prev: &String| prev == &k || k.starts_with(&format!("{prev}/"))
++                || prev.starts_with(&format!("{k}/")))
++            {
++                return Err(stop("清单包含重复路径或互相冲突的文件位置，请拆分后再提"));
++            }
++            touched.insert(k);
++        }
++    }
++    Ok(files)
++}
++
++#[derive(Default)]
++pub(super) struct Grants {
++    mode: Mode,
++    allowed: BTreeSet<Key>,
++    declined: Option<(u64, BTreeSet<Key>)>,
++    waiting: Weak<()>,
++}
++
++impl Grants {
++    fn allows(&self, mode: &Mode, key: &Key, own: bool) -> bool {
++        self.mode == *mode && (self.allowed.contains(key)
++            || own && key.1 == Op::Update && self.allowed.contains(&(key.0.clone(), Op::Add, None)))
++    }
++}
++
++pub(super) fn admitted(
++    state: &State, mode: &Mode, request: &ApplyPatchRequest, ctx: &ToolCtx,
++    own: impl Fn(&PathUri) -> bool,
++) -> Result<(), String> {
++    if mode.scope.is_none() { return Ok(()); }
++    for (uri, change) in request.action.changes() {
++        let (path, shown) = state.path(uri)?;
++        let (op,to) = match change {
++            ApplyPatchFileChange::Add { .. } => (Op::Add, None),
++            ApplyPatchFileChange::Delete { .. } => (Op::Delete, None),
++            ApplyPatchFileChange::Update { move_path: Some(dest), .. } => (Op::Move, Some(state.path(dest)?.0)),
++            ApplyPatchFileChange::Update { .. } => (Op::Update, None),
++        };
++        if !state.grants.allows(mode, &(path, op, to), own(uri)) {
++            let next = if ctx.session.thread_id().to_string() == state.thread {
++                "请先用 studio_propose_scope 提交必要文件和动作，获得确认后再改"
++            } else {
++                "请把必要范围交给主代理，由主代理提交 studio_propose_scope"
++            };
++            return Err(stop(&format!("{shown} 的{}尚未获本轮确认，本批未写入。{next}",op.label())));
++        }
++    }
++    Ok(())
++}
++
++struct Pending {
++    files: Vec<File>,
++    keys: BTreeSet<Key>,
++    version: u64,
++    token: Arc<()>,
++}
++
++fn question(files: &[File]) -> Result<RequestUserInputArgs, String> {
++    let mut text = String::from("是否同意本轮仅按下列文件和动作提交改动？已有修改保护和写前审查仍生效。");
++    for (i,file) in files.iter().enumerate() {
++        let to = file.to.as_ref().map(|p|format!(" → 「{p}」")).unwrap_or_default();
++        text.push_str(&format!("\n{}. {}「{}」{to}\n作用：{}；必要性：{}",
++            i+1, file.op.label(), file.path, file.purpose, file.reason));
++    }
++    if text.len() > 2400 || text.chars().count() > 1000 { return Err(stop(LARGE)); }
++    Ok(RequestUserInputArgs {
++        questions: vec![RequestUserInputQuestion {
++            id: format!("studio_scope_{}",Uuid::new_v4().simple()),
++            header: "本轮改动范围".to_owned(), question: text, is_other: false, is_secret: false,
++            options: Some(vec![
++                RequestUserInputQuestionOption {
++                    label: REFUSE.to_owned(), description: "不批准这份新清单，可先检查或缩小范围再提。".to_owned(),
++                },
++                RequestUserInputQuestionOption {
++                    label: APPROVE.to_owned(), description: "仅限此轮列出的文件与动作，不解除其他限制。".to_owned(),
++                },
++            ]),
++        }],
++        is_blocking: true, auto_resolution_ms: None,
++    })
++}
++
++fn accepted(id: &str, response: Option<&RequestUserInputResponse>) -> bool {
++    response.is_some_and(|answer| answer.answers.len() == 1
++        && answer.answers.get(id).is_some_and(|item| item.answers.as_slice() == [APPROVE]))
++}
++
++async fn human(invocation: &ToolInvocation, pending: &Pending) -> Result<bool, String> {
++    let prompt = question(&pending.files)?;
++    let id = prompt.questions[0].id.clone();
++    let ask = invocation.session.request_user_input(
++        &invocation.turn, invocation.call_id.as_str().to_owned(), prompt,
++    );
++    let answer = tokio::select! {
++        biased;
++        _ = invocation.cancellation_token.cancelled() => return Err(stop("范围确认已取消")),
++        _ = invocation.step_context.turn_cancellation.cancelled() => return Err(stop("根任务已结束")),
++        answer = ask => answer,
++    };
++    Ok(accepted(&id, answer.as_ref()))
++}
++
++fn valid(state: &State, offer: &Offer, invocation: &ToolInvocation) -> Result<(), String> {
++    if invocation.cancellation_token.is_cancelled() || invocation.step_context.turn_cancellation.is_cancelled()
++        || state.thread != offer.owner.to_string() || state.turn != offer.turn
++        || state.reviewer.upgrade().is_none() || review::mode(state)? != offer.mode
++    {
++        return Err(stop(CHANGED));
++    }
++    Ok(())
++}
++
++pub(crate) async fn submit(invocation: &ToolInvocation) -> Result<String, String> {
++    let offer = invocation.step_context.extension_data.get::<Offer>().ok_or_else(|| stop(CHANGED))?;
++    if !super::root_turn(&invocation.turn) || invocation.turn.root_capabilities_restricted
++        || invocation.session.thread_id() != offer.owner || invocation.step_context.hook_rewrote_input
++        || !matches!(invocation.source, ToolCallSource::Direct | ToolCallSource::CodeMode { .. })
++        || !invocation.tool_name.is_default_namespace() || invocation.tool_name.name != NAME
++    {
++        return Err(stop("只有本轮主代理可以直接提案，不能代为批准"));
++    }
++    let ToolPayload::Function { arguments } = &invocation.payload else { return Err(stop(INVALID)) };
++    let mut files = parse(arguments)?;
++    let pending = {
++        let mut state = super::lock(&invocation.session, &invocation.turn).await?.ok_or_else(|| stop(CHANGED))?;
++        valid(&state, &offer, invocation)?;
++        state.tasks.trusted().map_err(stop)?;
++        if state.grants.mode != offer.mode {
++            state.grants = Grants { mode: offer.mode.clone(), ..Default::default() };
++        }
++        if state.grants.waiting.upgrade().is_some() { return Err(stop(BUSY)); }
++        for file in &files { file.permitted(&state)?; }
++        files.retain(|file| {
++            let key = file.key();
++            let own = state.written.get(&key.0).and_then(|w| w.created_in.as_ref()) == Some(&state.turn);
++            !state.grants.allows(&offer.mode, &key, own)
++        });
++        if files.is_empty() { return Ok("本轮已经确认这些文件和动作，不必重复申请。".into()); }
++        let keys = files.iter().map(File::key).collect();
++        if state.grants.declined.as_ref().is_some_and(|(version, denied)|
++            *version == state.tasks.version && denied.is_subset(&keys))
++        {
++            return Err(stop("这份范围未获同意，请精简清单，不要重复请求"));
++        }
++        let token = Arc::new(());
++        state.grants.waiting = Arc::downgrade(&token);
++        Pending { files, keys, version: state.tasks.version, token }
++    };
++    // 原协议用独立 reply_id 关联挂起请求，取消或丢弃等待者会撤销登记。
++    // 不持有写锁等待用户，答复回来后再核对本次不可修改的清单和所有边界。
++    let approved = human(invocation, &pending).await?;
++    let mut state = super::lock(&invocation.session, &invocation.turn).await?.ok_or_else(|| stop(CHANGED))?;
++    valid(&state, &offer, invocation)?;
++    if state.tasks.version != pending.version || state.grants.mode != offer.mode
++        || !state.grants.waiting.ptr_eq(&Arc::downgrade(&pending.token))
++    {
++        return Err(stop(CHANGED));
++    }
++    if !approved {
++        state.grants.declined = Some((pending.version,pending.keys));
++        return Err(stop("未收到用户明确同意，新提案范围保持只读；如有必要请缩小清单后再提"));
++    }
++    for file in &pending.files { file.permitted(&state)?; }
++    let count = pending.keys.len();
++    state.grants.allowed.extend(pending.keys);
++    Ok(format!("范围授权：用户已确认本轮 {count} 项文件与动作；已有修改保护和写前审查仍生效。"))
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use codex_protocol::request_user_input::RequestUserInputAnswer;
++
++    fn file(path: &str) -> Value {
++        json!({"path":path,"op":"update","purpose":"修复计数","reason":"保留原有库存流程"})
++    }
++
++    #[test]
++    fn proposal_shows_both_paths_and_requires_the_exact_pending_choice() {
++        let mut row = file("Src/原 文件.rs");
++        row["op"] = json!("move");
++        row["to"] = json!("Src/新 文件.rs");
++        let files = parse(&json!({"files":[row]}).to_string()).unwrap();
++        let prompt = question(&files).unwrap();
++        assert!(prompt.is_blocking && prompt.auto_resolution_ms.is_none());
++        let [ask] = prompt.questions.as_slice() else { panic!("应当只有一个固定问题") };
++        assert!(!ask.is_other && !ask.is_secret);
++        assert!(ask.question.contains("Src/原 文件.rs") && ask.question.contains("Src/新 文件.rs"));
++        assert!(ask.question.contains("保留原有库存流程") && ask.question.contains("修复计数"));
++        let options = ask.options.as_ref().unwrap();
++        assert_eq!(options[0].label, REFUSE);
++        assert_eq!(options[1].label, APPROVE);
++        let answer = |id: &str, values: &[&str]| RequestUserInputResponse {
++            answers: std::collections::HashMap::from([(id.into(), RequestUserInputAnswer {
++                answers: values.iter().map(|s| s.to_string()).collect(),
++            })]),
++        };
++        assert!(!accepted(&ask.id,None));
++        assert!(!accepted(&ask.id,Some(&answer("另一问题",&[APPROVE]))));
++        for invalid in [vec![REFUSE],vec!["同意"],vec![APPROVE,REFUSE],vec![]] {
++            assert!(!accepted(&ask.id,Some(&answer(&ask.id,&invalid))));
++        }
++        let mut ok = answer(&ask.id,&[APPROVE]);
++        assert!(accepted(&ask.id,Some(&ok)));
++        ok.answers.insert("其他问题".to_owned(), RequestUserInputAnswer { answers: vec![] });
++        assert!(!accepted(&ask.id,Some(&ok)));
++    }
++
++    #[test]
++    fn literal_paths_and_confirmed_actions_are_not_patterns() {
++        for path in ["../a.rs","src/*","src/",".git/config","change-review-v1/active",
++            "src/link:alias","C:/outside","\\server\\folder","a\nb.rs","src/dir~1/x.rs"] {
++            assert!(parse(&json!({"files":[file(path)]}).to_string()).is_err(),"{path}");
++        }
++        assert!(parse(&json!({"files":[file("Src/A.rs"),file("src/a.rs")]}).to_string()).is_err());
++        assert!(parse(&json!({"files":[file("a"),file("a/b")]}).to_string()).is_err());
++        let mut impersonation = file("valid.rs");
++        impersonation["approved"] = json!(true);
++        assert!(parse(&json!({"files":[impersonation]}).to_string()).is_err());
++        assert!(parse(&json!({"files":vec![file("a.rs");9]}).to_string()).is_err());
++        let mut grants = Grants::default();
++        let mut mode = Mode::default();
++        mode.scope = Some("user:first".into());
++        grants.mode = mode.clone();
++        grants.allowed.insert(("src/view.rs".into(),Op::Update,None));
++        grants.allowed.insert(("src/new.rs".into(),Op::Add,None));
++        let existing = ("src/view.rs".into(),Op::Update,None);
++        let new = ("src/new.rs".into(),Op::Update,None);
++        assert!(grants.allows(&mode,&existing,false));
++        assert!(!grants.allows(&mode,&new,false));
++        assert!(grants.allows(&mode,&new,true));
++        assert!(!grants.allows(&mode,&("src/view.rs".into(),Op::Delete,None),true));
++        mode.scope = Some("user:next".into());
++        assert!(!grants.allows(&mode,&existing,false));
++    }
++}
