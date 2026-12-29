@@ -2,6 +2,20 @@
 
 当前规则见 [AGENTS.md](../AGENTS.md)。按发行版本记录已检查的官方组件，而非只看当前机器安装的版本。
 
+## 2026-12-29 · 0.177.4-c22 本机候选
+
+18:56（台北时间）核对 [Windows x64 原包](https://persistent.oaistatic.com/codex-app-prod/ChatGPT-x64.msix)：855,219,759 字节、ETag `"0x8DF653DF71B933A"`，与 c21 已验的 26.1218.14179.0 相同。[Codex 更新日志](https://developers.openai.com/codex/changelog/)中的 0.180.0 是 CLI 更新。[ChatGPT 更新说明](https://help.openai.com/en/articles/6825453-chatgpt-release-notes)里的声音生成按账号开放，Dot 会议功能的说明针对 macOS。未发现要替换的 Windows 原版窗口。继续使用 0.177.4 引擎，Dot 和 Skydive 沿用官方入口；不以离线回环推断账号权限。
+
+初查时 [Live Compact 正式版](https://github.com/Tranquillitatis-Lab/dsh-live-compact/releases/tag/v1.3.5) 仍为 1.3.5。[主分支新增 25 次提交、102 个变更文件](https://github.com/Tranquillitatis-Lab/dsh-live-compact/compare/fef1c7b4549197cb38e5c0106a7253a212c5d2ac...1b6adde9c81903c76572f1652df41cc8fa0e0389)，不能把主分支写入的 1.4.0 直接算成已发布或全量移植。复核变更、发布说明、回归样本及归属文件，许可和声明未变。
+
+| 上游方向 | Studio 的处理 |
+| --- | --- |
+| Windows 临时目录、占用和工作进程边界 | 不套用上游会话目录扫描。B22 仅管理自己刚创建的独立浏览器配置，靠本次匿名作业、存活管道及文件身份决定能否释放。 |
+| 归档接纳与容量不足 | 用已有 SQLite 写事务计量，B23 仅对相互独立、已校验的本轮新读取按剩余容量接纳。不会拆分阶段材料，也不为了给新记录腾地方而丢弃旧原件。 |
+| 可见顺序、来源和直接回读 | B24 逐行核验仍可见的尾段，标注历史原件行号，常规命中优先。B15、B16、B19 已覆盖长行命中窗、原始数字和压缩前证据。 |
+| 原生压缩与首步衔接 | 复验现有请求前缀、换窗、任务接续和子代理。继续使用 Codex 自己提供的工作区与工具清单，不从上游的会话文件恢复授权或把旧指令追加到请求。 |
+| 本地费率、L3 优先和宿主预留公式 | 本机地址可能只是计费代理，不能直接视为免费。Codex 没有相同的宿主预算接口，不套用上游固定费率、窗口预留或额外的摘要模型调用。 |
+
 ## 2026-12-29 · 0.177.4-c21 本机候选
 
 17:22 初查、18:17（台北时间）封包前复核 [Windows 官方安装源](https://persistent.oaistatic.com/codex-app-prod/ChatGPT-x64.msix)：855,219,759 字节、ETag `"0x8DF653DF71B933A"`，与 c20 已验签的 26.1218.14179.0 一致。[Codex 更新日志](https://developers.openai.com/codex/changelog/)与 [ChatGPT 更新说明](https://help.openai.com/en/articles/6825453-chatgpt-release-notes)未显示需要另行适配的 Windows 窗口入口。仍使用官方完整界面及原有 Dot、Skydive 通道，不改变依赖登录的服务能力。固定引擎仍为 0.177.4。
