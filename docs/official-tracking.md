@@ -4,7 +4,7 @@
 
 ## 2026-12-29 · 0.177.4-c21 本机候选
 
-17:22（台北时间）核对 [Windows 官方安装源](https://persistent.oaistatic.com/codex-app-prod/ChatGPT-x64.msix)：855,219,759 字节、ETag `"0x8DF653DF71B933A"`，与 c20 已验签的 26.1218.14179.0 一致。[Codex 更新日志](https://developers.openai.com/codex/changelog/)与 [ChatGPT 更新说明](https://help.openai.com/en/articles/6825453-chatgpt-release-notes)未显示需要另行适配的 Windows 窗口入口。仍使用官方完整界面及原有 Dot、Skydive 通道，不改变依赖登录的服务能力。固定引擎仍为 0.177.4。
+17:22 初查、18:17（台北时间）封包前复核 [Windows 官方安装源](https://persistent.oaistatic.com/codex-app-prod/ChatGPT-x64.msix)：855,219,759 字节、ETag `"0x8DF653DF71B933A"`，与 c20 已验签的 26.1218.14179.0 一致。[Codex 更新日志](https://developers.openai.com/codex/changelog/)与 [ChatGPT 更新说明](https://help.openai.com/en/articles/6825453-chatgpt-release-notes)未显示需要另行适配的 Windows 窗口入口。仍使用官方完整界面及原有 Dot、Skydive 通道，不改变依赖登录的服务能力。固定引擎仍为 0.177.4。
 
 [Live Compact 正式版](https://github.com/Tranquillitatis-Lab/dsh-live-compact/releases/tag/v1.3.5)仍为 1.3.5，发布后主分支的差异仍只有说明和基准图。c21 的项目内工作约束由 Studio 自己提供，未更换归档策略或加载外部脚本。
 
