@@ -104,7 +104,7 @@ async function one(root,round){
    const seed=await send(true,22)
    for(let i=0;i<15;i++)withTool.push(await send(true,i+23))
    assert.deepEqual(problems,[]);assert.equal(toolCalls,32);assert.equal(calls,70);assert.ok(previews>0,'未观察到真实归档预览')
-   if(version==='0.177.4-c20'){
+   if(version==='0.177.4-c21'){
    const last=finalInputs.filter(x=>x.type==='function_call_output').map(x=>JSON.stringify(x.output))
    assert.equal(last.length,32)
    assert.ok(last[0].includes('[shadow:ingress:'),'首次读取应有可回读预览')

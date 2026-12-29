@@ -1,6 +1,6 @@
 [package]
 name = "studio-installer"
-version = "0.177.4-c20"
+version = "0.177.4-c21"
 edition = "2024"
 publish = false
 
