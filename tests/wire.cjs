@@ -3,10 +3,14 @@ require('node:fs').mkdirSync(require('node:path').join(__dirname,'.tmp'),{recurs
 const fs=require('node:fs'),path=require('node:path'),http=require('node:http'),zlib=require('node:zlib'),assert=require('node:assert/strict')
 const root=path.resolve(process.env.LC_RUN_ROOT||path.resolve(__dirname,'../dist/Codex-0.177.4'))
 const {Bridge}=require('./test-bridge.cjs')
-const {Compact}=require('./rust-archive-kit.cjs')
+const {Compact,isolatedConfig,sha}=require('./rust-archive-kit.cjs')
 const trial=fs.mkdtempSync(path.join(__dirname,'.tmp/wire-')),home=path.join(trial,'home'),cwd=path.join(trial,'project')
 for(const d of [home,cwd])fs.mkdirSync(d)
 const baseline=process.argv.includes('--stock'),idle=ms=>new Promise(r=>setTimeout(r,ms))
+// lc_generate_log 是客户端动态工具，不是已确认的只读命令。默认验证原样保留，
+// 另用兼容样本覆盖旧投影、暂停、恢复和按编号回查的完整断言。
+const compatibility=process.argv.includes('--legacy-dynamic')
+const runtime=compatibility?isolatedConfig(root,trial,'official',{studioRevisions:{B17:false}}):root
 const raw=Array.from({length:2000},(_,i)=>i===901?'中部证据：L902_PURPLE_CEDAR_970814':i===1350?'HTTP 503 Error: retry-3690':String(i).padStart(5,'0')+' 运行日志 version-42 task-pipeline daily detail and health check').join('\n')
 const requests=[],events=[],toolCalls=[],problems=[]
 let turn=0,b,threadId,compact,round=0,requestSeq=0
@@ -52,7 +56,7 @@ const service=http.createServer(async(req,res)=>{
 async function boot(){
  let adapter
  if(!baseline){
-  compact=new Compact(root,trial,()=>{})
+  compact=new Compact(runtime,trial,()=>{})
   assert.ok(compact.vault,compact.error)
   adapter=await compact.adapter('official')
   assert.ok(adapter,'未找到适配的运行时')
@@ -92,11 +96,30 @@ async function test(){
  console.log('界面记录保留中部标记',JSON.stringify(list||{}).includes('L902_PURPLE_CEDAR_970814'))
  assert.ok(requests[0].fixture)
  assert.ok(requests[1].o.length)
- if(baseline){assert.equal(requests[0].hasRecall,false);return}
+ if(baseline){
+    assert.equal(requests[0].hasRecall,false)
+    console.log('原生回执摘要='+sha(requests[1].o[0].text))
+    return
+ }
  const status=compact.status(threadId)
  console.log('归档状态',status.stats,status.last?.reason)
  assert.equal(requests[0].hasRecall,true)
  const lookup=requests[1].o[0]
+ if(!compatibility){
+    assert.equal(requests.length,2,'不应对未知来源自动发起额外回读')
+    // 固定引擎自身也会截短超长结果。对照本次相同输入的原版引擎，不能拿界面中的
+    // 完整原件替代实际的模型输入；默认保护必须逐字节保留原生回执。
+    const stock=require('node:child_process').spawnSync(process.execPath,['--no-warnings',__filename,'--stock'],
+      {encoding:'utf8',timeout:60000,windowsHide:true})
+    assert.equal(stock.status,0,'原版引擎基准调用失败')
+    assert.equal(sha(lookup.text),/^原生回执摘要=([a-f0-9]{64})$/m.exec(stock.stdout)?.[1])
+    assert.ok(!lookup.text.includes('[shadow:'))
+    assert.ok(JSON.stringify(list).includes('L902_PURPLE_CEDAR_970814'))
+    assert.equal(status.stats.count,0)
+    assert.equal(status.reads,0)
+    console.log('动态工具逐字保留原生回执，没有误缩或多余回读')
+    return
+ }
  assert.ok(lookup.text.includes('[shadow:'))
  assert.equal(lookup.text.includes('L902_PURPLE_CEDAR_970814'),false)
  assert.ok(requests[2].o.at(-1).text.includes('L902_PURPLE_CEDAR_970814'))

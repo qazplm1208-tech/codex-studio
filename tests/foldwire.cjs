@@ -8,7 +8,9 @@ const trial=fs.mkdtempSync(path.join(__dirname,'.tmp/wire-')),home=path.join(tri
 for(const d of [home,cwd])fs.mkdirSync(d)
 const idle=ms=>new Promise(r=>setTimeout(r,ms))
 const variant=process.argv.includes('--custom')?'custom':'official'
-const runtime=isolatedConfig(root,trial,variant,{mode:'penro',ingressMinTokens:64000,keepRounds:1,deduplicate:false})
+const compatibility=process.argv.includes('--legacy-dynamic')
+const runtime=isolatedConfig(root,trial,variant,{mode:'penro',ingressMinTokens:64000,keepRounds:1,deduplicate:false,
+  ...(compatibility?{studioRevisions:{B17:false}}:{})})
 const raw=Array.from({length:260},(_,i)=>i===151?'中部证据：L902_PURPLE_CEDAR_970814':i===158?'HTTP 503 Error: retry-3690':String(i).padStart(5,'0')+' 运行日志 version-42 task-pipeline daily detail and health check').join('\n')
 const requests=[],events=[],toolCalls=[],problems=[]
 let turn=0,b,threadId,compact,round=0,requestSeq=0
@@ -104,6 +106,14 @@ async function test(){
  console.log('交互',toolCalls,'问题',problems);assert.ok(!toolCalls.includes('live_compact_context')&&!problems.length)
  const info=compact.status(threadId)
  console.log('阶段折叠结果',info.stats,info.last?.reason,info.last?.total,info.last?.window)
+ if(!compatibility){
+    assert.equal(info.stats.folds,0)
+    assert.equal(info.stats.count,0)
+    assert.equal(requests.at(-1).o.length,4)
+    assert.ok(requests.at(-1).o.every(x=>x.text.includes('L902_PURPLE_CEDAR_970814')&&!x.text.includes('[shadow:')&&!x.text.includes('<live_compact_notice>')))
+    console.log('未核实的动态工具不进入阶段折叠，也不触发折叠提示')
+    return
+ }
  assert.equal(info.stats.folds,1)
  assert.ok(requests.at(-1).o.some(x=>x.text.includes('阶段一的工具已完成')))
  const firstRead=compact.vault.tool(threadId,{action:'read',target:'call_studio_1',query:'L902_PURPLE_CEDAR'})
