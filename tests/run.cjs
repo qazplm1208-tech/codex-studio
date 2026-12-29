@@ -57,7 +57,9 @@ function main(){
      test('thread-review-ws',...flags,...format)
      test('thread-review-steering',...flags,...format)
      test('thread-review-progress',...flags,...format)
+     test('thread-review-plans',...flags,...format)
      if(args.includes('--stress')){
+       test('thread-review-compact',...flags,...format)
        test('thread-review-bounds',...flags,...format)
        test('thread-review-lifecycle',...flags,...format)
        test('thread-review-workspace',...flags,...format)

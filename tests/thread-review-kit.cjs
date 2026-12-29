@@ -107,14 +107,14 @@ function usageAudit(d,audit){
  }
  assert.equal(rows.length,audit.main+audit.change+audit.progress+audit.scope)
 }
-async function run({choice='patch',prompt=userTask,prepare,started,review,answer,steps,afterTurn,prefs={},config=[],extra=[],interrupt=false,custom=variant,usage=false,localDeadlineMs,threadSettings=fixed,noRepo=false,ws=false}){
+async function run({choice='patch',prompt=userTask,prepare,started,review,answer,steps,afterTurn,prefs={},config=[],extra=[],interrupt=false,custom=variant,usage=false,localDeadlineMs,threadSettings=fixed,noRepo=false,ws=false,remoteCompact=false,meter=price}){
  process.env.CODEX_STUDIO_DESKTOP='1'
  let d,bridge,count=0
  const audit={change:0,scope:0,progress:0,asks:0,main:0,totalBytes:0}
  const server=await play({variant:custom,threadSettings,prompt,config,extra,fixtureBudget:126,localDeadlineMs,
    ws,acceptHttp:ws?p=>Boolean(reviewPacket(p)):undefined,
    prefs:{mode:'hybrid',usageStats:usage,routeMonitor:false,autoProbe:false,studioRevisions:{B29:false},...prefs},
-   expectInterrupted:interrupt,meter:price,
+   expectInterrupted:interrupt,remoteCompact,meter,
    prepare(x){d=x;toolBinary(d);if(noRepo){for(const [k,v] of Object.entries(papers))seed(d,k,v)}else repo(d,papers);if(prepare)prepare(d)},
    async started(r,b){
      bridge=b
