@@ -1,0 +1,434 @@
+diff --git a/codex-rs/core/src/studio_edits.rs b/codex-rs/core/src/studio_edits.rs
+--- a/codex-rs/core/src/studio_edits.rs
++++ b/codex-rs/core/src/studio_edits.rs
+@@ -6,6 +6,7 @@
+ mod store;
+ mod commands;
+ mod links;
++mod rename;
+
+ use crate::session::TurnInput;
+ use crate::session::session::Session;
+@@ -119,6 +120,7 @@
+     state.permit.format.extend(request.format);
+     state.permit.remove.extend(request.remove);
+     state.permit.moves.extend(request.moves);
++    state.permit.symbols.extend(request.symbols);
+ }
+
+ pub(crate) struct Read(String, Stamp);
+@@ -208,6 +210,7 @@
+     state: OwnedMutexGuard<State>,
+     pending: HashMap<PathUri, (String, Written)>,
+     local: bool,
++    symbols: Vec<rename::Permit>,
+ }
+
+ // 写锁只覆盖最终检查和真实文件操作，不在请求用户批准期间持有。授权、Git 状态、
+@@ -228,6 +231,7 @@
+         })?
+     };
+     let mut pending = HashMap::new();
++    let mut symbols = Vec::new();
+     for (uri, change) in req.action.changes() {
+         let key = state.path(uri).map_err(ToolError::Rejected)?;
+         let revision = versions.get(uri);
+@@ -282,11 +286,21 @@
+             }
+             ApplyPatchFileChange::Update { original_content, new_content, move_path, .. } => {
+                 let unknown = revision.is_none() && prior.is_none() && !state.seen.contains_key(&key);
+-                let mask = protected.update(original_content, new_content, allow,
+-                    state.permit.format.contains(&key), unknown).map_err(|issue| match issue {
++                let mask = protected.plan(original_content, new_content, allow,
++                    state.permit.format.contains(&key), unknown, |diff| {
++                        if created_in.as_deref() == Some(state.turn.as_str()) { return Ok(()); }
++                        rename::check(&key, diff, &state.permit.symbols, &mut symbols)
++                            .map_err(|(old,new)| Conflict::Rename(old,new))
++                    }).map_err(|issue| match issue {
+                     Conflict::Existing(n) => existing(n),
+                     Conflict::Formatting => reject(&format!("包含成片的格式改写；请改为定点修改，或由用户说“允许格式化 {key}”")),
+                     Conflict::Rewrite => reject("尚无可核实的原件，不能整份改写；请先用 studio_read 读取并缩小改动"),
++                    Conflict::Rename(old, new) => {
++                        let name = if key.contains([' ', '、', '，', ',']) {
++                            format!("\u{0060}{key}\u{0060}")
++                        } else { key.clone() };
++                        reject(&format!("含独立声明改名 {old} → {new}，请去掉这段；确需改名须用户明确说“允许将 {name} 中的 {old} 重命名为 {new}”"))
++                    }
+                     Conflict::Unknown => reject("内容过大、含二进制或无法精确比较"),
+                 })?;
+                 let hash = Some(stamp(new_content, false));
+@@ -314,7 +328,7 @@
+     if ctx.cancellation_token.is_cancelled() {
+         return Err(ToolError::Rejected("改动保护：本次改动已取消，未执行写入。".into()));
+     }
+-    Ok(Some(Lease { state, pending, local: !req.turn_environment.environment().is_remote() }))
++    Ok(Some(Lease { state, pending, local: !req.turn_environment.environment().is_remote(), symbols }))
+ }
+
+ impl Lease {
+@@ -344,6 +358,9 @@
+                 self.state.permit.format.remove(&name);
+                 self.state.permit.remove.remove(&name);
+                 self.state.permit.moves.retain(|(a,b)| a != &name && b != &name);
++                for grant in self.symbols.iter().filter(|g| g.0 == name) {
++                    self.state.permit.symbols.remove(grant);
++                }
+                 self.state.written.insert(name, entry);
+             }
+         }
+diff --git a/codex-rs/core/src/studio_edits/scope.rs b/codex-rs/core/src/studio_edits/scope.rs
+--- a/codex-rs/core/src/studio_edits/scope.rs
++++ b/codex-rs/core/src/studio_edits/scope.rs
+@@ -27,6 +27,7 @@
+     pub format: BTreeSet<String>,
+     pub remove: BTreeSet<String>,
+     pub moves: BTreeSet<(String, String)>,
++    pub symbols: BTreeSet<super::rename::Permit>,
+ }
+
+ fn component(s: &str) -> bool {
+@@ -139,6 +140,13 @@
+         } else if let Some(value) = line.strip_prefix("允许重命名") {
+             let (a, b) = value.split_once(" 为 ")?;
+             out.moves.insert((file(root, a)?, file(root, b)?));
++        } else if let Some(value) = line.strip_prefix("允许将") {
++            let (path, pair) = value.rsplit_once("中的")?;
++            let (old, new) = pair.split_once("重命名为")?;
++            let old = super::rename::name(old)?;
++            let new = super::rename::name(new)?;
++            if old == new { return None; }
++            out.symbols.insert((file(root,path)?, old.to_owned(), new.to_owned()));
+         } else {
+             return None;
+         }
+diff --git a/codex-rs/core/src/studio_edits/protect.rs b/codex-rs/core/src/studio_edits/protect.rs
+--- a/codex-rs/core/src/studio_edits/protect.rs
++++ b/codex-rs/core/src/studio_edits/protect.rs
+@@ -31,6 +31,7 @@
+     Existing(usize),
+     Formatting,
+     Rewrite,
++    Rename(String, String),
+     Unknown,
+ }
+
+@@ -78,8 +79,16 @@
+         }
+     }
+
+-    pub(super) fn update(
++    #[cfg(test)]
++    fn update(
+         &self, old: &str, new: &str, overwrite: bool, format: bool, unknown: bool,
++    ) -> Result<Self, Conflict> {
++        self.plan(old, new, overwrite, format, unknown, |_| Ok(()))
++    }
++
++    pub(super) fn plan(
++        &self, old: &str, new: &str, overwrite: bool, format: bool, unknown: bool,
++        check: impl FnOnce(&TextDiff<'_, '_, '_, str>) -> Result<(), Conflict>,
+     ) -> Result<Self, Conflict> {
+         if old.len().max(new.len()) > LIMIT || count(old) != self.lines.len()
+             || old.contains('\0') || new.contains('\0')
+@@ -144,6 +153,8 @@
+         if !overwrite && unknown && !anchor && !old.is_empty() && !new.starts_with(old) {
+             return Err(Conflict::Rewrite);
+         }
++        // 已有行保护优先，复用这一次行差异，不为声明检查再求一次 diff。
++        check(&diff)?;
+         Ok(next)
+     }
+ }
+diff --git a/codex-rs/core/src/studio_edits/rename.rs b/codex-rs/core/src/studio_edits/rename.rs
+new file mode 100644
+--- /dev/null
++++ b/codex-rs/core/src/studio_edits/rename.rs
+@@ -0,0 +1,288 @@
++//! 只识别已有源码中可证明的纯声明改名。不能确定是否处于代码、声明是否完整、
++//! 或名称变更是否与功能调整相连时，不靠猜测拒绝普通实现。
++use regex_lite::Regex;
++use similar::{DiffTag, TextDiff};
++use std::collections::BTreeSet;
++use std::sync::LazyLock;
++
++pub(super) type Permit = (String, String, String);
++
++pub(super) fn name(raw: &str) -> Option<&str> {
++    let raw = raw.trim();
++    let s = if let Some(rest) = raw.strip_prefix('\u{0060}') { rest.strip_suffix('\u{0060}')? } else { raw };
++    (s.len() <= 128 && s != "_" && s.starts_with(|c:char| c.is_ascii_alphabetic() || c == '_')
++        && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')).then_some(s)
++}
++
++#[derive(Clone, Copy, PartialEq, Eq)]
++enum Language { Rust, Script, Go, Python, Class }
++
++impl Language {
++    fn of(path: &str) -> Option<Self> {
++        Some(match path.rsplit_once('.')?.1 {
++            "rs" => Self::Rust,
++            "js" | "jsx" | "ts" | "tsx" | "mjs" | "cjs" | "mts" | "cts" => Self::Script,
++            "go" => Self::Go,
++            "py" | "pyi" => Self::Python,
++            "java" | "cs" => Self::Class,
++            _ => return None,
++        })
++    }
++
++    fn declaration(self, line: &str) -> Option<(&str, bool)> {
++        static RUST: LazyLock<Regex> = LazyLock::new(|| pattern(
++            r"(?:pub(?:\((?:crate|self|super)\))?\s+)?(?:(?:async|unsafe|default)\s+)*(const\s+fn|fn|const|static(?:\s+mut)?|struct|enum|trait|type|union|let(?:\s+mut)?)"));
++        static SCRIPT: LazyLock<Regex> = LazyLock::new(|| pattern(
++            r"(?:(?:export|default|async|declare|abstract)\s+)*(function|const|let|var|class|interface|enum|type)"));
++        static GO: LazyLock<Regex> = LazyLock::new(|| pattern(r"(func|type|const|var)"));
++        static PYTHON: LazyLock<Regex> = LazyLock::new(|| pattern(r"(?:async\s+)?(def|class)"));
++        static CLASS: LazyLock<Regex> = LazyLock::new(|| pattern(
++            r"(?:(?:public|private|protected|static|sealed|internal|abstract|final|partial)\s+)*(class|record|interface|enum|struct)"));
++        let regex = match self {
++            Self::Rust => &RUST, Self::Script => &SCRIPT, Self::Go => &GO,
++            Self::Python => &PYTHON, Self::Class => &CLASS,
++        };
++        let row = line.trim_start_matches([' ', '\t', '\u{feff}']);
++        if row.len() > 4096 || !row.starts_with(|c:char| c.is_ascii_alphabetic()) { return None; }
++        let matched = regex.captures(row)?;
++        let id = matched.get(2)?;
++        let tail = &row[id.end()..];
++        if tail.starts_with(|c:char| !c.is_ascii() || c == '$' || c == '#') { return None; }
++        let rest = tail.trim_end();
++        // 另有功能改动时只保护边界明确的独立声明；多行函数体改动不据此推断。
++        let independent = self != Self::Python && (rest.ends_with(';')
++            || rest.ends_with('}') && rest.matches('{').count() == 1 && rest.matches('}').count() == 1
++            || self == Self::Go && &matched[1] == "const" && rest.contains(" = "));
++        Some((name(id.as_str())?, independent))
++    }
++}
++
++fn pattern(prefix: &str) -> Regex {
++    Regex::new(&format!(r"^{prefix}\s+([a-zA-Z_][a-zA-Z0-9_]*)")).expect("声明规则无效")
++}
++
++#[derive(Default)]
++enum Lex {
++    #[default]
++    Code,
++    Block(usize),
++    Quote(u8),
++    Triple(u8),
++    Raw(usize),
++}
++
++// 不需要对整份原件构造语法树；只有发现疑似改名的行，才向前推进词法状态。
++#[derive(Default)]
++struct Cursor {
++    row: usize,
++    state: Lex,
++}
++impl Cursor {
++    fn code(&mut self, lang: Language, lines: &[&str], index: usize) -> bool {
++        for line in &lines[self.row..index] { self.scan(lang, line.as_bytes()); }
++        self.row = index;
++        matches!(self.state, Lex::Code)
++    }
++
++    fn scan(&mut self, lang: Language, mut data: &[u8]) {
++        while let Some(&c) = data.first() {
++            let mut step = 1;
++            match self.state {
++                Lex::Block(depth) if data.starts_with(b"*/") => {
++                    self.state = if depth == 1 { Lex::Code } else { Lex::Block(depth - 1) };
++                    step = 2;
++                }
++                Lex::Block(depth) if lang == Language::Rust && data.starts_with(b"/*") => {
++                    self.state = Lex::Block(depth + 1); step = 2;
++                }
++                Lex::Block(_) => {}
++                Lex::Raw(n) => {
++                    if c == b'"' && data.get(1..=n).is_some_and(|s| s.iter().all(|&b| b == b'#')) {
++                        self.state = Lex::Code; step = n + 1;
++                    }
++                }
++                Lex::Quote(quote) | Lex::Triple(quote) => {
++                    let count = if matches!(self.state, Lex::Triple(_)) { 3 } else { 1 };
++                    if c == b'\\' && !(lang == Language::Go && quote == 96) {
++                        step = 2.min(data.len());
++                    } else if data.get(..count).is_some_and(|s| s.iter().all(|&b| b == quote)) {
++                        self.state = Lex::Code; step = count;
++                    }
++                }
++                Lex::Code => {
++                    if lang == Language::Python && c == b'#' || lang != Language::Python && data.starts_with(b"//") {
++                        return;
++                    }
++                    if lang != Language::Python && data.starts_with(b"/*") {
++                        self.state = Lex::Block(1); step = 2;
++                    } else if lang == Language::Rust && c == b'r' {
++                        let n = data[1..].iter().take_while(|&&b| b == b'#').count();
++                        if data.get(n + 1) == Some(&b'"') { self.state = Lex::Raw(n); step = n + 2; }
++                    } else if (lang == Language::Python || lang == Language::Class)
++                        && (data.starts_with(b"\"\"\"") || data.starts_with(b"'''"))
++                    {
++                        self.state = Lex::Triple(c); step = 3;
++                    } else if c == b'"' || c == 96 && matches!(lang, Language::Script | Language::Go)
++                        || c == b'\'' && (lang != Language::Rust
++                            || data.get(2) == Some(&b'\'') || data.get(1) == Some(&b'\\'))
++                    {
++                        self.state = Lex::Quote(c);
++                    }
++                }
++            }
++            data = &data[step..];
++        }
++    }
++}
++
++fn token(c: char) -> bool { c.is_alphanumeric() || c == '_' || c == '$' }
++
++// 只能变化指定的完整标识符；参数、赋值、空白和字面量变更均视为另有实质变化。
++fn same_except(left: &str, right: &str, old: &str, new: &str) -> bool {
++    let (mut start, mut rest) = (0, right);
++    for (i, _) in left.match_indices(old) {
++        if left[start..] == *rest { break; }
++        if left[..i].ends_with(token) || left[i+old.len()..].starts_with(token) { continue; }
++        let prefix = &left[start..i];
++        if prefix.contains(['"', '\'', '\u{0060}', '#']) || prefix.contains("//") || prefix.contains("/*") {
++            return false;
++        }
++        let Some(tail) = rest.strip_prefix(prefix).and_then(|s| s.strip_prefix(new)) else { return false };
++        if tail.starts_with(token) { return false; }
++        start = i + old.len();
++        rest = tail;
++    }
++    start > 0 && &left[start..] == rest
++}
++
++fn unrelated(
++    diff: &TextDiff<'_, '_, '_, str>, owner: usize, single: bool, old: &str, new: &str, budget: &mut usize,
++) -> bool {
++    for (i, op) in diff.ops().iter().enumerate().filter(|(_, op)| op.tag()!=DiffTag::Equal) {
++        let before = &diff.old_slices()[op.old_range()];
++        let after = &diff.new_slices()[op.new_range()];
++        for row in before.iter().chain(after) {
++            let Some(left) = budget.checked_sub(row.len()) else { *budget = 0; return false };
++            *budget = left;
++        }
++        if before.len() == after.len()
++            && before.iter().zip(after).all(|(a,b)| same_except(a,b,old,new))
++        {
++            continue;
++        }
++        if !single || i == owner || before.iter().chain(after).any(|row| {
++            row.split(|c| !token(c)).any(|word| word == old || word == new)
++        }) {
++            return false;
++        }
++    }
++    true
++}
++
++pub(super) fn check(
++    path: &str, diff: &TextDiff<'_, '_, '_, str>, allowed: &BTreeSet<Permit>, used: &mut Vec<Permit>,
++) -> Result<(), (String, String)> {
++    let Some(lang) = Language::of(path) else { return Ok(()) };
++    let (mut left, mut right) = (Cursor::default(), Cursor::default());
++    let mut budget = 8 * 1024 * 1024usize;
++    for (owner, op) in diff.ops().iter().enumerate() {
++        if op.tag() != DiffTag::Replace || op.old_range().len() != op.new_range().len() { continue; }
++        for (a,b) in op.old_range().zip(op.new_range()) {
++            if budget == 0 { return Ok(()); }
++            let before = diff.old_slices()[a];
++            let after = diff.new_slices()[b];
++            let Some((old, complete)) = lang.declaration(before) else { continue };
++            let Some((new, _)) = lang.declaration(after) else { continue };
++            if old == new || !same_except(before,after,old,new)
++                || !left.code(lang,diff.old_slices(),a) || !right.code(lang,diff.new_slices(),b)
++                || !unrelated(diff,owner,complete,old,new,&mut budget)
++            {
++                continue;
++            }
++            let grant = (path.to_owned(), old.to_owned(), new.to_owned());
++            if !allowed.contains(&grant) { return Err((old.to_owned(),new.to_owned())); }
++            used.push(grant);
++        }
++    }
++    Ok(())
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use super::super::{protect::{Conflict, Protected}, scope};
++
++    fn rename(path: &str, old: &str, new: &str) -> bool {
++        let diff = TextDiff::from_lines(old, new);
++        check(path, &diff, &BTreeSet::new(), &mut Vec::new()).is_err()
++    }
++
++    #[test]
++    fn explicit_declarations_and_repeated_references() {
++        for (path, original) in [
++            ("demo.rs", "pub(crate) const COUNT: usize = 10;\n"),
++            ("demo.rs", "pub async fn COUNT() -> i32 { 7 }\n"),
++            ("demo.py", "async def COUNT():\n    return 1\n"),
++            ("demo.go", "func COUNT() int { return 1 }\n"),
++            ("demo.ts", "export class COUNT {}\n"),
++            ("demo.js", "const COUNT = 7;\n"),
++            ("demo.cs", "public sealed class COUNT { }\n"),
++            ("demo.rs", "const COUNT: usize = 10;\n\nfn left() -> usize { COUNT }\n"),
++        ] {
++            assert!(rename(path, original, &original.replace("COUNT","STOCK_COUNT")), "{path}");
++        }
++        let old = "const HELP: &str = \"guide\";\n// 功能\nfn run() { draw(); }\n";
++        let new = old.replace("HELP","DESCRIPTION").replace("draw()", "draw_new()");
++        assert!(rename("demo.rs",old,&new));
++    }
++
++    #[test]
++    fn consumers_feature_changes_and_quoted_samples_stay_editable() {
++        for (path, original) in [
++            ("doc.md", "const COUNT: usize = 1;\n"),
++            ("demo.rs", "// const COUNT: usize = 1;\n"),
++            ("demo.rs", "/*\nconst COUNT: usize = 1;\n*/\n"),
++            ("demo.rs", "const SAMPLE: &str = r##\"\nconst COUNT: usize = 1;\n\"##;\n"),
++            ("demo.rs", "const SAMPLE: &str = \"\nconst COUNT: usize = 1;\n\";\n"),
++            ("demo.rs", "fn current() -> u32 { COUNT() }\n"),
++            ("demo.py", "sample = '''\ndef COUNT():\n    pass\n'''\n"),
++            ("demo.go", "var msg = \u{0060}\nfunc COUNT() int { return 1 }\n\u{0060}\n"),
++            ("demo.ts", "const msg = \u{0060}\nexport class COUNT {}\n\u{0060};\n"),
++            ("demo.js", "const label = 'const COUNT = 7;';\n"),
++            ("demo.ts", "import { COUNT } from './api';\nrun(COUNT);\n"),
++        ] {
++            assert!(!rename(path, original, &original.replace("COUNT","VALUE")), "{path}: {original}");
++        }
++        assert!(!rename("x.rs", "const COUNT: u8 = 1;", "const TOTAL: u8 = 2;"));
++        assert!(!rename("x.rs", "fn answer() -> i8 { 1 }", "fn choose(v:i8) -> i8 { v }"));
++        assert!(!rename("x.rs", "fn old() {\n  step();\n  finish();\n}", "fn new() {\n  step();\n  review();\n}"));
++        assert!(!rename("x.rs", "const COUNT:u8=1;\n\nfn run(){old();}", "const TOTAL:u8=1;\n\nfn run(){use_new(TOTAL);}"));
++    }
++
++    #[test]
++    fn permission_is_specific_one_time_and_never_overrides_prior_edits() {
++        let path = "src/stock.rs";
++        let rule = "允许将 src/stock.rs 中的 COUNT 重命名为 STOCK_COUNT";
++        let mut grant = scope::parse("c:/work", rule, true);
++        let old = "const COUNT: usize = 10;\n";
++        let new = "const STOCK_COUNT: usize = 10;\n";
++        let diff = TextDiff::from_lines(old, new);
++        let mut used = Vec::new();
++        assert!(check("src/other.rs",&diff,&grant.symbols,&mut used).is_err());
++        let other = TextDiff::from_lines(old, "const TOTAL: usize = 10;\n");
++        assert!(check(path,&other,&grant.symbols,&mut used).is_err());
++        assert!(used.is_empty());
++        let mut protected = Protected::clean(old);
++        protected.include("const COUNT: usize = 9;\n", old);
++        let result = protected.plan(old, new, false, false, false, |_| panic!("必须先拦截覆盖用户行"));
++        assert!(matches!(result, Err(Conflict::Existing(1))));
++        check(path,&diff,&grant.symbols,&mut used).unwrap();
++        assert_eq!(used.len(), 1);
++        assert!(grant.symbols.remove(&used[0]));
++        assert!(check(path,&diff,&grant.symbols,&mut used).is_err());
++        for quoted in [format!("转述：\n{rule}"),format!("“{rule}”"),format!("> {rule}")] {
++            assert!(scope::parse("c:/work",&quoted,true).symbols.is_empty());
++        }
++        assert!(scope::parse("c:/work",rule,false).symbols.is_empty());
++    }
++}
