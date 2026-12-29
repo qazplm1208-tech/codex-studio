@@ -747,17 +747,22 @@ pub(crate) fn collect_view(ctx: &App, query: &V, view: View) -> Res<V> {
 }
 fn collect_inner(ctx: &App, query: &V, whole: bool, view: View) -> Res<V> {
     let mut r = Range::read(query)?;
-    let (config, cache) = {
+    let brief = whole && flag(&query["brief"]);
+    let screen = view == View::Usage && screen::supports(&r.detail);
+    let (config, cache, spikes) = {
         let (raw, config) = crate::settings::snapshot(ctx)?;
         let cache = view == View::Cache
             && r.detail == "issues"
             && crate::revisions::configured(&raw, "B07").unwrap_or(false);
-        (config, cache)
+        // 轻量用量页和 CLI 简报不需要这份分组；完整报表与缓存页共享一次去重、筛选和聚合。
+        let spikes = !brief && !screen && crate::revisions::configured(&raw, "F10").unwrap_or(false);
+        (config, cache, spikes)
     };
     let mut stats = Statistics {
-        screen: (view == View::Usage && screen::supports(&r.detail)).then(screen::Counts::default),
+        screen: screen.then(screen::Counts::default),
         cache_tasks: cache.then(HashSet::new),
-        brief: whole && flag(&query["brief"]),
+        health: Health::with_spikes(spikes),
+        brief,
         top: query["top"].as_u64().unwrap_or(10).clamp(1, 200) as usize,
         issue_limit: if cache {
             // 仍检查全部异常供总数和分页使用，只展开能排到当前页末尾的候选项。

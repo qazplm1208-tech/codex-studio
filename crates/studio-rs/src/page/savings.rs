@@ -34,6 +34,77 @@ fn bar(value: &V) -> String {
     )
 }
 
+// 原拆分按输入段计量，这里按整条响应看未命中的集中程度。两者不能叠进同一条图。
+pub(super) fn spikes(s: &V, data: &V) -> String {
+    let (Some(limit), Some(known), Some(total), Some(count), Some(missed)) = (
+        data["门槛"].as_u64(),
+        data["有读数响应"].as_u64(),
+        data["已知未命中输入"].as_u64(),
+        data["响应"].as_u64(),
+        data["未命中输入"].as_u64(),
+    ) else {
+        return String::new();
+    };
+    let mut out = String::from(
+        r#"<div class="cost-measure" id="usage-spikes"><div class="between"><h3>大额未命中占比</h3>"#,
+    );
+    if total > 0 {
+        let action = bind(&go("home", target(s, "uncached")));
+        let _ = write!(
+            out,
+            r#"<button type="button" class="link" id="spike-responses" {action}>按未命中量查看响应</button>"#
+        );
+    }
+    out += "</div>";
+    if known == 0 {
+        out += r#"<p class="help">没有可确认的缓存读数，无法计算占比。</p>"#;
+    } else if total == 0 {
+        out += r#"<p class="help">有读数的响应没有未命中输入，占比不适用。</p>"#;
+    } else {
+        let ratio = &data["占已知未命中百分比"];
+        let share = match ratio.as_f64() {
+            Some(0.) if missed > 0 => "不足 0.01%".into(),
+            Some(100.) if missed < total => "超过 99.99%".into(),
+            _ => pct(ratio),
+        };
+        let _ = write!(
+            out,
+            "<p>{} 条有读数的响应中，{} 条单次未命中超过 {} Token，合计 {} Token，占已知未命中的 <strong>{share}</strong>。</p>{}",
+            num(&json!(known)), num(&json!(count)), num(&json!(limit)), num(&json!(missed)), bar(ratio)
+        );
+    }
+    if millis(&data["旧版零值响应"]) > 0 {
+        let _ = write!(
+            out,
+            r#"<p class="help">另有 {} 条旧记录（{} 个输入 Token）无法区分零读取和缺少读数，未计入本项。</p>"#,
+            num(&data["旧版零值响应"]), num(&data["旧版零值输入"])
+        );
+    }
+    let scenes = array(&data["场景"]);
+    if !scenes.is_empty() {
+        let lead = scenes.iter().take(2)
+            .map(|v| format!("{} {}", text(&v["场景"]), pct(&v["占大额百分比"])))
+            .collect::<Vec<_>>().join(" · ");
+        let mut body = table(scenes, &[
+            ("场景", "观察场景"), ("响应", "响应"),
+            ("未命中输入", "未命中输入"), ("占大额百分比", "占大额未命中"),
+        ]);
+        for scene in scenes {
+            let part = &scene["其中首差为工具结果"];
+            if millis(&part["响应"]) > 0 {
+                let _ = write!(
+                    body,
+                    r#"<p class="help">窗口变化中，{} 条的首处差异是工具结果，共 {} 个未命中 Token，已包含在上表中。</p>"#,
+                    num(&part["响应"]), num(&part["未命中输入"])
+                );
+            }
+        }
+        body += r#"<p class="help">每条大额响应只计一次，按整条未命中量归类，不与上方拆分相加。场景是同时观察到的信号，不能据此判断缓存过期。</p>"#;
+        out += &expand(&format!("占大额未命中量：{lead}"), &body);
+    }
+    out + "</div>"
+}
+
 pub(super) fn context(h: &V) -> String {
     let parts = array(&h["无法拆分明细"]);
     if parts.is_empty() {

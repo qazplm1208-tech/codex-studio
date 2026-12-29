@@ -2,6 +2,7 @@
 use crate::history::{Row, local_time};
 use crate::{V, flag, hex_id, json, string};
 mod phase;
+mod spikes;
 // 与原报告的 toFixed 一致。乘法已舍入为半数时，用单次融合乘加判断真实值在哪一侧。
 pub fn fixed(value: f64, digits: u32) -> f64 {
     let scale = 10f64.powi(digits as i32);
@@ -173,6 +174,7 @@ fn breakdown(values: [u64; 4]) -> V {
 #[derive(Default)]
 pub struct Health {
     phase: phase::Report,
+    spikes: Option<spikes::Report>,
     removal_records: [u64; 4],
     reported: u64,
     affected: u64,
@@ -199,6 +201,13 @@ pub struct Health {
     aligned_heads: u64,
 }
 impl Health {
+    pub(crate) fn with_spikes(enabled: bool) -> Self {
+        Self {
+            spikes: enabled.then(spikes::Report::default),
+            ..Self::default()
+        }
+    }
+
     pub fn push(&mut self, x: &Row, c: &V, prev: Option<&Row>, status: &str) {
         self.phase.push(x, c, status);
         if let Some(counts) = removals(c) {
@@ -222,6 +231,9 @@ impl Health {
             self.aligned_heads += u64::from(aligned);
         }
         let delta = split(x, c);
+        if let Some(spikes) = &mut self.spikes {
+            spikes.push(x, c, prev, status, delta.as_ref());
+        }
         if let Some(d) = &delta {
             self.full += 1;
             self.growth += d.growth;
@@ -333,13 +345,17 @@ impl Health {
         } else {
             V::Null
         };
-        json!({"压缩收益":self.phase.result(),"推理移除":{"已报告请求":self.reported,"未报告请求":self.statuses.iter().sum::<u64>().saturating_sub(self.reported),
+        let mut result = json!({"压缩收益":self.phase.result(),"推理移除":{"已报告请求":self.reported,"未报告请求":self.statuses.iter().sum::<u64>().saturating_sub(self.reported),
         "涉及请求":(self.reported>0).then_some(self.affected),"明细":removed},"无法拆分明细":parts,"完整前缀":self.full,"原前缀差额":self.lost,"净增长":self.growth,"增长内未命中":self.fresh,"无法拆分":self.missing,
     "新基线":self.unpaired,"切换":self.changed,"已结束":self.statuses[0],"未完成":self.statuses[1],"中断":self.statuses[2],"未确认":self.statuses[3],"未观测":self.statuses[4],
     "稳定样本":self.stable.iter().map(|b|b.n).sum::<u64>(),"沿用":bin_list(&self.stable),"重开":bin_list(&self.restart),"已校准":self.calibrated,
     "原加权误差":percent(self.original_error,self.measured,3),"校准加权误差":percent(self.new_error,self.measured,3),"长间隔整理":self.idle,
     "长间隔评估":self.resumed,"长间隔缩短请求":self.reduced,"长间隔缩短字节":self.idle_bytes,
-    "压缩后可比":self.compared_heads,"压缩后前两项一致":self.aligned_heads})
+    "压缩后可比":self.compared_heads,"压缩后前两项一致":self.aligned_heads});
+        if let Some(spikes) = &self.spikes {
+            result["大额未命中"] = spikes.result();
+        }
+        result
     }
 }
 pub fn issue(x: &Row, c: &V) -> bool {

@@ -480,7 +480,8 @@ fn cache(ctx: &App, s: &V, r: &V, stage: &str) -> String {
     let mut out = group(
         "未命中输入拆分",
         &card(&format!(
-            "<div class=\"cache-stack\">{bars}</div><div class=\"cache-parts\">{captions}</div><p class=\"help\">前缀连续时，用前一次的输入作基线。新输入也可能命中缓存；旧前缀差额不等于服务端过期。其余样本不推断原因。</p>{}",
+            "<div class=\"cache-stack\">{bars}</div><div class=\"cache-parts\">{captions}</div><p class=\"help\">前缀连续时，用前一次的输入作基线。新输入也可能命中缓存；旧前缀差额不等于服务端过期。其余样本不推断原因。</p>{}{}",
+            savings::spikes(s, &h["大额未命中"]),
             savings::context(h)
         )),
         "",
