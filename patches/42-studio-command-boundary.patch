@@ -1,0 +1,532 @@
+diff --git a/codex-rs/core/src/studio_edits.rs b/codex-rs/core/src/studio_edits.rs
+--- a/codex-rs/core/src/studio_edits.rs
++++ b/codex-rs/core/src/studio_edits.rs
+@@ -4,6 +4,7 @@
+ mod repository;
+ mod scope;
+ mod store;
++mod commands;
+
+ use crate::session::TurnInput;
+ use crate::session::session::Session;
+@@ -330,3 +331,93 @@
+         }
+     }
+ }
++
++fn shell_block(reason: &str, path: Option<&str>) -> String {
++    let part = path.map(|p| format!("{p}：")).unwrap_or_default();
++    format!("改动保护：{part}{reason}。本条命令未执行，可继续其他允许的实现或检查。")
++}
++
++fn command_policy(state: &State, effect: commands::Effect) -> Result<(), String> {
++    use commands::Effect;
++    match effect {
++        Effect::Read | Effect::Check => Ok(()),
++        Effect::Unknown if !state.scope.restricted() => Ok(()),
++        Effect::Unknown => Err(shell_block("无法核实这条命令是否会写出限定范围，请分开执行纯读取、检查或定点补丁", None)),
++        Effect::Stop(reason, path) => Err(shell_block(reason, path.as_deref())),
++        Effect::Format(file) => Err(shell_block("交互输入不能确认格式化目标，请单独提交命令", Some(&file))),
++    }
++}
++
++// 调用方先处理真正的内置补丁。这里检查钩子最终选定的原始命令，不解读引擎为
++// 沙盒生成的包装脚本，不改变原审批、执行环境、网络、权限或命令。
++pub(crate) async fn command(
++    session: &Session,
++    turn: &TurnContext,
++    prepared: &crate::tools::handlers::unified_exec::preparation::PreparedExecCommand,
++    attempt: Option<&SandboxAttempt<'_>>,
++) -> Result<(), String> {
++    use commands::Effect;
++    if !crate::studio_swarm::enabled() { return Ok(()); }
++    let effect = commands::inspect(&prepared.hook_command, prepared.resolved.shell.shell.shell_type);
++    if matches!(effect, Effect::Read | Effect::Check) { return Ok(()); }
++    let Some(mut state) = lock(session, turn).await? else { return Ok(()) };
++    if !state.commands { return Ok(()); }
++    let Effect::Format(file) = effect else { return command_policy(&state, effect) };
++    let denied = |why: &str| shell_block(why, Some(&file));
++    let uri = prepared.cwd.join(&file).map_err(|_| denied("目标路径无法核实"))?;
++    let key = relative(&state.root, &uri.inferred_native_path_string())
++        .ok_or_else(|| denied("格式化目标不在当前项目内"))?;
++    if !state.scope.allows(&key) {
++        return Err(denied("超出用户指定的本轮范围，格式化许可不扩大范围"));
++    }
++    if !state.permit.format.contains(&key) {
++        return Err(denied(&format!("写回会修改整份文件，须用户明确说“允许格式化 {file}”")));
++    }
++    let Some(attempt) = attempt else { return Ok(()) };
++    let env = &prepared.turn_environment;
++    if env.environment().is_remote() || prepared.tty {
++        return Err(denied("仅能核实本地非交互的单文件格式化"));
++    }
++    let fs = env.environment().get_filesystem();
++    let sandbox = env.sandbox_context(None);
++    let info = fs.get_metadata(&uri, codex_exec_server::GetMetadataOptions { follow_symlinks:false },
++        Some(&sandbox)).await.map_err(|_| denied("无法在原权限内检查格式化目标"))?;
++    if info.is_symlink || !info.is_file || info.size > protect::LIMIT as u64 {
++        return Err(denied("格式化目标不是可核验的普通文件"));
++    }
++    let current = fs.read_file_text(&uri, codex_exec_server::ReadFileOptions { follow_symlinks:false },
++        Some(&sandbox)).await.map_err(|_| denied("无法安全读取格式化目标"))?;
++    let hash = stamp(&current, false);
++    if state.seen.get(&key).is_some_and(|old| old != &hash) {
++        return Err(denied("读取后已有外部变化，请先重读并保留原有内容"));
++    }
++    let versions = repository::inspect(attempt, std::slice::from_ref(&uri), &state.root)
++        .await.map_err(|_| denied("无法核实 Git 版本"))?;
++    let revision = versions.get(&uri);
++    let dirty = if let Some(known) = state.written.get(&key)
++        .filter(|w| w.hash == Some(hash) && w.revision.as_ref() == revision)
++    {
++        known.protected.dirty()
++    } else if let Some(git) = revision {
++        git.protect(attempt, &current).await.map_err(|_| denied("原始版本无法核实"))?.dirty()
++    } else {
++        !state.seen.contains_key(&key) || state.external.contains(&key)
++    };
++    if dirty && !state.permit.dirty.contains(&key) {
++        return Err(denied("不能用格式化许可覆盖已有编辑，请改用保留原行的局部补丁"));
++    }
++    // 启动后即可能写回；超时或启动状态不确定时不把单次许可留给下一条命令。
++    state.permit.format.remove(&key);
++    state.permit.dirty.remove(&key);
++    Ok(())
++}
++
++pub(crate) async fn stdin(session: &Session, turn: &TurnContext, input: &str) -> Result<(), String> {
++    if input.is_empty() || matches!(input, "\u{3}" | "\u{4}") || !crate::studio_swarm::enabled() {
++        return Ok(());
++    }
++    let Some(state) = lock(session, turn).await? else { return Ok(()) };
++    if !state.commands { return Ok(()); }
++    let effect = commands::inspect(input, crate::shell::ShellType::PowerShell);
++    command_policy(&state, effect)
++}
+diff --git a/codex-rs/core/src/studio_edits/commands.rs b/codex-rs/core/src/studio_edits/commands.rs
+new file mode 100644
+--- /dev/null
++++ b/codex-rs/core/src/studio_edits/commands.rs
+@@ -0,0 +1,383 @@
++//! 区分命令位置、普通参数和解释器的下一层输入。不执行待检查的程序；
++//! 不把字符串里出现的危险词当命令，也不以解析不全的结果证明可写。
++use codex_shell_command::shell_detect::ShellType;
++
++#[derive(Debug, PartialEq)]
++pub(super) enum Effect {
++    Read,
++    Check,
++    Unknown,
++    Format(String),
++    Stop(&'static str, Option<String>),
++}
++
++const GIT: &str = "这条 Git 命令可能丢失工作树或暂存区内容";
++const BULK: &str = "批量格式化或自动修复会改写未单独核实的文件，请改用检查模式";
++const WRITE: &str = "终端写回无法核实已有改动，请用 apply_patch 做定点修改";
++const REMOVE: &str = "不能经终端删除或移动已有文件；本轮自行新增的文件可用 apply_patch 核验后清理";
++const PATCH: &str = "没有识别成可核验的独立补丁，请单独调用 apply_patch";
++
++fn lower_program(s: &str) -> String {
++    let name = s.rsplit(['/', '\\']).next().unwrap_or(s).to_ascii_lowercase();
++    for suffix in [".exe", ".cmd", ".bat"] {
++        if let Some(s) = name.strip_suffix(suffix) { return s.to_owned(); }
++    }
++    name
++}
++
++fn label(s: &str) -> Option<String> {
++    (!s.is_empty() && s.len() <= 180 && !s.starts_with(['-', '$', '@'])
++        && !s.chars().any(char::is_control) && !s.contains([';', '|', '&', '=', '"']))
++        .then(|| s.to_owned())
++}
++
++fn destination(args: &[String]) -> Option<String> {
++    for key in ["-literalpath", "-path", "-filepath", "-destination"] {
++        if let Some(index) = args.iter().position(|s| s.eq_ignore_ascii_case(key)) {
++            return args.get(index + 1).and_then(|s| label(s));
++        }
++    }
++    args.first().and_then(|s| label(s))
++}
++
++fn git(args: &[String]) -> Effect {
++    let mut i = 0;
++    while i < args.len() && args[i].starts_with('-') {
++        match args[i].as_str() {
++            "-c" | "-C" | "--git-dir" | "--work-tree" | "--namespace" | "--config-env" => i += 2,
++            "--version" | "--help" => return Effect::Read,
++            _ => i += 1,
++        }
++    }
++    let Some(cmd) = args.get(i) else { return Effect::Unknown };
++    let tail = &args[i + 1..];
++    let flags = &tail[..tail.iter().position(|s| s == "--").unwrap_or(tail.len())];
++    let path = || tail.iter().position(|s| s == "--")
++        .and_then(|n| tail.get(n + 1)).and_then(|s| label(s))
++        .or_else(|| tail.last().and_then(|s| label(s)));
++    let has = |flag: &str| flags.iter().any(|s| s == flag);
++    if has("--help") { return Effect::Read; }
++    match cmd.to_ascii_lowercase().as_str() {
++        "status" | "log" | "diff" | "show" | "ls-files" | "ls-tree" | "rev-parse"
++        | "rev-list" | "blame" | "grep" | "cat-file" | "describe" | "check-ignore"
++        | "diff-files" | "diff-index" | "diff-tree" | "shortlog" | "version" => {
++            if flags.iter().any(|s| s == "--output" || s.starts_with("--output=")) {
++                Effect::Stop(WRITE,None)
++            } else { Effect::Read }
++        }
++        "branch" if flags.is_empty() || has("--show-current") || has("--list") => Effect::Read,
++        "stash" if tail.first().is_some_and(|v| matches!(v.as_str(), "list" | "show")) => Effect::Read,
++        "clean" if has("--dry-run") || flags.iter().any(|s| s.starts_with('-')
++            && s.contains('n') && s[1..].chars().all(|c| "nqfdixX".contains(c))) => Effect::Read,
++        "apply" if has("--check") && !has("--apply") => Effect::Read,
++        "add" | "rm" | "mv" if has("-n") || has("--dry-run") => Effect::Read,
++        "restore" | "checkout" | "checkout-index" | "read-tree" | "reset" | "clean"
++        | "stash" | "revert" | "apply" | "rm" | "mv" | "update-index" => Effect::Stop(GIT,path()),
++        "switch" if has("--discard-changes") || has("-f") || has("--force") => Effect::Stop(GIT,path()),
++        "add" if has("--all") || has("-A") || tail.iter().any(|s| s == "." || s == ":/") => Effect::Stop(GIT,path()),
++        _ => Effect::Unknown,
++    }
++}
++
++fn format_target(args: &[String], flags: &[&str]) -> Effect {
++    if let [flag, file] = args
++        && flags.contains(&flag.as_str())
++        && !file.contains(['*','?','[',']','{','}',','])
++        && !file.ends_with(['/', '\\', '.'])
++        && let Some(path) = label(file)
++    {
++        return Effect::Format(path);
++    }
++    Effect::Stop(BULK, args.last().and_then(|s| label(s)))
++}
++
++fn cargo_verb(args: &[String]) -> Option<&str> {
++    let mut it = args.iter().map(String::as_str);
++    while let Some(s) = it.next() {
++        if matches!(s, "--config" | "--color" | "-C" | "-Z" | "--manifest-path") {
++            it.next()?;
++        } else if !s.starts_with(['+', '-']) {
++            return Some(s);
++        }
++    }
++    None
++}
++
++fn classify(words: &[String], depth: u8, what_if: bool) -> Effect {
++    let Some((program, args)) = words.split_first() else { return Effect::Unknown };
++    let name = lower_program(program);
++    let has = |flag: &str| args.iter().any(|s| s.eq_ignore_ascii_case(flag));
++    let first = args.first().map(String::as_str).unwrap_or("");
++    if ["[system.io.file]::","[io.file]::","[system.io.directory]::","[io.directory]::"]
++        .iter().any(|prefix| name.strip_prefix(prefix).is_some_and(|method| {
++            method.starts_with("write") || method.starts_with("append") ||
++                matches!(method,"delete"|"move"|"copy"|"replace"|"create"|"openwrite"|"createtext")
++        }))
++    {
++        return Effect::Stop(WRITE,None);
++    }
++    let nested = |offset: usize, shell| {
++        let Some(script) = args.get(offset..).filter(|s| !s.is_empty()) else { return Effect::Unknown };
++        analyze(&script.join(" "), shell, depth + 1)
++    };
++    match name.as_str() {
++        "git" => git(args),
++        "apply_patch" | "applypatch" | "apply-patch" => Effect::Stop(PATCH,None),
++        "cmd" => args.iter().position(|s| s.eq_ignore_ascii_case("/c") || s.eq_ignore_ascii_case("/k"))
++            .map_or(Effect::Unknown, |i| nested(i + 1, ShellType::Cmd)),
++        "pwsh" | "powershell" => args.iter().position(|s| s.eq_ignore_ascii_case("-command") || s.eq_ignore_ascii_case("-c"))
++            .map_or(Effect::Unknown, |i| nested(i + 1, ShellType::PowerShell)),
++        "sh" | "bash" | "zsh" => args.iter().position(|s| matches!(s.as_str(),"-c"|"-lc"))
++            .map_or(Effect::Unknown,|i| nested(i + 1, ShellType::Bash)),
++        "invoke-expression" | "iex" | "eval" => nested(0, ShellType::PowerShell),
++        "env" | "command" | "sudo" | "exec" if depth < 4 && !args.is_empty() => {
++            let i = args.iter().position(|s| !s.starts_with('-') && !s.contains('=')).unwrap_or(args.len());
++            classify(&args[i..], depth + 1, false)
++        }
++        "cargo" if cargo_verb(args) == Some("fmt") => {
++            if has("--check") || has("--help") { Effect::Read } else { Effect::Stop(BULK,None) }
++        }
++        "cargo" if cargo_verb(args) == Some("fix") || cargo_verb(args) == Some("clippy") && has("--fix") => Effect::Stop(BULK,None),
++        "rustfmt" => {
++            if has("--check") || has("--help") || has("--version") { Effect::Read }
++            else { Effect::Stop(BULK,destination(args)) }
++        }
++        "prettier" if has("--write") || has("-w") => format_target(args,&["--write","-w"]),
++        "clang-format" if has("-i") => format_target(args,&["-i"]),
++        "gofmt" if has("-w") => format_target(args,&["-w"]),
++        "dotnet" if first == "format" && !has("--verify-no-changes") => Effect::Stop(BULK,None),
++        "go" if first == "fmt" => Effect::Stop(BULK,None),
++        "black" | "isort" if !has("--check") && !has("--check-only") && !has("--diff") => Effect::Stop(BULK,None),
++        "ruff" if first == "format" && !has("--check") && !has("--diff") => Effect::Stop(BULK,None),
++        "pnpm" | "npm" | "bun" | "bunx" | "yarn" | "npx" | "eslint" | "biome" | "ruff" |
++        "stylelint" | "deno" | "prettier" | "oxlint" => {
++            if has("--write") || has("--fix") || has("--apply") || has("--fix-unsafe")
++                || has("-w") && (has("prettier") || has("format"))
++                || (has("format") || has("fmt")) && !has("--check") && !has("--dry-run")
++            {
++                Effect::Stop(BULK,None)
++            } else if has("--check") || has("--list-different") || has("--fix-dry-run") {
++                Effect::Read
++            } else if has("test") || has("build") || has("lint") || has("typecheck") {
++                Effect::Check
++            } else { Effect::Unknown }
++        }
++        "set-content" | "add-content" | "clear-content" | "out-file" | "tee-object" |
++        "sc" | "ac" | "clc" | "new-item" | "ni" | "copy-item" | "cp" | "copy" | "xcopy" |
++        "robocopy" | "tee" | "truncate" | "dd" | "patch" => {
++            if what_if { Effect::Read } else { Effect::Stop(WRITE,destination(args)) }
++        }
++        "remove-item" | "move-item" | "rename-item" | "ri" | "rm" | "del" | "erase" |
++        "rmdir" | "rd" | "move" | "mv" | "ren" | "rename" => {
++            if what_if { Effect::Read } else { Effect::Stop(REMOVE,destination(args)) }
++        }
++        "sed" | "perl" if args.iter().any(|s| s.starts_with("-i") || s.starts_with("-pi")
++            || s.starts_with("--in-place")) => Effect::Stop(WRITE,None),
++        "python" | "python3" | "py" | "node" | "nodejs" => {
++            if has("-c") || has("-e") || has("--eval") {
++                let body = args.join(" ").to_ascii_lowercase();
++                if [".write_text(", ".write_bytes(", ".writefile", ".appendfile", ".unlink(",
++                    ".unlinksync(", ".rmsync(", ".renamesync(", "shutil.rmtree(", "os.remove(",
++                    ".write(", "git reset --hard", "git restore ", "git clean -"]
++                    .iter().any(|v| body.contains(v))
++                {
++                    return Effect::Stop(WRITE,None);
++                }
++                return Effect::Unknown;
++            }
++            if has("--check") || has("--version") { Effect::Read }
++            else if has("--test") || first == "-m" && (has("pytest") || has("unittest")) {
++                Effect::Check
++            } else { Effect::Unknown }
++        }
++        "cargo" | "go" | "dotnet" if has("build") || has("test") || has("check")
++            || has("clippy") || has("vet") => Effect::Check,
++        "pytest" | "vitest" | "jest" => Effect::Check,
++        "rg" if has("--pre") || args.iter().any(|s| s.starts_with("--pre=")) => Effect::Unknown,
++        "get-content" | "get-childitem" | "get-item" | "test-path" | "get-location" |
++        "resolve-path" | "split-path" | "join-path" | "get-filehash" | "select-string" |
++        "select-object" | "measure-object" | "sort-object" | "format-table" | "format-list" |
++        "out-string" | "out-null" | "write-output" | "write-host" | "echo" | "printf" |
++        "get-date" | "get-command" | "get-process" | "get-variable" | "dir" | "ls" |
++        "cat" | "type" | "gc" | "gci" | "pwd" | "head" | "tail" | "rg" | "grep" |
++        "wc" | "whoami" | "where" | "which" | "sleep" | "start-sleep" => Effect::Read,
++        _ if has("--codex-run-as-apply-patch") => Effect::Stop(PATCH,None),
++        _ => Effect::Unknown,
++    }
++}
++
++fn flush(word: &mut String, words: &mut Vec<String>) {
++    if !word.is_empty() { words.push(std::mem::take(word)); }
++}
++
++// 仅用于查找已知危险动作和重定向。语法树不接受的脚本不能仅凭此分词器被视作安全。
++fn scan(script: &str, shell: ShellType) -> (Vec<Vec<String>>, bool) {
++    let mut rows = Vec::new();
++    let mut words = Vec::new();
++    let mut word = String::new();
++    let mut quote = None;
++    let mut opaque = false;
++    let mut chars = script.chars().peekable();
++    let ps = shell == ShellType::PowerShell;
++    let cmd = shell == ShellType::Cmd;
++    let escape = if ps { '\u{0060}' } else if cmd { '^' } else { '\\' };
++    while let Some(c) = chars.next() {
++        if c == escape && quote != Some('\'') {
++            opaque = true;
++            if let Some(next) = chars.next() {
++                if next != '\n' { word.push(next); }
++            }
++        } else if let Some(active) = quote {
++            if c == active {
++                if ps && active == '\'' && chars.peek() == Some(&'\'') {
++                    word.push('\''); chars.next();
++                } else {
++                    quote = None;
++                }
++            } else {
++                if active == '"' && c == '$' && chars.peek() == Some(&'(') {
++                    opaque = true;
++                }
++                word.push(c);
++            }
++        } else if c == '"' || !cmd && c == '\'' {
++            quote = Some(c);
++        } else if c == '#' && !cmd && word.is_empty() {
++            for ch in chars.by_ref() { if ch == '\n' { break; } }
++            if !words.is_empty() { rows.push(std::mem::take(&mut words)); }
++        } else if c == '>' {
++            // 合并错误流不写文件。目标为真实文件时，即使前面还有读取也拒绝整条命令。
++            if chars.peek() == Some(&'&') {
++                chars.next();
++                if chars.peek().is_some_and(char::is_ascii_digit) { chars.next(); }
++                else { opaque = true; }
++                if word.bytes().all(|b| b.is_ascii_digit() || b == b'*') { word.clear(); }
++                continue;
++            }
++            if chars.peek() == Some(&'>') { chars.next(); }
++            flush(&mut word, &mut words);
++            words.push("\u{1f}输出".into());
++        } else if matches!(c, '\n' | ';' | '|' | '&' | '(' | ')' | '{' | '}') {
++            if matches!(c, '(' | ')' | '{' | '}') { opaque = true; }
++            flush(&mut word, &mut words);
++            if !words.is_empty() { rows.push(std::mem::take(&mut words)); }
++        } else if c.is_whitespace() {
++            flush(&mut word, &mut words);
++        } else {
++            if matches!(c, '$' | '\u{0060}') { opaque = true; }
++            word.push(c);
++        }
++    }
++    flush(&mut word, &mut words);
++    if !words.is_empty() { rows.push(words); }
++    (rows, opaque || quote.is_some())
++}
++
++fn analyze(script: &str, shell: ShellType, depth: u8) -> Effect {
++    if depth >= 4 || script.len() > 128 * 1024 || script.contains('\0') {
++        return Effect::Stop("命令嵌套过深、过长或包含无效内容，无法核验写入范围",None);
++    }
++    let (fallback, opaque) = scan(script, shell);
++    for words in &fallback {
++        for (i, word) in words.iter().enumerate() {
++            if word == "\u{1f}输出" {
++                let target = words.get(i + 1);
++                if target.is_none_or(|s| !matches!(s.to_ascii_lowercase().as_str(), "$null" | "nul" | "nul:" | "/dev/null")) {
++                    return Effect::Stop(WRITE, target.and_then(|s| label(s)));
++                }
++            }
++        }
++    }
++    let parsed = match shell {
++        ShellType::PowerShell => codex_shell_command::powershell::parse_powershell_script_into_plain_commands(script),
++        ShellType::Bash | ShellType::Zsh | ShellType::Sh => codex_shell_command::bash::parse_shell_script_into_commands(script),
++        ShellType::Cmd => None,
++    };
++    let confirmed = parsed.is_some() || shell == ShellType::Cmd && !opaque;
++    let commands = parsed.as_ref().unwrap_or(&fallback);
++    if commands.is_empty() { return Effect::Unknown; }
++    let what_if = commands.len() == 1 && shell == ShellType::PowerShell && confirmed
++        && script.trim_end().to_ascii_lowercase().ends_with(" -whatif");
++    let mut effect = Effect::Read;
++    for words in commands {
++        match classify(words, depth, what_if) {
++            failure @ Effect::Stop(..) => return failure,
++            Effect::Format(file) => {
++                if !confirmed || opaque || commands.len() != 1 {
++                    return Effect::Stop(BULK, Some(file));
++                }
++                return Effect::Format(file);
++            }
++            Effect::Unknown => effect = Effect::Unknown,
++            Effect::Check if effect == Effect::Read => effect = Effect::Check,
++            _ => {}
++        }
++    }
++    if !confirmed && opaque { return Effect::Unknown; }
++    effect
++}
++
++pub(super) fn inspect(script: &str, shell: ShellType) -> Effect {
++    analyze(script, shell, 0)
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    fn ps(s: &str) -> Effect { inspect(s, ShellType::PowerShell) }
++
++    #[test]
++    fn destructive_git_and_mass_rewrites_are_never_mistaken_for_checks() {
++        for script in [
++            "git restore -- src/a.rs", "git checkout -- src/a.rs", "git reset --hard",
++            "git -C . reset --hard HEAD", "git clean -fd", "git clean -xdf", "git clean -eimportant -fd",
++            "git checkout-index -a -f", "git stash push -u", "git add -A",
++            "cargo fmt", "cargo fmt --all", "cargo +stable fmt --all", "cargo --color never fmt",
++            "prettier --write .", "pnpm exec prettier --write src", "pnpm lint --fix",
++            "npm run lint -- --fix", "eslint --fix .", "npx eslint . --fix",
++            "go fmt ./...", "gofmt -w *.go", "cargo clippy --fix", "ruff check --fix",
++            "git diff --check; git restore -- src/a.rs",
++            "cmd /d /c \"git reset --hard\"", "cmd /c git clean -fd",
++            "powershell -Command 'git restore .'", "bash -c 'git clean -fd'",
++        ] {
++            assert!(matches!(ps(script),Effect::Stop(..)), "应停止：{script}");
++        }
++    }
++
++    #[test]
++    fn redirect_pipeline_wrapper_and_mixed_script_stop_before_launch() {
++        for script in [
++            "Set-Content -LiteralPath src/a.rs -Value '更新'", "Get-Content a | Set-Content b",
++            "Get-Content a; Add-Content b 2", "Write-Output 内容 > src/a.rs",
++            "Write-Output 内容 >> src/a.rs", "Write-Output x | Out-File -FilePath a",
++            "cmd /c \"echo bad > src/a.rs\"", "cmd /c del /q src/a.rs",
++            "Get-ChildItem | ForEach-Object { Set-Content $_.FullName x }",
++            "if (Test-Path a) { Remove-Item -LiteralPath a }",
++            "[System.IO.File]::WriteAllText('a','bad')",
++            "python -c \"from pathlib import Path; Path('a').write_text('bad')\"",
++            "node -e \"require('fs').writeFileSync('a','bad')\"",
++            "echo ok; apply_patch x", "codex --codex-run-as-apply-patch foo",
++        ] {
++            assert!(matches!(ps(script),Effect::Stop(..)), "漏拦写入：{script}");
++        }
++    }
++
++    #[test]
++    fn quotes_reading_checks_and_tests_are_not_writes() {
++        for script in [
++            "Get-Content -LiteralPath 'src/空 格.rs' -Encoding UTF8", "Get-Content a | Select-Object -First 8",
++            "git status --short", "git diff --check", "git diff -- src/a.rs", "git clean -nd",
++            "cargo fmt -- --check", "cargo fmt --all -- --check", "cargo fmt --check",
++            "cargo check", "cargo test fix", "pnpm test", "prettier --check .",
++            "eslint --fix-dry-run src/a.js", "node --check test.cjs", "node --test tests/guard.cjs",
++            "Write-Output 'git restore -- src/a.rs; Set-Content a b'",
++            "Write-Output \"git reset --hard && echo data > file\"",
++            "rg 'git clean -fd|Set-Content' src", "Get-Content a 2>&1",
++            "Remove-Item -LiteralPath a -WhatIf",
++        ] {
++            assert!(matches!(ps(script), Effect::Read|Effect::Check), "误拦：{script}");
++        }
++        assert_eq!(ps("prettier --write 'src/foo bar.ts'"),Effect::Format("src/foo bar.ts".into()));
++        assert_eq!(ps("python unverified.py"),Effect::Unknown);
++    }
++}
+diff --git a/codex-rs/core/src/tools/handlers/unified_exec/exec_command.rs b/codex-rs/core/src/tools/handlers/unified_exec/exec_command.rs
+--- a/codex-rs/core/src/tools/handlers/unified_exec/exec_command.rs
++++ b/codex-rs/core/src/tools/handlers/unified_exec/exec_command.rs
+@@ -267,6 +267,9 @@
+             }));
+         }
+
++        crate::studio_edits::command(&session, &step_context.turn, &prepared, None)
++            .await
++            .map_err(FunctionCallError::RespondToModel)?;
+         emit_unified_exec_tty_metric(&step_context.session_telemetry, prepared.tty);
+         crate::tools::lifecycle::notify_command_start(
+             context.session.as_ref(),
+diff --git a/codex-rs/core/src/tools/handlers/unified_exec/write_stdin.rs b/codex-rs/core/src/tools/handlers/unified_exec/write_stdin.rs
+--- a/codex-rs/core/src/tools/handlers/unified_exec/write_stdin.rs
++++ b/codex-rs/core/src/tools/handlers/unified_exec/write_stdin.rs
+@@ -87,6 +87,9 @@
+             ));
+         };
+         let args = WriteStdinArgs::parse(&payload)?;
++        crate::studio_edits::stdin(&session, &turn, &args.chars)
++            .await
++            .map_err(FunctionCallError::RespondToModel)?;
+         if args.until.is_some() && !args.wait {
+             return Err(FunctionCallError::RespondToModel("指定 until 时请同时使用 wait=true。".into()));
+         }
+diff --git a/codex-rs/core/src/tools/runtimes/unified_exec.rs b/codex-rs/core/src/tools/runtimes/unified_exec.rs
+--- a/codex-rs/core/src/tools/runtimes/unified_exec.rs
++++ b/codex-rs/core/src/tools/runtimes/unified_exec.rs
+@@ -650,6 +650,9 @@
+         if prepared.completion_timeout.is_none() && ctx.cancellation_token.is_cancelled() {
+             return Err(ToolError::Codex(CodexErr::TurnAborted));
+         }
++        crate::studio_edits::command(&ctx.session, &ctx.step_context.turn, prepared, Some(attempt))
++            .await
++            .map_err(ToolError::Rejected)?;
+         let process = self
+             .manager
+             .open_session_with_exec_env(
