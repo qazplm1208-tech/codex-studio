@@ -2,14 +2,31 @@
 // 本地伪服务向隔离引擎下发固定协议序列，没有真实模型、账户、项目材料或外部委派。
 const assert=require('node:assert/strict'),path=require('node:path'),fs=require('node:fs')
 const {play,output,delay}=require('./read-wire-kit.cjs')
+const {root,recordTestProgram}=require('./rust-archive-kit.cjs')
 const variant=process.argv.includes('--custom')?'custom':'official'
-const code='// Get-Content 固定本地读取回执\ntext(Array.from({length:82},(_,i)=>"本机资料_"+(i+1)+" 这是合成内容，不是项目。"+(5000+i)).join("\\n"));'
 const raw=Array.from({length:82},(_,i)=>'本机资料_'+(i+1)+' 这是合成内容，不是项目。'+(5000+i)).join('\n')
+// B17 需要真实完成的只读操作；含有读取字样的注释不能证明发生过读取。
+const command={cmd:'Get-Content -LiteralPath worker-fixture.txt -Raw -Encoding UTF8',tty:false,login:false,yield_time_ms:10000,max_output_tokens:8000}
+// Windows PowerShell 可能使用旧代码页或输出盘符提示。文件按 ASCII JSON 装载，
+// 只解码文件真实返回的那一行，保留原中文行号和逐字节断言。
+const wire='WORKER_DATA:'+JSON.stringify(raw).replace(/[^\x00-\x7f]/g,c=>'\\u'+c.charCodeAt(0).toString(16).padStart(4,'0'))
+const code='const r=await tools.exec_command('+JSON.stringify(command)+');const line=r.output.split("\\n").find(x=>x.startsWith("WORKER_DATA:"));text(JSON.parse(line.slice(12)))'
 const call={exec:code}
 async function probe(on,source,legacy=false){
  let parent,main=0,worker=0,finished=false,ref,original,newSize=0
  const extra=['-c','features.multi_agent_v2=true','-c','features.multi_agent_v2_dynamic_tools=true']
- const state=await play({variant,source,prefs:{subagentTools:on},extra},async(p,n,d,h)=>{
+ if(variant==='custom'&&!legacy)extra.push('-c','features.prefer_mxc=true','-c','features.statsig_gates=true')
+ const prepare=({runtime,cwd})=>{
+   const cli='engine/bin/codex.exe',dest=path.join(runtime,cli)
+   try{fs.linkSync(path.join(source||root,cli),dest)}
+   catch(e){if(e.code!=='EXDEV')throw e;fs.copyFileSync(path.join(source||root,cli),dest,fs.constants.COPYFILE_EXCL)}
+   recordTestProgram(dest)
+   fs.writeFileSync(path.join(cwd,'worker-fixture.txt'),wire,{flag:'wx'})
+ }
+ const state=await play({variant,source,prepare,prefs:{subagentTools:on},extra,started(t){
+   assert.equal(t.sandbox.type,'readOnly')
+   assert.equal(t.approvalPolicy,'on-request')
+ }},async(p,n,d,h)=>{
     const branch=h['session-id']||h['thread-id']||p.prompt_cache_key
     if(n===1){parent=branch;assert.ok(parent)}
     const child=branch!==parent||Object.values(h).some(v=>String(v).includes('collab_spawn'))
