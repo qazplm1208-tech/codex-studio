@@ -1,0 +1,329 @@
+diff --git a/codex-rs/core/src/studio_budget.rs b/codex-rs/core/src/studio_budget.rs
+--- a/codex-rs/core/src/studio_budget.rs
++++ b/codex-rs/core/src/studio_budget.rs
+@@ -123,7 +123,10 @@
+         if raw <= 0 || rows == 0 || items.len() > 32768 {
+             return None;
+         }
+-        let prior = self.0.lock().ok()?.previous.clone();
++        let (prior, queued) = {
++            let state = self.0.lock().ok()?;
++            (state.previous.clone(),state.economy.action.is_some_and(|(_,kind)| kind=="queued"))
++        };
+         let scope = SEED.hash_one((base, model, provider, window));
+         let mut running = SEED.build_hasher();
+         let mut anchor = Value::Null;
+@@ -149,14 +152,18 @@
+         let first = items.first().and_then(ResponseItem::id).map(|id|id.to_string());
+         let base_scope = uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_OID, base.as_bytes());
+         anchor["resumeScope"] = json!([base_scope.simple().to_string(), first]);
+-        // 只在前缀一致时检查这次真正新增的工具调用。代码模式里的不透明单调用按独立交接计算。
++        // 只看确认前缀之后的调用。代码模式只用当前单元的运行时成功凭据判定，不解析脚本。
+         let bundled = prior.as_ref().filter(|_|anchor["input"].is_u64()).is_some_and(|old| {
+             let mut calls = 0;
+-            for item in &items[old.input.count..] {
++            let suffix = &items[old.input.count..];
++            for (index, item) in suffix.iter().enumerate() {
+                 match item {
+                     ResponseItem::FunctionCall {name,..} | ResponseItem::CustomToolCall {name,..} => {
+                         calls += 1;
+                         if name=="update_plan" || calls>1 {return true;}
++                        if queued && name=="exec" && self.2.bundled(item,&suffix[index+1..]) {
++                            return true;
++                        }
+                     }
+                     _ => {}
+                 }
+diff --git a/codex-rs/core/src/studio_compact.rs b/codex-rs/core/src/studio_compact.rs
+--- a/codex-rs/core/src/studio_compact.rs
++++ b/codex-rs/core/src/studio_compact.rs
+@@ -388,6 +388,11 @@
+ pub(crate) async fn checkpoint(t: &TurnContext, thread: &str, args: &Value) -> (String, bool) {
+     let (text, ok) = save_checkpoint(t, thread, args).await;
+     let data = ok.then(|| text.split_once('\n').and_then(|(_,s)|serde_json::from_str::<Value>(s).ok())).flatten();
++    // 只记录本机归档刚确认的新交接。更正、重复和未建立凭据的笔记均不算同批交接。
++    if data.as_ref().is_some_and(|v|v["pending"]==true && v["duplicate"]!=true
++        && v["replaces"].is_null() && v["id"].is_string()) {
++        semantics::stage_saved();
++    }
+     let status = match data {
+         Some(ref v) if v["pending"]==true => "queued",
+         Some(ref v) if v["duplicate"]==true => "duplicate",
+diff --git a/codex-rs/core/src/studio_semantics.rs b/codex-rs/core/src/studio_semantics.rs
+--- a/codex-rs/core/src/studio_semantics.rs
++++ b/codex-rs/core/src/studio_semantics.rs
+@@ -17,6 +17,46 @@
+     started: u16,
+     reads: u16,
+     blocked: bool,
++    billing: Bundle,
++}
++
++// 只用于判断交接是否单独占用了一次采样。此计量旁路绝不参与 usable、审批或投影。
++#[derive(Clone, Copy, Default, PartialEq, Eq)]
++enum Part {
++    #[default]
++    Unknown,
++    Handoff,
++    Read,
++}
++
++#[derive(Clone, Copy, Default)]
++struct Bundle {
++    cell: Option<Uuid>,
++    handoffs: u16,
++    reads: u16,
++    invalid: bool,
++}
++impl Bundle {
++    fn accepted(&mut self, cell: Option<Uuid>, part: Part) {
++        if cell.is_none() || (self.cell.is_some() && self.cell != cell) {
++            self.invalid = true;
++            return;
++        }
++        self.cell = cell;
++        match part {
++            Part::Handoff => self.handoffs = self.handoffs.saturating_add(1),
++            Part::Read => self.reads = self.reads.saturating_add(1),
++            Part::Unknown => self.invalid = true,
++        }
++    }
++
++    fn together(&self, attempted: u16) -> bool {
++        !self.invalid
++            && self.cell.is_some()
++            && (2..=64).contains(&attempted)
++            && self.handoffs == 1
++            && self.reads == attempted - 1
++    }
+ }
+
+ impl State {
+@@ -53,13 +93,71 @@
+         map.entry(id).or_default().begin(id.0);
+         Some(())
+     }
+-    fn finish(&self, id: Key, read: bool) {
++    fn finish(&self, id: Key, read: bool, cell: Option<Uuid>, part: Part) {
+         if let Ok(mut map) = self.0.lock()
+             && let Some(state) = map.get_mut(&id)
+         {
+             state.complete(read);
+-        }
+-    }
++            if id.0 {
++                state.billing.accepted(cell, part);
++            }
++        }
++    }
++    // 只核对已确认历史之后、同一顶层单元的唯一完成回执；不解释输入脚本。
++    pub(crate) fn bundled(&self, call: &ResponseItem, rest: &[ResponseItem]) -> bool {
++        let Some((id, origin, _, _)) = call_key(call) else {
++            return false;
++        };
++        if !origin.0
++            || !matches!(call,ResponseItem::CustomToolCall{status:Some(status),..} if status=="completed")
++        {
++            return false;
++        }
++        let Some(state) = self.0.lock().ok().and_then(|m| m.get(&origin).copied()) else {
++            return false;
++        };
++        if !state.billing.together(state.started) {
++            return false;
++        }
++        let mut matches = rest
++            .iter()
++            .filter(|o| matches!(o,ResponseItem::CustomToolCallOutput{call_id,..} if call_id==id));
++        let Some(output) = matches.next() else {
++            return false;
++        };
++        if matches.next().is_some() {
++            return false;
++        }
++        let Some((_, delivered)) = super::result(output) else {
++            return false;
++        };
++        if !super::text_parts(&delivered.body)
++            .is_some_and(|v| v.first().is_some_and(|head| super::completed(head.1)))
++        {
++            return false;
++        }
++        // 有额外执行记录时必须完整、同单元且数量相符。缺失的运行时凭据不可由模型文字替代。
++        if let Some(meta) = output.executed_tool_call_metadata()
++            && (meta.cell_id.is_some()
++                || meta.executed_tool_calls.is_some()
++                || meta.tool_calls_complete.is_some())
++        {
++            let Some(calls) = meta.executed_tool_calls.as_ref() else {
++                return false;
++            };
++            if meta.tool_calls_complete != Some(true)
++                || meta.cell_id.as_deref() != Some(id)
++                || calls.len() != usize::from(state.started)
++                || !calls
++                    .iter()
++                    .all(|c| matches!(c.arguments(), ExecutedToolCallArguments::Raw(_)))
++            {
++                return false;
++            }
++        }
++        true
++    }
++
+     fn state(&self, id: Key) -> Option<State> {
+         self.0.lock().ok()?.get(&id).copied().filter(State::usable)
+     }
+@@ -378,6 +476,8 @@
+ // 在任意早退路径或异步取消时，未核销的尝试自动使整个单元失去缩写资格。
+ pub(crate) struct Attempt {
+     terminal_ok: bool,
++    cell: Option<Uuid>,
++    local: Option<Part>,
+     meter: Arc<crate::studio_diagnostics::Meter>,
+     id: Key,
+ }
+@@ -398,33 +498,79 @@
+         };
+         let meter = invocation.session.studio_meter().await;
+         meter.budget().2.start(id)?;
++        let cell = match &invocation.source {
++            ToolCallSource::CodeMode { cell_id, .. } if (1..=512).contains(&cell_id.len()) => {
++                Some(Uuid::new_v5(
++                    &Uuid::NAMESPACE_OID,
++                    format!("{}\0{cell_id}", invocation.turn.sub_id).as_bytes(),
++                ))
++            }
++            _ => None,
++        };
++        let local = (cell.is_some()
++            && invocation.tool_name.is_default_namespace()
++            && matches!(
++                invocation.tool_name.name.as_str(),
++                "live_compact_context" | "update_plan" | crate::studio_read::NAME
++            ))
++        .then_some(Part::Unknown);
+         Some(Self {
++            cell,
++            local,
+             meter,
+             id,
+             terminal_ok: invocation.tool_name.name != "exec_command",
+         })
+     }
+-    pub(crate) fn finish(self, invocation: &ToolInvocation, builtin: bool) {
++    pub(crate) fn finish(self, invocation: &ToolInvocation, builtin: bool, delivered: bool) {
+         let read = builtin
+             && self.terminal_ok
+             && !invocation.cancellation_token.is_cancelled()
+             && invocation.tool_name.is_default_namespace()
+             && matches!(&invocation.payload,ToolPayload::Function{arguments} if operation_text(&invocation.tool_name.name,arguments));
+-        self.meter.budget().2.finish(self.id, read);
++        let part = if !delivered || invocation.cancellation_token.is_cancelled() {
++            Part::Unknown
++        } else if read && invocation.tool_name.name == "exec_command" {
++            // 只有内置终端的成功退出凭据，或工作区读取自身的成功信号，可以计入同批。
++            Part::Read
++        } else {
++            self.local.unwrap_or_default()
++        };
++        self.meter.budget().2.finish(self.id, read, self.cell, part);
+     }
+ }
+
+ // 终端的通用日志成功仅说明调用返回，不能证明命令退出或成功执行。
+ // 凭证随当前处理器的 Future 绑定，取消、子任务和相邻命令都不会泄漏成功状态。
+ tokio::task_local! { static FINISHED: std::cell::Cell<bool>; }
++tokio::task_local! { static LOCAL_PART: std::cell::Cell<Part>; }
++
++pub(super) fn stage_saved() {
++    let _ = LOCAL_PART.try_with(|v| v.set(Part::Handoff));
++}
++pub(crate) fn workspace_read() {
++    let _ = LOCAL_PART.try_with(|v| v.set(Part::Read));
++}
+
+ pub(crate) async fn observed<T>(
+     attempt: &mut Option<Attempt>,
+     future: impl std::future::Future<Output = T>,
+ ) -> T {
+-    let Some(record) = attempt.as_mut().filter(|r| !r.terminal_ok) else {
++    let Some(record) = attempt.as_mut() else {
+         return future.await;
+     };
++    if record.local.is_some() {
++        return LOCAL_PART
++            .scope(std::cell::Cell::new(Part::Unknown), async move {
++                let value = future.await;
++                record.local = Some(LOCAL_PART.with(std::cell::Cell::get));
++                value
++            })
++            .await;
++    }
++    if record.terminal_ok {
++        return future.await;
++    }
+     FINISHED
+         .scope(std::cell::Cell::new(false), async move {
+             let result = future.await;
+@@ -440,6 +586,31 @@
+ #[cfg(test)]
+ mod checks {
+     use super::*;
++    #[test]
++    fn billing_does_not_authorize_mixed_sources() {
++        let a = key(true, "a").map(|k| k.1);
++        let b = key(true, "b").map(|k| k.1);
++        let mut s = State::default();
++        s.begin(true);
++        s.complete(false);
++        s.billing.accepted(a, Part::Handoff);
++        assert!(!s.billing.together(s.started));
++        s.begin(true);
++        assert!(!s.billing.together(s.started));
++        s.complete(true);
++        s.billing.accepted(a, Part::Read);
++        assert!(s.billing.together(s.started));
++        assert!(!s.usable());
++        let mut mixed = s.billing;
++        mixed.accepted(b, Part::Read);
++        assert!(!mixed.together(3));
++        let mut bad = s.billing;
++        bad.accepted(a, Part::Unknown);
++        assert!(!bad.together(3));
++        assert!(!s.billing.together(3));
++        s.billing.accepted(a, Part::Handoff);
++        assert!(!s.billing.together(3));
++    }
+     #[test]
+     fn reads_only() {
+         for cmd in [
+diff --git a/codex-rs/core/src/tools/registry.rs b/codex-rs/core/src/tools/registry.rs
+--- a/codex-rs/core/src/tools/registry.rs
++++ b/codex-rs/core/src/tools/registry.rs
+@@ -1154,8 +1154,9 @@
+                 }
+                 tool.on_tool_result_accepted(&invocation, result.result.as_ref());
+                 if let Some(attempt) = studio_attempt {
+-                    attempt.finish(&invocation, success && no_override
+-                        && !tool.is_third_party_tool() && tool.mcp_server_name().is_none());
++                    let delivered = success && no_override;
++                    attempt.finish(&invocation, delivered && !tool.is_third_party_tool()
++                        && tool.mcp_server_name().is_none(), delivered);
+                 }
+                 let status = if success {
+                     ExecutionStatus::Completed
+diff --git a/codex-rs/core/src/tools/handlers/dynamic.rs b/codex-rs/core/src/tools/handlers/dynamic.rs
+--- a/codex-rs/core/src/tools/handlers/dynamic.rs
++++ b/codex-rs/core/src/tools/handlers/dynamic.rs
+@@ -221,6 +221,10 @@
+             let (text, ok) = crate::studio_read::read(env, &session.thread_id().to_string(), &args)
+                 .or_cancel(&cancellation_token).await
+                 .map_err(|_|FunctionCallError::RespondToModel("已取消工作区阅读。".into()))?;
++            // 只有实际内置的单文件成功回读可用于同批计量；不凭第三方名称推断。
++            if via_code && ok && args["paths"].as_array().is_some_and(|paths|paths.len()==1) {
++                crate::studio_compact::semantics::workspace_read();
++            }
+             if ok && text.len() >= 1024 {
+                 let origin=if via_code {outer.as_deref()} else {Some(call_id.as_str())};
+                 if let Some(id)=origin {
