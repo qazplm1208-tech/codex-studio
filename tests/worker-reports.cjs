@@ -2,6 +2,7 @@
 // 只启用测试中的回环模型，核实子线程在应用服务发出的实际角色片段。不会访问订阅或外部项目。
 const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path')
 const {play,delay}=require('./read-wire-kit.cjs')
+const hygiene=require('./workspace-contract.cjs')
 const variant=process.argv.includes('--custom')?'custom':'official'
 const patch=fs.readFileSync(path.join(__dirname,'../patches/22-context-efficiency.patch'),'utf8')
 const m=patch.match(/^\+pub\(crate\) const HANDOFF: &str = (".+");$/m)
@@ -19,6 +20,7 @@ async function scenario(fork,mode){
  const extra=['-c','features.multi_agent_v2_dynamic_tools=true']
  const prefs=mode==='scope-off'?{scopedAgents:false}:mode==='budget-off'?{studioRevisions:{B12:false}}:control?{briefAgentReports:false}:mode==='separate'?{subagentTools:false,briefAgentReports:true}:{}
  const wanted=Number(!control&&!customRole&&!customDeveloper)
+ if(mode==='cleanup-off')prefs.studioRevisions={B21:false}
  let main=0,child=0,parent,finished=false,initial
  await play({variant,prefs,extra,config:cfg},async(q,n,ctx,h)=>{
   assert.ok(n<=10,'意外的回环请求')
@@ -27,6 +29,7 @@ async function scenario(fork,mode){
   const isChild=branch!==parent||Object.values(h).some(v=>String(v).includes('collab_spawn'))
   const parts=q.input.filter(x=>x.type==='message'&&x.role==='developer').flatMap(x=>x.content.map(c=>c.text||''))
   const count=parts.reduce((sum,text)=>sum+text.split(rule).length-1,0)
+  hygiene.inspect(q.input,{active:mode!=='cleanup-off',child:isChild&&!customRole&&!customDeveloper})
   if(isChild){
    child++
    try{
@@ -60,7 +63,7 @@ async function scenario(fork,mode){
 }
 async function run(){
  for(const f of ['all','none'])await scenario(f,'default')
- for(const mode of ['off','separate','budget-off','role','developer','scope-off','root'])await scenario('none',mode)
+ for(const mode of ['off','separate','budget-off','role','developer','scope-off','root','cleanup-off'])await scenario('none',mode)
  console.log('普通子代理回环通过：继承/全新、开关独立、自定义角色与开发者覆盖，父线程不受影响，连续请求不重复。',variant)
 }
 run().catch(e=>{console.error('子代理汇报验证失败',e.message.slice(0,185),e.stack.split('\n').find(s=>s.includes('worker-reports'))?.slice(-103));process.exitCode=1})

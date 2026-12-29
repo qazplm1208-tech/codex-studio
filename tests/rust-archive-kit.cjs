@@ -2,38 +2,11 @@
 // 只做进程编排、行协议收发和结果断言。投影、回读、权限与预算都由待验收的 Rust 程序处理。
 const assert=require('node:assert/strict'),path=require('node:path'),fs=require('node:fs')
 const cp=require('node:child_process'),crypto=require('node:crypto')
-const tmp=path.join(__dirname,'.tmp')
+const {trialPath,makeTrial,recordTestProgram}=require('./trial-scope.cjs')
 const root=path.resolve(process.env.LC_RUN_ROOT||path.join(__dirname,'../dist/Codex-0.177.4'))
 const program='desktop/resources/app/StudioArchive.exe'
 const sha=value=>crypto.createHash('sha256').update(value).digest('hex')
 const fileFor=variant=>variant==='official'?'codex-studio-native.exe':'codex-studio-app-server.exe'
-function trialPath(folder){
- const candidate=fs.realpathSync(folder)
- const relative=path.relative(fs.realpathSync(tmp),candidate)
- assert.ok(relative&&relative!=='..'&&!relative.startsWith('..'+path.sep)&&!path.isAbsolute(relative),'只允许使用独立的测试目录')
- return candidate
-}
-function makeTrial(prefix){
- fs.mkdirSync(tmp,{recursive:true})
- return trialPath(fs.mkdtempSync(path.join(tmp,prefix+'-')))
-}
-// 只回收本进程在临时目录里创建的程序副本或硬链接。按文件标识复查，保留外部替换物和故障日志。
-const owned=new Map()
-function recordTestProgram(file){
- const target=trialPath(file),meta=fs.lstatSync(target,{bigint:true})
- assert.ok(meta.isFile()&&!meta.isSymbolicLink()&&path.extname(target)==='.exe')
- owned.set(target,[meta.dev,meta.ino])
-}
-process.once('exit',()=>{
- for(const [file,[dev,ino]] of owned){
-   try{
-     const st=fs.lstatSync(file,{bigint:true})
-     if(st.dev===dev&&st.ino===ino&&st.isFile()&&!st.isSymbolicLink()&&trialPath(file)===file)fs.unlinkSync(file)
-   }catch(e){
-     if(e.code!=='ENOENT')console.warn('测试程序仍占用，已保留临时副本。')
-   }
- }
-})
 function isolatedConfig(source,folder,variant,settings){
  // 试验开关只写到私有目录；引擎根据自己的位置读取配置。不要改动发行包或用户配置。
  const target=path.join(trialPath(folder),'runtime'),bin=path.join(target,'engine/bin')

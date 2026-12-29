@@ -4,9 +4,7 @@
 const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict')
 const cp=require('node:child_process'),readline=require('node:readline'),crypto=require('node:crypto')
 const trial=path.resolve(process.env.LC_RUN_ROOT),prior=path.resolve(process.env.LC_PREVIOUS_ROOT)
-const tmp=path.join(__dirname,'.tmp')
-fs.mkdirSync(tmp,{recursive:true})
-const dir=fs.mkdtempSync(path.join(tmp,'rust-archive-speed-'))
+const dir=require('./trial-scope.cjs').makeTrial('rust-archive-speed')
 const {Vault,hash}=require(path.join(prior,'desktop/resources/app/compact/vault.cjs'))
 const provider='openai',thread='local-speed',turn='cold-start'
 const seed=path.join(dir,'seed')

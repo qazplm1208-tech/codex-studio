@@ -124,6 +124,40 @@ $temp=Join-Path $profile 'Temp'
 $roaming=Join-Path $profile 'Roaming'
 $localSource=Join-Path $local 'CodexPinned-0.177.4\official-source'
 $sourcePackage=Join-Path $localSource 'ChatGPT-x64.msix'
+# 仅认本轮从已保留原件复制的缓存。下载换版、另一个进程在用或身份不明时不删。
+function Remove-TrialPackageCopy {
+    if(!$copiedSeed -or !(Test-Path -LiteralPath $sourcePackage -PathType Leaf)){return}
+    Confirm-RustTrialScope
+    $expected=Join-Path $trial $(if($Mode -eq 'rollback'){
+        'isolated-user\AppData\Local\CodexPinned-0.177.4\official-source\ChatGPT-x64.msix'
+    }else{
+        'isolated-user\Local\CodexPinned-0.177.4\official-source\ChatGPT-x64.msix'
+    })
+    if($sourcePackage -cne $expected -or $copiedSeed.path -eq $expected){throw '试验原包的归属不一致。'}
+    Confirm-RustPlainPath $copiedSeed.path
+    Confirm-RustPlainPath $expected
+    $item=Get-Item -LiteralPath $expected -Force
+    if($item.LinkType -or $item.CreationTimeUtc.Ticks -ne $copiedSeed.created -or
+        $item.Length -ne $copiedSeed.bytes -or $item.LastWriteTimeUtc.Ticks -ne $copiedSeed.modified){
+        Write-Warning "试验缓存已更新，保留供核实：$expected"
+        return
+    }
+    $sourceHandle=[IO.File]::Open($copiedSeed.path,'Open','Read','Read')
+    try{
+        $sourceHash=(Get-FileHash -InputStream $sourceHandle -Algorithm SHA256).Hash.ToLowerInvariant()
+        $candidate=[IO.File]::Open($expected,'Open','Read','None')
+        try{$copyHash=(Get-FileHash -InputStream $candidate -Algorithm SHA256).Hash.ToLowerInvariant()}finally{$candidate.Dispose()}
+        if($sourceHash -cne $copiedSeed.sha -or $copyHash -cne $sourceHash){
+            Write-Warning "原件或副本内容已变化，保留供核实：$expected"
+            return
+        }
+        Confirm-RustPlainPath $expected
+        Remove-Item -LiteralPath $expected -ErrorAction Stop
+        Write-Output "已回收本轮已验证的原包副本：$($copiedSeed.bytes) 字节。"
+    }finally{$sourceHandle.Dispose()}
+}
+$copiedSeed=$null
+try {
 if($Mode -ne 'cleanup'){
     if(Test-Path -LiteralPath $destination){throw '目标已经存在，未安装。'}
     # 系统目录 API 会在独立 USERPROFILE 下解析标准子目录，即使子进程覆盖了环境变量。
@@ -138,7 +172,15 @@ if($Mode -ne 'cleanup'){
             $path=Join-Path $seed $leaf
             if(Test-Path -LiteralPath $path -PathType Leaf){
                 Confirm-RustPlainPath $path
-                Copy-Item -LiteralPath $path -Destination $localSource
+                $copy=Join-Path $localSource $leaf
+                Confirm-RustPlainPath $localSource
+                if($leaf -eq 'ChatGPT-x64.msix'){$sourceHash=Get-RustHash $path}
+                [IO.File]::Copy($path,$copy,$false)
+                if($leaf -eq 'ChatGPT-x64.msix'){
+                    $item=Get-Item -LiteralPath $copy -Force
+                    $copiedSeed=@{path=$path;sha=$sourceHash;bytes=$item.Length
+                        created=$item.CreationTimeUtc.Ticks;modified=$item.LastWriteTimeUtc.Ticks}
+                }
             }
         }
     }
@@ -481,3 +523,6 @@ if($Mode -eq 'smoke'){
     if(!(Test-Path -LiteralPath $snapshots[0].FullName)){throw '卸载不应改变备份。'}
 }
 if($Mode -ne 'cleanup' -and (Get-RustHash $setup) -ne $digest){throw '试装期间安装器发生变化。'}
+} finally {
+    Remove-TrialPackageCopy
+}

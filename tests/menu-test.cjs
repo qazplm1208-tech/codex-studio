@@ -7,9 +7,7 @@ const {Bridge}=require('./test-bridge.cjs')
 const {Runtime}=require('./rust-runtime-kit.cjs')
 const root=path.resolve(process.env.LC_RUN_ROOT||path.join(__dirname,'../dist/Codex-0.177.4'))
 const base=path.join(root,'desktop/resources/app'),version=require(path.join(base,'package.json')).version
-const tmp=path.join(__dirname,'.tmp')
-fs.mkdirSync(tmp,{recursive:true})
-const sample=fs.mkdtempSync(path.join(tmp,'mcp-app-')),home=path.join(sample,'home'),cwd=path.join(sample,'workspace')
+const sample=require('./trial-scope.cjs').makeTrial('mcp-app'),home=path.join(sample,'home'),cwd=path.join(sample,'workspace')
 const local=path.join(sample,'Local'),lc=path.join(local,'CodexPinned-0.177.4/live-compact')
 for(const p of [home,cwd,local,lc])fs.mkdirSync(p,{recursive:true})
 for(const k of Object.keys(process.env))if(/^(CODEX_|OPENAI_|GH_TOKEN|GITHUB_TOKEN|CHATGPT_)/i.test(k))delete process.env[k]

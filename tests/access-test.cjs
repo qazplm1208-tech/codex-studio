@@ -3,9 +3,8 @@
 const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path')
 const http=require('node:http'),zlib=require('node:zlib')
 const {Bridge}=require('./test-bridge.cjs')
-const root=process.env.LC_RUN_ROOT,tmp=path.join(__dirname,'.tmp')
-fs.mkdirSync(tmp,{recursive:true})
-const test=fs.mkdtempSync(path.join(tmp,'access-')),home=path.join(test,'home'),cwd=path.join(test,'workspace'),archive=path.join(test,'live-compact')
+const root=process.env.LC_RUN_ROOT
+const test=require('./trial-scope.cjs').makeTrial('access'),home=path.join(test,'home'),cwd=path.join(test,'workspace'),archive=path.join(test,'live-compact')
 for(const f of [home,cwd,archive])fs.mkdirSync(f,{recursive:true})
 for(const k of Object.keys(process.env))if(/^(OPENAI_|CODEX_|GH_TOKEN|GITHUB_TOKEN)/.test(k))delete process.env[k]
 const exe=path.join(root,'engine/bin/codex-studio-native.exe')

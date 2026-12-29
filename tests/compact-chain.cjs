@@ -25,6 +25,7 @@ async function until(ready) {
 }
 
 function response(p) {
+  require('./workspace-contract.cjs').inspect(p.input)
   if (p.input.at(-1)?.type==='compaction_trigger') {
     assert.ok(!checking && step===2 && latest,'原生压缩触发时机不符')
     assert.equal(p.instructions,latest.instructions,'压缩请求改变了基础指令')

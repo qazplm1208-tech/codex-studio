@@ -1,11 +1,10 @@
 'use strict'
-require('node:fs').mkdirSync(require('node:path').join(__dirname,'.tmp'),{recursive:true})
 // 全部请求只进本地模拟服务。结果来自独立进程，检查时仅输出长度、次数和是否匹配。
 const fs=require('node:fs'),path=require('node:path'),http=require('node:http'),zlib=require('node:zlib'),assert=require('node:assert/strict')
 const root=path.resolve(process.env.LC_RUN_ROOT||path.resolve(__dirname,'../dist/Codex-0.177.4'))
 const {Compact,isolatedConfig,program}=require('./rust-archive-kit.cjs')
 const {Bridge}=require('./test-bridge.cjs')
-const dirname=fs.mkdtempSync(path.join(__dirname,'.tmp/scenario-')),home=path.join(dirname,'home'),cwd=path.join(dirname,'project')
+const dirname=require('./trial-scope.cjs').makeTrial('scenario'),home=path.join(dirname,'home'),cwd=path.join(dirname,'project')
 for(const d of [home,cwd])fs.mkdirSync(d)
 const variant=process.argv.includes('--custom')?'custom':'official'
 const option=process.argv.includes('--code')?'code':'normal'

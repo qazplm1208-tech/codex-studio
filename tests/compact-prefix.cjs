@@ -17,9 +17,7 @@ const model='gpt-6.3-astra'
 const tick=ms=>new Promise(ok=>setTimeout(ok,ms))
 const digest=v=>crypto.createHash('sha256').update(typeof v==='string'?v:JSON.stringify(v)??'undefined').digest('hex')
 const size=v=>Buffer.byteLength(JSON.stringify(v))
-const tmp=path.join(__dirname,'.tmp')
-fs.mkdirSync(tmp,{recursive:true})
-const trial=fs.mkdtempSync(path.join(tmp,'prefix-')),home=path.join(trial,'home'),cwd=path.join(trial,'project')
+const trial=require('./trial-scope.cjs').makeTrial('prefix'),home=path.join(trial,'home'),cwd=path.join(trial,'project')
 for(const d of [home,cwd])fs.mkdirSync(d)
 for(const name of ['OPENAI_API_KEY','CODEX_API_KEY','CODEX_ACCESS_TOKEN','GH_TOKEN','GITHUB_TOKEN'])delete process.env[name]
 const requests=[],events=[],errors=[]
@@ -180,6 +178,7 @@ function compare(){
    const expected=effectiveTemplate()
    for(const row of requests.filter(r=>r.stage==='run'||r.comp||scenario==='fresh')){
      style.checkInput(row.q.input,expected)
+     require('./workspace-contract.cjs').inspect(row.q.input)
      if(scenario==='c9-text'){
        const lines=row.q.input.filter(x=>x.type==='message'&&x.role==='user').flatMap(x=>x.content.map(c=>c.text))
        assert.equal(lines.filter(s=>s?.includes(pasted)).length,1,'用户粘贴的旧指令或完整通知被替换')
@@ -305,6 +304,7 @@ async function run(){
         assert.deepEqual(now.slice(0,common),items.slice(0,common),'重开后的持久化前缀不一致')
         assert.equal(now.filter(x=>x.type==='compaction').length,1)
         style.checkInput(now,effectiveTemplate())
+        require('./workspace-contract.cjs').inspect(now)
       }
    }
  }

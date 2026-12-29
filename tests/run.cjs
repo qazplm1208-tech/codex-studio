@@ -2,10 +2,12 @@
 // 外部测试驱动不进入安装包。完整模式要求一份本次隔离安装和已经初始化的 x64 MSVC 环境。
 const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),cp=require('node:child_process')
 const root=path.resolve(__dirname,'..')
+const {withTestSlot}=require('./trial-scope.cjs')
 let checks=0
 function check(program,args,env=process.env){
  const started=Date.now()
- const r=cp.spawnSync(program,args,{cwd:root,env,stdio:'inherit',windowsHide:true,timeout:args.includes('--idle')?320000:210000})
+ const launch=childEnv=>cp.spawnSync(program,args,{cwd:root,env:childEnv,stdio:'inherit',windowsHide:true,timeout:args.includes('--idle')?320000:210000})
+ const r=args[0]==='--check'||args[0]==='--test'?launch(env):withTestSlot(env,launch)
  if(r.error||r.status!==0)throw Error('测试未通过 '+args.slice(1).join(' ')+'（'+(r.error?.code||r.status)+'）')
  if(!args.includes('--check'))console.log('通过 '+(++checks)+' · '+args.slice(1).join(' ')+' · '+(Date.now()-started)+' ms')
 }
@@ -16,7 +18,7 @@ function main(){
  for(const f of ['host','sidebar','sidebar-appearance','sidebar-feedback'])files.push('crates/studio-rs/resources/'+f+'.js')
  files.push('crates/studio-rs/src/background/snapshot.js')
  for(const f of files)check(process.execPath,['--check',f])
- check(process.execPath,['--test','tests/sidebar-navigation.cjs','tests/sidebar-appearance.cjs','tests/sidebar-feedback.cjs','tests/sidebar-settings.cjs','tests/compact-upstream.cjs'])
+ check(process.execPath,['--test','tests/sidebar-navigation.cjs','tests/sidebar-appearance.cjs','tests/sidebar-feedback.cjs','tests/sidebar-settings.cjs','tests/compact-upstream.cjs','tests/trial-scope-test.cjs'])
  const config=path.resolve(process.env.LC_RUN_ROOT||path.join(root,'dist/Codex-0.177.4'))
  const runtime=path.resolve(process.env.LC_RUNTIME_EXE||path.join(config,'desktop/resources/app/StudioRuntime.exe'))
  if(!fs.existsSync(runtime))throw Error('请提供 LC_RUNTIME_EXE 或安装到隔离的 LC_RUN_ROOT')
@@ -24,14 +26,17 @@ function main(){
  for(const name of Object.keys(env))if(/^(CODEX_|OPENAI_|CHATGPT_|GH_TOKEN|GITHUB_TOKEN|ELECTRON_|NODE_OPTIONS)/i.test(name))delete env[name]
  Object.assign(env,{LC_RUN_ROOT:config,LC_RUNTIME_EXE:runtime})
  const test=(name,...flags)=>check(process.execPath,['--no-warnings','tests/'+name+'.cjs',...flags],env)
+ test('workspace-contract')
  for(const name of ['style-contract','studio-test','sidebar-computer','usage-test','usage-coverage','usage-page-equivalence','usage-cache-screen','usage-phase','resume-preview','history-index-test','cache-health','economy-usage','route-state','quota-guard','memory-governor'])test(name)
  // 离线出题器编译在原生服务里，不在独立的 StudioRuntime.exe 中。集成模式必须实跑。
  const engine=fs.existsSync(path.join(config,'engine/bin/codex-studio-native.exe'))
  if(engine)test('route-problems')
  if(!full){console.log('独立运行时全部通过。'+(engine?'':'未提供原生服务，离线出题器留给集成验收。'));return}
  if(!engine)throw Error('请先装配完整的隔离样本。')
+ test('installer-scratch')
  test('quiet-identity')
  test('compact-switches')
+ for(const flags of [[],['--custom']])test('workspace-hygiene',...flags)
  for(const flag of ['--official','--custom'])test('compact-semantics',flag)
  if(args.includes('--with-c19')||env.STUDIO_C19_ROOT){
    assert.ok(env.STUDIO_C19_ROOT,'请为跨版本归档测试提供 STUDIO_C19_ROOT')

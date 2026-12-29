@@ -1,11 +1,10 @@
 'use strict'
-require('node:fs').mkdirSync(require('node:path').join(__dirname,'.tmp'),{recursive:true})
 const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict'),crypto=require('node:crypto'),http=require('node:http'),zlib=require('node:zlib')
 const {Bridge}=require('./test-bridge.cjs')
 const style=require('./style-contract.cjs')
 const root=path.resolve(process.env.LC_RUN_ROOT||path.resolve(__dirname,'../dist/Codex-0.177.4'))
 const {Compact}=require('./rust-archive-kit.cjs')
-const trial=fs.mkdtempSync(path.join(__dirname,'.tmp/demand-')),home=path.join(trial,'home'),cwd=path.join(trial,'cwd')
+const trial=require('./trial-scope.cjs').makeTrial('demand'),home=path.join(trial,'home'),cwd=path.join(trial,'cwd')
 const name='studio-local-demo',sk=path.join(home,'skills',name,'SKILL.md')
 fs.mkdirSync(path.dirname(sk),{recursive:true});fs.mkdirSync(cwd)
 const marker='STUDIO_TEXT_'+crypto.randomUUID(),header='---\nname: '+name+'\ndescription: 只供本机验证目录和正文按选择加载\n---\n\n'
