@@ -46,6 +46,11 @@ function repo(d,files){
   git(d,'add','--',...Object.keys(files))
   git(d,'commit','-q','-m','合成初始状态')
 }
+function subproject(d,files){
+  assert.equal(path.dirname(d.cwd),d.folder,'子目录试验必须在同一私有测试槽内')
+  d.owner={...d,cwd:d.folder}
+  repo(d.owner,Object.fromEntries(Object.entries(files).map(([name,body])=>[path.basename(d.cwd)+'/'+name,body])))
+}
 function tree(d){
   const hash={}
   function visit(dir){
@@ -59,9 +64,10 @@ function tree(d){
     }
   }
   visit(trialPath(d.cwd))
-  if(fs.existsSync(path.join(d.cwd,'.git'))){
-    hash['.git/staged']=sha(git(d,'ls-files','-s','-z'))
-    hash['.git/commit']=sha(git(d,'rev-parse','HEAD'))
+  const owner=d.owner||d
+  if(fs.existsSync(path.join(owner.cwd,'.git'))){
+    hash['.git/staged']=sha(git(owner,'ls-files','-s','-z'))
+    hash['.git/commit']=sha(git(owner,'rev-parse','HEAD'))
   }
   return hash
 }
@@ -122,4 +128,4 @@ async function exercise({variant='official',source=root,prefs={},prompt,prepare,
     return {out,result}
   }finally{if(prev===undefined)delete process.env.CODEX_STUDIO_DESKTOP;else process.env.CODEX_STUDIO_DESKTOP=prev}
 }
-module.exports={git,read,repo,tree,absolute,seed,replace,toolBinary,block,change,add,exec,code,patch,exercise,fixed,output,delay}
+module.exports={git,read,repo,subproject,tree,absolute,seed,replace,toolBinary,block,change,add,exec,code,patch,exercise,fixed,output,delay}
