@@ -71,6 +71,6 @@ async function main(){
     console.log('B23 归档余量实测',JSON.stringify({limit:cap,remaining:room,inputs:rows.map(r=>r.bytes),
       offBytes:old.bytes,onBytes:next.bytes,savedBytes:old.bytes-next.bytes,kept:next.result.edits.length,
       exactReads:4,fullBytes:full.bytes}))
-  } finally {await p.close()}
+  } finally {await p.dispose()}
 }
 main().catch(e=>{console.error(e.stack?.slice(0,1300));process.exitCode=1})

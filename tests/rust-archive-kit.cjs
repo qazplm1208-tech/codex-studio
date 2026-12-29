@@ -2,7 +2,7 @@
 // 只做进程编排、行协议收发和结果断言。投影、回读、权限与预算都由待验收的 Rust 程序处理。
 const assert=require('node:assert/strict'),path=require('node:path'),fs=require('node:fs')
 const cp=require('node:child_process'),crypto=require('node:crypto')
-const {trialPath,makeTrial,recordTestProgram}=require('./trial-scope.cjs')
+const {trialPath,makeTrial,recordTestProgram,releaseTrial}=require('./trial-scope.cjs')
 const root=path.resolve(process.env.LC_RUN_ROOT||path.join(__dirname,'../dist/Codex-0.177.4'))
 const program='desktop/resources/app/StudioArchive.exe'
 const sha=value=>crypto.createHash('sha256').update(value).digest('hex')
@@ -122,14 +122,22 @@ function connection(exe,home){
  return {child,send,stop}
 }
 class Lab extends Compact{
+ #slot
+ #binary
  constructor(prefix,source=root){
+   const owner=source instanceof Lab?source:null
+   if(owner&&!owner.#binary)throw Error('只能复用当前批次仍存活的独立程序')
    const trial=makeTrial(prefix)
-   super(source,trial)
-   // 分离副本不加载应用根目录配置。测试可调选项只能影响临时 SQLite。
-   const local=path.join(trial,'StudioArchive.exe')
-   fs.copyFileSync(this.exe,local,fs.constants.COPYFILE_EXCL)
-   recordTestProgram(local)
-   this.exe=local
+   super(owner?owner.root:source,trial)
+   this.#slot=trial
+   // 一批对照只复制一次程序，不共享数据库、配置、回读记录或常驻进程。
+   if(owner)this.exe=owner.#binary
+   else{
+     const local=path.join(trial,'StudioArchive.exe')
+     fs.copyFileSync(this.exe,local,fs.constants.COPYFILE_EXCL)
+     recordTestProgram(local)
+     this.exe=this.#binary=local
+   }
    this.sql=path.join(this.home,'history.sqlite')
  }
  request(row){
@@ -141,6 +149,13 @@ class Lab extends Compact{
    const active=this.proc
    this.proc=null
    if(active)await active.stop()
+ }
+ // close 仍保留重开能力；最终核验后才调用 dispose 释放本轮试验槽。
+ async dispose(){
+   if(!this.#slot)return
+   await this.close()
+   releaseTrial(this.#slot)
+   this.#slot=this.#binary=null
  }
  query(work){
    const {DatabaseSync}=require('node:sqlite')

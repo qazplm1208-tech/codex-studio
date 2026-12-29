@@ -88,7 +88,7 @@ async function trial(on,dist,count){
     const stored=p.query(db=>db.prepare('SELECT COALESCE(SUM(length(payload)),0) AS bytes FROM archive WHERE thread=?').get(thread).bytes)
     return {rawBytes,sent,archives,reads,links,checks,stored,ms:+elapsed.toFixed(2),
       ...(count?{o200k:seen.reduce((n,text)=>n+count(text),0)}:{})}
-  }finally{await p.close()}
+  }finally{await p.dispose()}
 }
 async function main(){
   const off=await trial(false,48),on=await trial(true,48)
