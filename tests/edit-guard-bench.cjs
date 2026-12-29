@@ -14,7 +14,7 @@ const line=i=>'version = '+i
 const fixture=[org,...Array.from({length:182},(_,i)=>'// 逐行核对样本 第 '+i+' 行'),line(0),''].join('\n')
 const median=nums=>{const a=nums.slice().sort((x,y)=>x-y);return +((a[(a.length-1)>>1]+a[a.length>>1])/2).toFixed(1)}
 const summarize=arr=>({n:arr.length,med:median(arr),p95:arr.slice().sort((a,b)=>a-b)[Math.ceil(.95*arr.length)-1]})
-async function run(enabled){
+async function run(enabled,source,inspectFrame){
  const steps=[]
  const data=files.map((k,i)=>i%2?fixture.replace(org,draft):fixture),revisions=files.map(()=>0)
  function edit(label,ids){
@@ -35,7 +35,7 @@ async function run(enabled){
    edit('preserve',[1])
    edit('batch',[2,3,4,5,6,7])
  }
- const {out}=await exercise({variant,extra,threadSettings:settings,prefs:{studioRevisions:{B27:enabled,B28:enabled}},
+ const {out}=await exercise({variant,extra,source,inspectFrame,threadSettings:settings,prefs:{studioRevisions:{B27:enabled,B28:enabled}},
    prompt:'实现计数与配套调用。',steps,
    prepare(d){
      repo(d,Object.fromEntries(files.map(f=>[f,fixture])))
@@ -61,4 +61,4 @@ async function compare(){
  return report
 }
 if(require.main===module)compare().catch(e=>{console.error('改动保护性能对照失败：',e.message.slice(0,225));process.exitCode=1})
-module.exports={compare}
+module.exports={compare,run}

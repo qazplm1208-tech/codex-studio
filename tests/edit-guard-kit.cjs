@@ -9,7 +9,7 @@ const fixed={sandbox:'danger-full-access',approvalPolicy:'never',approvalsReview
 function git(d,...args) {
   const cwd=trialPath(d.cwd),home=trialPath(d.home)
   const env={HOME:home,USERPROFILE:home,TEMP:home,TMP:home,APPDATA:home,LOCALAPPDATA:home,
-    GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:path.join(home,'empty-gitconfig'),
+    GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:path.join(home,'empty-gitconfig'),GIT_LITERAL_PATHSPECS:'1',
     GIT_CEILING_DIRECTORIES:d.folder,GIT_TERMINAL_PROMPT:'0',GIT_OPTIONAL_LOCKS:'0',
     GIT_AUTHOR_NAME:'QA',GIT_AUTHOR_EMAIL:'qa@example.invalid',GIT_COMMITTER_NAME:'QA',
     GIT_COMMITTER_EMAIL:'qa@example.invalid'}
@@ -65,9 +65,12 @@ function tree(d){
   }
   visit(trialPath(d.cwd))
   const owner=d.owner||d
-  if(fs.existsSync(path.join(owner.cwd,'.git'))){
-    hash['.git/staged']=sha(git(owner,'ls-files','-s','-z'))
-    hash['.git/commit']=sha(git(owner,'rev-parse','HEAD'))
+  if(d.broken){
+    hash['.git/invalid']=sha(fs.readFileSync(path.join(owner.cwd,'.git','HEAD')))
+  }else if(fs.existsSync(path.join(owner.cwd,'.git'))){
+    const at=d.linked?['-C',d.cwd]:[]
+    hash['.git/staged']=sha(git(owner,...at,'ls-files','-s','-z'))
+    hash['.git/commit']=sha(d.unborn?git(owner,'for-each-ref','--format=%(objectname)'):git(owner,...at,'rev-parse','HEAD'))
   }
   return hash
 }
@@ -93,7 +96,7 @@ function patch(text,via='direct'){
 }
 // 每一步显式记录写入前后的文件和暂存区。只给测试进程看摘要，不导出指令、路径或文件正文。
 async function exercise({variant='official',source=root,prefs={},prompt,prepare,steps,threadSettings=fixed,
- afterTurn,turnSettings,answer,started,extra=[],config=[],ws=false}){
+ afterTurn,turnSettings,answer,started,extra=[],config=[],ws=false,inspectFrame}){
   const prev=process.env.CODEX_STUDIO_DESKTOP
   process.env.CODEX_STUDIO_DESKTOP='1'
   let pending,at=0,stamp,out=[],before
@@ -109,6 +112,7 @@ async function exercise({variant='official',source=root,prefs={},prompt,prepare,
         if(started)return started(s,b)
       }
     },(frame,n,d)=>{
+      if(inspectFrame)inspectFrame(frame,n,d)
       if(pending){
         const ms=performance.now()-stamp
         const text=output(frame),after=tree(d)
