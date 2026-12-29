@@ -86,6 +86,7 @@ const LAYOUT: &[Target] = &[
             "54-studio-command-accuracy.patch",
             "55-studio-mxc-ancestor.patch",
             "56-studio-review-plan.patch",
+            "57-studio-incremental-tools.patch",
         ],
     },
     Target {
@@ -145,6 +146,7 @@ const LAYOUT: &[Target] = &[
             "54-studio-command-accuracy.patch",
             "55-studio-mxc-ancestor.patch",
             "56-studio-review-plan.patch",
+            "57-studio-incremental-tools.patch",
         ],
     },
     Target {
@@ -497,6 +499,7 @@ mod tests {
             "54-studio-command-accuracy.patch",
             "55-studio-mxc-ancestor.patch",
             "56-studio-review-plan.patch",
+            "57-studio-incremental-tools.patch",
         ];
         for name in ["official", "custom"] {
             let target = LAYOUT.iter().find(|t| t.name == name).unwrap();
