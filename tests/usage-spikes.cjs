@@ -183,7 +183,9 @@ assert.equal(spikes(merged).未命中输入,270001)
 assert.equal(spikes(merged).旧版零值响应,0)
 assert.equal(spikes(query({...family,family:false})).未命中输入,160001)
 assert.equal(spikes(query({...family,build:'history'})).未命中输入,90000)
-const selected={...scope,...family,build:'c23'}
+// 用当前合成记录的版本筛选，避免升版后从空结果中查找排行入口。
+const selected={...scope,...family,build:mainRow.build.split('-').at(-1)}
+assert.match(selected.build,/^c\d+$/)
 const action=JSON.parse(ui({...selected,page:9}).match(/id="spike-responses" data-bind="([^"]+)"/)[1].replaceAll('&quot;','"'))
 assert.deepEqual(action,{to:'home',set:{...selected,detail:'uncached',page:0}})
 const ranked=app.call('studio_view',{view:action.to,state:action.set}).html
