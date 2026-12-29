@@ -1,0 +1,280 @@
+diff --git a/codex-rs/core/src/studio_edits.rs b/codex-rs/core/src/studio_edits.rs
+--- a/codex-rs/core/src/studio_edits.rs
++++ b/codex-rs/core/src/studio_edits.rs
+@@ -7,6 +7,7 @@
+ mod commands;
+ mod links;
+ mod rename;
++mod formatting;
+
+ use crate::session::TurnInput;
+ use crate::session::session::Session;
+@@ -248,6 +249,7 @@
+     let mut pending = HashMap::new();
+     let mut symbols = Vec::new();
+     let mut blobs = repository::Batch::default();
++    let mut companion = None;
+     for (uri, change) in req.action.changes() {
+         let (key, name) = state.path(uri).map_err(ToolError::Rejected)?;
+         let revision = versions.get(uri);
+@@ -303,16 +305,26 @@
+             }
+             ApplyPatchFileChange::Update { original_content, new_content, move_path, .. } => {
+                 let unknown = revision.is_none() && prior.is_none() && !state.seen.contains_key(&key);
+-                let mask = protected.plan(original_content, new_content, allow,
+-                    state.permit.format.contains(&key), unknown, |diff| {
++                let mask = protected.plan(original_content, new_content, allow, unknown, |diff| {
+                         if created_in.as_deref() == Some(state.turn.as_str()) { return Ok(()); }
++                        if !state.permit.format.contains(&key) && formatting::only(&key, diff, || {
++                            // 仅在出现一两行纯排版时才查同批是否另有实质修改，整批至多查一次。
++                            *companion.get_or_insert_with(|| req.action.changes().len() > 1
++                                && req.action.changes().values().any(|change| match change {
++                                    ApplyPatchFileChange::Update { original_content, new_content, .. } =>
++                                        formatting::substantive(original_content, new_content),
++                                    _ => true,
++                                }))
++                        }) {
++                            return Err(Conflict::Formatting);
++                        }
+                         rename::check(&key, diff, &state.permit.symbols, &mut symbols)
+                             .map_err(|(old,new)| Conflict::Rename(old,new))
+                     }).map_err(|issue| match issue {
+                     Conflict::Existing(n) => existing(n),
+                     Conflict::Formatting => {
+                         let tip = suggestion(literal(&name).map(|p| format!("允许格式化 {p}")));
+-                        reject(&format!("包含成片的格式改写，请改为定点修改{tip}"))
++                        reject(&format!("此文件只有排版变化，请保留原格式{tip}"))
+                     }
+                     Conflict::Rewrite => reject("尚无可核实的原件，不能整份改写；请先用 studio_read 读取并缩小改动"),
+                     Conflict::Rename(old, new) => {
+diff --git a/codex-rs/core/src/studio_edits/protect.rs b/codex-rs/core/src/studio_edits/protect.rs
+--- a/codex-rs/core/src/studio_edits/protect.rs
++++ b/codex-rs/core/src/studio_edits/protect.rs
+@@ -83,11 +83,16 @@
+     fn update(
+         &self, old: &str, new: &str, overwrite: bool, format: bool, unknown: bool,
+     ) -> Result<Self, Conflict> {
+-        self.plan(old, new, overwrite, format, unknown, |_| Ok(()))
++        self.plan(old, new, overwrite, unknown, |diff| {
++            if !format && super::formatting::only("sample.rs", diff, || false) {
++                return Err(Conflict::Formatting);
++            }
++            Ok(())
++        })
+     }
+
+     pub(super) fn plan(
+-        &self, old: &str, new: &str, overwrite: bool, format: bool, unknown: bool,
++        &self, old: &str, new: &str, overwrite: bool, unknown: bool,
+         check: impl FnOnce(&TextDiff<'_, '_, '_, str>) -> Result<(), Conflict>,
+     ) -> Result<Self, Conflict> {
+         if old.len().max(new.len()) > LIMIT || count(old) != self.lines.len()
+@@ -110,8 +115,6 @@
+         let mut next = Self::clean(new);
+         next.untracked = self.untracked && !overwrite;
+         let mut anchor = false;
+-        let mut formatting = 0;
+-        let mut changed = 0;
+         for op in diff.ops() {
+             let from = op.old_range();
+             let to = op.new_range();
+@@ -138,22 +141,11 @@
+                     return Err(Conflict::Existing(from.start + 1));
+                 }
+             }
+-            changed += from.len().max(to.len());
+-            if from.len() == to.len() {
+-                for (a,b) in from.clone().zip(to.clone()) {
+-                    let left = diff.old_slices()[a];
+-                    let right = diff.new_slices()[b];
+-                    if left.trim() == right.trim() && left != right { formatting += 1; }
+-                }
+-            }
+-        }
+-        if !format && formatting >= 3 && formatting * 2 >= changed {
+-            return Err(Conflict::Formatting);
+         }
+         if !overwrite && unknown && !anchor && !old.is_empty() && !new.starts_with(old) {
+             return Err(Conflict::Rewrite);
+         }
+-        // 已有行保护优先，复用这一次行差异，不为声明检查再求一次 diff。
++        // 已有行保护优先，排版和声明检查共用一次行差异。
+         check(&diff)?;
+         Ok(next)
+     }
+diff --git a/codex-rs/core/src/studio_edits/rename.rs b/codex-rs/core/src/studio_edits/rename.rs
+--- a/codex-rs/core/src/studio_edits/rename.rs
++++ b/codex-rs/core/src/studio_edits/rename.rs
+@@ -15,10 +15,10 @@
+ }
+
+ #[derive(Clone, Copy, PartialEq, Eq)]
+-enum Language { Rust, Script, Go, Python, Class }
++pub(super) enum Language { Rust, Script, Go, Python, Class }
+
+ impl Language {
+-    fn of(path: &str) -> Option<Self> {
++    pub(super) fn of(path: &str) -> Option<Self> {
+         Some(match path.rsplit_once('.')?.1 {
+             "rs" => Self::Rust,
+             "js" | "jsx" | "ts" | "tsx" | "mjs" | "cjs" | "mts" | "cts" => Self::Script,
+@@ -73,12 +73,12 @@
+
+ // 不需要对整份原件构造语法树；只有发现疑似改名的行，才向前推进词法状态。
+ #[derive(Default)]
+-struct Cursor {
++pub(super) struct Cursor {
+     row: usize,
+     state: Lex,
+ }
+ impl Cursor {
+-    fn code(&mut self, lang: Language, lines: &[&str], index: usize) -> bool {
++    pub(super) fn code(&mut self, lang: Language, lines: &[&str], index: usize) -> bool {
+         for line in &lines[self.row..index] { self.scan(lang, line.as_bytes()); }
+         self.row = index;
+         matches!(self.state, Lex::Code)
+@@ -274,7 +274,7 @@
+         assert!(used.is_empty());
+         let mut protected = Protected::clean(old);
+         protected.include("const COUNT: usize = 9;\n", old);
+-        let result = protected.plan(old, new, false, false, false, |_| panic!("必须先拦截覆盖用户行"));
++        let result = protected.plan(old, new, false, false, |_| panic!("必须先拦截覆盖用户行"));
+         assert!(matches!(result, Err(Conflict::Existing(1))));
+         check(path,&diff,&grant.symbols,&mut used).unwrap();
+         assert_eq!(used.len(), 1);
+diff --git a/codex-rs/core/src/studio_edits/formatting.rs b/codex-rs/core/src/studio_edits/formatting.rs
+new file mode 100644
+--- /dev/null
++++ b/codex-rs/core/src/studio_edits/formatting.rs
+@@ -0,0 +1,131 @@
++//! 不用缩进行数猜测动机。仅当一份已有源码的全部差异都能证明是局部空白调整时，
++//! 才把它当成独立的排版改写；缩进敏感语言、文档和不确定的词法上下文不参与。
++use super::rename::{Cursor, Language};
++use similar::{DiffTag, TextDiff};
++
++fn horizontal(b: &u8) -> bool { matches!(*b, b' ' | b'\t') }
++
++// 不按文件数量判越界。当前候选的非空白字节已确认相同，因此能在此命中的只能是别的修改。
++pub(super) fn substantive(before: &str, after: &str) -> bool {
++    before.len().max(after.len()) <= super::protect::LIMIT && before != after
++        && before.bytes().filter(|b| !horizontal(b)).ne(after.bytes().filter(|b| !horizontal(b)))
++}
++
++fn gap<'a>(data: &mut &'a [u8]) -> &'a [u8] {
++    let n = data.iter().take_while(|b| horizontal(b)).count();
++    let (space, rest) = data.split_at(n);
++    *data = rest;
++    space
++}
++
++fn layout(before: &str, after: &str) -> bool {
++    let content = |line: &str| line.trim_end_matches(['\r', '\n']).len();
++    let (a, a_end) = before.split_at(content(before));
++    let (b, b_end) = after.split_at(content(after));
++    if a_end != b_end || a.len().max(b.len()) > 8192
++        || a.starts_with('\u{feff}') != b.starts_with('\u{feff}')
++        || [a,b].iter().any(|line| line.contains(['"', '\'', '\u{0060}', '/', '\\', '#']))
++    {
++        return false;
++    }
++    let a = a.strip_prefix('\u{feff}').unwrap_or(a).trim_matches([' ', '\t']);
++    let b = b.strip_prefix('\u{feff}').unwrap_or(b).trim_matches([' ', '\t']);
++    if a.is_empty() || b.is_empty() { return false; }
++    if a == b { return true; }
++    // 内部仅接受普通标识符或数字与赋值号、字段冒号之间的空白。不能跨过字符串、
++    // 标识符分界或两个运算符之间的间隔，例如不能把「+ +」当作「++」。
++    let word = |x: u8| x.is_ascii_alphanumeric() || x == b'_';
++    let separator = |x: u8| matches!(x, b'=' | b':');
++    let (mut a, mut b, mut last) = (a.as_bytes(), b.as_bytes(), 0);
++    while !a.is_empty() && !b.is_empty() {
++        let different = gap(&mut a) != gap(&mut b);
++        let (Some((&x, rest_a)), Some((&y, rest_b))) = (a.split_first(), b.split_first())
++            else { return false };
++        if x != y || different && !(word(last) && separator(x) || separator(last) && word(x)) {
++            return false;
++        }
++        (a, b, last) = (rest_a, rest_b, x);
++    }
++    a.is_empty() && b.is_empty()
++}
++
++pub(super) fn only(path: &str, diff: &TextDiff<'_, '_, '_, str>, accompanied: impl FnOnce() -> bool) -> bool {
++    let Some(lang) = Language::of(path) else { return false };
++    if lang == Language::Python || path.ends_with(".jsx") || path.ends_with(".tsx") { return false; }
++    let mut cursor = Cursor::default();
++    let mut rows = 0;
++    for op in diff.ops().iter().filter(|op| op.tag() != DiffTag::Equal) {
++        if op.tag() != DiffTag::Replace || op.old_range().len() != op.new_range().len() {
++            return false;
++        }
++        for (i,j) in op.old_range().zip(op.new_range()) {
++            let old = diff.old_slices()[i];
++            let new = diff.new_slices()[j];
++            if old == new { continue; }
++            if !layout(old, new) || !cursor.code(lang, diff.old_slices(), i) { return false; }
++            rows += 1;
++        }
++    }
++    rows >= 3 || rows > 0 && accompanied()
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn blocked(path: &str, a: &str, b: &str, mixed: bool) -> bool {
++        only(path, &TextDiff::from_lines(a,b), || mixed)
++    }
++
++    #[test]
++    fn only_independent_code_layout_counts() {
++        let src = "let x=1;\nlet y=2;\nlet z=3;\nlet w=4;\n";
++        let padded = src.replace('=', " = ");
++        assert!(blocked("math.rs",src,&padded,false));
++        assert!(blocked("math.ts",src,&padded,true));
++        assert!(!substantive(src,&padded));
++        let spaces: String = src.lines().map(|s| format!(" {s}  \n")).collect();
++        assert!(blocked("space.rs",src,&spaces,false));
++        let fields = "    size:4,\n    visible:true,\n    s:123,\n";
++        assert!(blocked("object.ts",fields,&fields.replace(':',": "),false));
++        let one = "let x=1;\n";
++        assert!(!blocked("single.rs",one," let x=1;\n",false));
++        assert!(blocked("single.rs",one," let x=1;\n",true));
++        assert!(!blocked("single.rs",one," let x=1;\n",substantive(src,&padded)));
++        assert!(blocked("single.rs",one," let x=1;\n",substantive("unchanged\n","changed\n")));
++        assert!(blocked("list.rs","open();\nprint();\nclose();\n","  open();\n  print();\n  close();\n",false));
++        let implementation = padded.replace('1',"20");
++        assert!(substantive(src,&implementation));
++        assert!(!blocked("count.ts",src,&implementation,true));
++        assert!(!blocked("count.ts",src,"let x = 20;\nlet y = 15;\nlet z = 16;\nlet w = 17;\n",false));
++        let wrapped = format!("if active {{\n    {} }}\n", src.replace('\n',"\n    "));
++        assert!(!blocked("gate.rs",src,&wrapped,true));
++    }
++
++    #[test]
++    fn preserve_whitespace_with_syntax_or_data_meaning() {
++        for path in ["gate.py", "typed.pyi", "words.md", "sheet.yaml", "markup.tsx", "Makefile"] {
++            assert!(!blocked(path, "one()\ntwo()\nthree()\n", "  one()\n  two()\n  three()\n",true));
++        }
++        assert!(!blocked("gate.py","if ok:\n    ask()\na()\nb()\nc()\n",
++            "if ok:\n    ask()\n    a()\n    b()\n    c()\n",false));
++        assert!(!blocked("note.md","- a\n- b\n- c\n","- a  \n- b  \n- c  \n",false));
++        for (path, text) in [
++            ("doc.ts","const a=\"a:b\";\nconst b=\"a:b\";\nconst c=\"a:b\";\n"),
++            ("doc.js","const a=\u{0060}\na:b\n\u{0060};\n"),
++            ("doc.ts","const label=\u{0060}例子\nlet x=1;\nlet y=2;\nlet z=3;\n\u{0060};\n"),
++            ("doc.rs","let s=r##\"\na:b\n\"##;\n"),
++            ("doc.rs","/*\na:b\n*/\n"),
++            ("doc.go","// a:b\n"),
++            ("doc.java","String s = \"\"\"\na:b\n\"\"\";\n"),
++        ] {
++            let output = text.replace("a:b","a: b").replace("x=1","x = 1").replace("y=2","y = 2").replace("z=3","z = 3");
++            assert_ne!(text,output);
++            assert!(!blocked(path,text,&output,true),"{path}: {text}");
++        }
++        for (a,b) in [("a+ +b","a++b"),("a = = b","a == b"),("let ab","let a b"),
++            ("x = > y","x => y"),("x\r\n","x\n"),("let x=1;","let x = 2;")] {
++            assert!(!layout(a,b));
++        }
++    }
++}
