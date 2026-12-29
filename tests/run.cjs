@@ -48,8 +48,10 @@ function main(){
  for(const flags of [[],['--custom']]){
    test('overlap-wire',...flags)
    test('windows-read-encoding',...flags)
+   if(args.includes('--stress'))test('tool-catalog-mcp',...flags,'--large')
    for(const format of [[],['--code']]){
      test('workspace-overlap',...flags,...format)
+     test('tool-catalog',...flags,...format)
      test('thread-review',...flags,...format)
      test('thread-review-scope',...flags,...format)
      test('thread-review-operations',...flags,...format)
