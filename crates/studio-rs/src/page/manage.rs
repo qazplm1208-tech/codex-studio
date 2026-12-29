@@ -401,12 +401,32 @@ pub(crate) fn revision_controls(ctx: &App) -> String {
 }
 fn render_revisions(data: &V) -> String {
     let mut appearance = String::new();
-    let mut body = String::from(r#"<div class="card inset settings">"#);
-    for item in array(&data["items"]) {
+    let items = array(&data["items"]);
+    let mut body = String::from(r#"<div class="card inset settings" id="revision-list">"#);
+    // 控件只在原版设置页本地生效，不绑定宿主操作。旧前端没有筛选逻辑时仍展示完整列表。
+    let count = if items.iter().any(|item| item["id"] == "F07") {
+        body.push_str(
+            r#"<div class="line searchline" id="revision-filter" hidden>
+<input type="search" id="revision-query" placeholder="编号/关键词" aria-label="按编号或关键词筛选分项回退" maxlength="80" autocomplete="off" spellcheck="false">
+<span class="inline"><label class="checkbox"><input type="checkbox" id="revision-changed">只看非默认项</label>
+<button type="button" id="revision-clear" class="link" aria-label="清除筛选" disabled>清除</button></span>
+</div>"#,
+        );
+        r#"<span id="revision-count" class="caption" role="status" aria-atomic="true" hidden></span>"#
+    } else {
+        ""
+    };
+    for item in items {
         let id = text(&item["id"]);
         let title = text(&item["title"]);
         let desc = text(&item["description"]);
         let enabled = flag(&item["enabled"]);
+        let default = match item["defaultEnabled"].as_bool() {
+            Some(true) => "true",
+            Some(false) => "false",
+            None => "",
+        };
+        let row = format!(r#"data-revision="{id}" data-default="{default}""#);
         if id == "V01" {
             let choose = bind(&json!({"call":"studio_appearance","args":{"action":"choose"}}));
             let clear = bind(
@@ -446,7 +466,7 @@ fn render_revisions(data: &V) -> String {
             // 分项回退只做定位；选图、切换和移除共用顶部这一组控件。
             let _ = write!(
                 body,
-                r#"<div class="row" id="appearance-summary" hidden><div><h3>V01 · {title}</h3><p id="appearance-state"></p></div><button id="appearance-locate" class="btn" type="button" aria-controls="appearance-settings">前往外观</button></div>"#
+                r#"<div class="row" id="appearance-summary" {row} hidden><div><h3>V01 · {title}</h3><p id="appearance-state"></p></div><button id="appearance-locate" class="btn" type="button" aria-controls="appearance-settings">前往外观</button></div>"#
             );
             continue;
         }
@@ -481,12 +501,31 @@ fn render_revisions(data: &V) -> String {
         let binding = bind(&action);
         let _ = write!(
             body,
-            r#"<div class="row"><div><h3><label for="revision-{id}">{id} · {title}</label></h3><p id="revision-tip-{id}">{desc}{when}</p></div><label class="switch"><input id="revision-{id}" type="checkbox" role="switch" aria-label="{title}" aria-describedby="revision-tip-{id}" {binding} {checked}></label></div>"#
+            r#"<div class="row" {row}><div><h3><label for="revision-{id}">{id} · {title}</label></h3><p id="revision-tip-{id}">{desc}{when}</p></div><label class="switch"><input id="revision-{id}" type="checkbox" role="switch" aria-label="{title}" aria-describedby="revision-tip-{id}" {binding} {checked}></label></div>"#
         );
     }
     body += "</div>";
     let _ = write!(body, r#"<p class="help">{}</p>"#, text(&data["recovery"]));
-    appearance + &group("分项回退", &body, "")
+    appearance + &group("分项回退", &body, count)
+}
+#[cfg(test)]
+#[test]
+fn revision_filter_is_local_and_keeps_factory_defaults_separate_from_saved_values() {
+    let html = render_revisions(&json!({"items":[
+        {"id":"F07","title":"筛选","enabled":false,"defaultEnabled":true},
+        {"id":"B04","title":"实验项","enabled":true,"defaultEnabled":false},
+        {"id":"V01","title":"浅色背景","enabled":false,"defaultEnabled":false},
+        {"id":"X99","title":"未知默认值","enabled":true}
+    ]}));
+    let controls = html.split_once(r#"id="revision-filter" hidden>"#).unwrap().1;
+    let controls = controls.split_once("</div>").unwrap().0;
+    assert!(controls.contains(r#"autocomplete="off""#));
+    assert!(!controls.contains("data-bind"));
+    assert!(html.contains(r#"data-revision="F07" data-default="true""#));
+    assert!(html.contains(r#"data-revision="B04" data-default="false""#));
+    assert!(html.contains(r#"data-revision="V01" data-default="false""#));
+    assert!(html.contains(r#"data-revision="X99" data-default="""#));
+    assert!(!render_revisions(&json!({"items":[{"id":"B04"}]})).contains("revision-filter"));
 }
 #[cfg(test)]
 #[test]

@@ -129,7 +129,7 @@
   const appearance = (
     __STUDIO_APPEARANCE__
   )({
-    css:pack.backgroundCss, get:$, dark:isDark,
+    css:pack.backgroundCss, get:$, dark:isDark, filterRevisions,
     syncRevision:(id,enabled)=>rememberSetting('revision-'+id,enabled),
     send:action=>call('studio_appearance',{action}),
     storeGlass:args=>call('studio_glass',args),
@@ -451,6 +451,9 @@
         }
         if (view==='feedback' && changed && route)priorPage={route,state,top:scroll.scrollTop}
         if (changed && view!=='feedback')priorPage=null
+        // 只在同一次设置页重绘时接回筛选。它不进 state、页签落点或任何宿主请求。
+        const keepFilter=!changed && view==='settings' && $('revision-query') &&
+          {query:$('revision-query').value,changed:$('revision-changed').checked}
         layout(main,data.html)
         if(enhanced && view==='cache')cacheAmounts(main)
         // 回答菜单发起的整次访问不记落点；期间从其他页手动再进反馈，仍按普通表单提示。
@@ -471,6 +474,11 @@
           }
           for (const [id,change] of saves.pending) reflectSetting(id,change.saved,change.wanted)
           appearance.render()
+          if (keepFilter && $('revision-query')) {
+            $('revision-query').value=keepFilter.query
+            $('revision-changed').checked=keepFilter.changed
+          }
+          if (data.revisions) filterRevisions()
         }
         let target = key ? $(key) : null
         if (enhanced && navFocused && changed) target = $('nav').querySelector('[aria-current=page]') || $('actions').querySelector('.current,[aria-current=page]')
@@ -555,13 +563,65 @@
     const button=part.querySelector('button#feedback-entry')
     if (button) $('actions').prepend(button)
   }
+  function filterRevisions() {
+    const bar=$('revision-filter'), gate=$('revision-F07')
+    if (!bar || !gate) return
+    const query=$('revision-query'), changed=$('revision-changed'), count=$('revision-count')
+    // defaultChecked 是最后一次确认的值；出厂值另由每行的 data-default 提供。
+    const enabled=gate.defaultChecked || (saves.pending.has(gate.id) && !bar.hidden)
+    const focus=root.activeElement
+    const pin=!enabled && !bar.hidden && focus===gate ? gate.getBoundingClientRect().top : null
+    if (!enabled) {
+      query.value=''
+      changed.checked=false
+      if (bar.hidden) return
+    }
+    bar.hidden=count.hidden=!enabled
+    $('revision-clear').disabled=!query.value && !changed.checked
+    const words=query.value.normalize('NFKC').toLowerCase().split(/\s+/).filter(Boolean)
+    let shown=0, total=0, lostFocus=false
+    for (const row of $('revision-list').querySelectorAll('[data-revision]')) {
+      const id=row.dataset.revision, input=$('revision-'+id)
+      // V01 在列表中只有快捷入口；外观不可用时，筛选也不能将它重新显示。
+      const available=id!=='V01' || $('appearance-settings')?.hidden===false
+      const value=row.dataset.default
+      const modified=input && (value==='true' || value==='false') && String(input.defaultChecked)!==value
+      const alias=id==='V01' ? input?.getAttribute('aria-label') || '' : ''
+      const text=words.length && (row.textContent+' '+alias).normalize('NFKC').toLowerCase()
+      // 完整编号只查编号本身，避免把说明里提到的依赖项也列出来。
+      const match=words.every(word=>/^[a-z]\d+$/.test(word) ? id.toLowerCase().startsWith(word) : text.includes(word))
+      const show=available && match && (!changed.checked || modified)
+      if (available) total++
+      if (show) shown++
+      else if (row.contains(focus)) lostFocus=true
+      row.hidden=!show
+    }
+    const summary=!shown ? (changed.checked && !words.length ? '没有非默认项' : '没有匹配项') :
+      changed.checked || words.length ? shown+' / '+total+' 项' : '共 '+total+' 项'
+    if (count.textContent!==summary) count.textContent=summary
+    // 还原默认值后不把键盘焦点转交给相邻开关；关闭筛选自身时保持该开关在原位置。
+    if (lostFocus && enabled) query.focus()
+    if (!enabled && bar.contains(focus)) gate.focus()
+    if (pin!==null) root.querySelector('.shell').scrollTop+=gate.getBoundingClientRect().top-pin
+  }
+  function clearRevisionFilter() {
+    const query=$('revision-query'), changed=$('revision-changed')
+    if (!query || $('revision-filter').hidden || (!query.value && !changed.checked)) return false
+    query.value=''
+    changed.checked=false
+    filterRevisions()
+    query.focus()
+    return true
+  }
   function reflectSetting(id,saved,wanted=saved,previous) {
     const input=$(id)
     if (!input?.dataset.bind || !main.contains(input)) return
     if (saves.pending.has(id)) input.setAttribute('aria-busy','true')
     else input.removeAttribute('aria-busy')
-    if (id.startsWith('revision-')) syncRevision(id.slice(9),saved,wanted)
-    else if (input.type==='checkbox') {
+    if (id.startsWith('revision-')) {
+      syncRevision(id.slice(9),saved,wanted)
+      if (!saves.pending.has(id)) filterRevisions()
+    } else if (input.type==='checkbox') {
       input.defaultChecked=saved
       input.checked=wanted
     } else if (input.type==='number') {
@@ -1019,6 +1079,7 @@
     root.addEventListener('click',e=>{
       e.stopPropagation()
       if (!e.isTrusted) return
+      if (route==='settings' && e.target.id==='revision-clear') return clearRevisionFilter()
       if(e.target.id==='glass-reset'){appearance.adjust(e.target);void appearance.saveGlass();return}
       const feedbackButton=e.target.closest?.('button[data-feedback]')
       if (feedbackButton && route==='feedback') {void feedback.perform(feedbackButton);return}
@@ -1028,6 +1089,7 @@
     },{signal})
     root.addEventListener('input',e=>{
       if (!e.isTrusted) return
+      if (route==='settings' && ['revision-query','revision-changed'].includes(e.target.id)) return filterRevisions()
       if(e.target.hasAttribute('data-glass-tune')){appearance.adjust(e.target);return}
       if (route==='feedback'){feedback.input(e.target);return}
       if (['swarm-size','swarm-nested'].includes(e.target.id)) updateOrder()
@@ -1043,7 +1105,7 @@
       if(e.target.matches('[data-bind]'))void act(e.target)
     },{signal})
     root.addEventListener('keydown',e=>{
-      if (!e.isTrusted || e.isComposing) return
+      if (!e.isTrusted || e.isComposing || (route==='settings' && e.keyCode===229)) return
       if(route==='feedback' && e.key==='Enter' && e.target.id==='feedback-code'){
         e.preventDefault();e.stopPropagation()
         if(!e.repeat)void feedback.perform($('feedback-query'))
@@ -1061,7 +1123,11 @@
       else if (paused && route && !locked)void render(route,state,true)
     },{signal})
     document.addEventListener('keydown',e=>{
-      if(!e.isTrusted || e.isComposing || $('confirm')?.open)return
+      if(!e.isTrusted || e.isComposing || (route==='settings' && e.keyCode===229) || $('confirm')?.open)return
+      if(e.key==='Escape' && route==='settings' && root.activeElement?.closest('#revision-list') &&
+         $('revision-filter')?.hidden===false && (e.repeat || clearRevisionFilter())){
+        e.preventDefault();e.stopImmediatePropagation();return
+      }
       if(e.key==='Escape'||(e.altKey&&e.key==='ArrowLeft')){e.preventDefault();e.stopImmediatePropagation();back()}
       else if((e.ctrlKey||e.metaKey)&&['n','k',','].includes(e.key.toLowerCase()))leave(false)
     },{signal,capture:true})

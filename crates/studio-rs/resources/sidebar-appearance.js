@@ -1,5 +1,5 @@
 // 仅在启动器创建的独立脚本环境中运行。无图或停用时不创建样式表、图片或对象地址。
-({send, storeGlass, css, get, mark, dark, syncRevision}) => {
+({send, storeGlass, css, get, mark, dark, syncRevision, filterRevisions}) => {
   const attr = 'data-codex-studio-glass'
   const prefix = 'data:image/jpeg;base64,'
   let current, active = false, pending = false, session = 0, watcher, cancelDecode
@@ -202,7 +202,7 @@
     if (!control) return
     get('appearance-settings').hidden = !active
     get('appearance-summary').hidden = !active
-    if (!active) return
+    if (!active) return filterRevisions?.()
     const {enabled, available, hasImage, error} = state
     control.checked = control.defaultChecked = enabled
     control.disabled = pending || stale
@@ -223,6 +223,7 @@
         : available ? '当前使用原版外观。打开开关可恢复已选图片。'
           : hasImage ? '之前的背景无法读取，请更换或移除。'
             : '选择本机 JPG、PNG 或 WebP 后启用，仅在浅色模式下显示。')
+    filterRevisions?.()
   }
   function release() {
     cancelDecode?.()
