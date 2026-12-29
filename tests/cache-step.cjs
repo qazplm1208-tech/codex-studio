@@ -22,10 +22,11 @@ if(has('non-desktop'))delete process.env.CODEX_STUDIO_DESKTOP
 else process.env.CODEX_STUDIO_DESKTOP='1'
 const sockets=new Set()
 const queue=[],tools=[],ends=[],warnings=[],frames=new Set(),errors=[],calls=new Set(),starts=[]
-const report={variant,ws,baseline,negative,http:0,websocket:0,warm:0,edits:0,tools:0,answers:0,cancelled:0,samples:[]}
+const report={variant,ws,baseline,negative,http:0,websocket:0,warm:0,warmChannels:[],edits:0,tools:0,answers:0,cancelled:0,samples:[]}
 let bridge,serverSeq=0,thread,turn,prev,stage='开始',n=0
-function accept(body,emit,end){
+function accept(body,emit,end,channel){
  if(body.generate===false){
+   if(ws)report.warmChannels.push(channel)
    const r={id:'local_warm_'+(++serverSeq),model:body.model,object:'response',created_at:Math.floor(Date.now()/1000),output:[]}
    emit({type:'response.created',response:{...r,status:'in_progress'}})
    emit({type:'response.completed',response:{...r,status:'completed',usage:{input_tokens:0,output_tokens:0,total_tokens:0}}})
@@ -34,7 +35,7 @@ function accept(body,emit,end){
  assert.ok(++n<96,'本机请求次数超限')
  const seq=++serverSeq
  let answered=false
- queue.push({seq,body,send(tool){
+ queue.push({seq,body,channel,send(tool){
    assert.ok(!answered,'禁止重复放行请求');answered=true
    reply({writeHead(){},end,write(line){
      const event=JSON.parse(line.split('\ndata: ')[1])
@@ -55,7 +56,7 @@ const server=http.createServer(async(req,res)=>{
 })
 if(ws)server.on('upgrade',(_,socket)=>sockets.add(socket))
 else server.on('upgrade',(_,socket)=>socket.end('HTTP/1.1 426 Upgrade Required\r\nConnection: close\r\nContent-Length: 0\r\n\r\n'))
-if(ws)websocket(server,(body,emit)=>{report.websocket++;accept(body,emit,()=>{})},frames,errors)
+if(ws)websocket(server,(body,emit,channel)=>{report.websocket++;accept(body,emit,()=>{},channel)},frames,errors)
 async function wait(predicate,name){
  const deadline=Date.now()+14000
  while(!predicate()&&!errors.length&&Date.now()<deadline)await delay(9)
@@ -113,7 +114,7 @@ async function next(expected,choice,tier=null,seq){
  const prefix=prior&&!delta?prior.input.every((item,i)=>JSON.stringify(item)===JSON.stringify(p.input[i])):null
  const record={stage,turn:starts.indexOf(turn)+1,model:p.model,tier:p.service_tier??null,pin:p.reasoning?.effort,level,
     delta,key,same,prefix,append:appended,items:p.input.length,bytes:Buffer.byteLength(JSON.stringify(p.input)),
-    extraMessages:suffix.filter(i=>i.type==='message').length,connections:sockets.size}
+    extraMessages:suffix.filter(i=>i.type==='message').length,connections:sockets.size,channel:x.channel}
  report.samples.push(record)
  assert.equal(record.model,expected,'模型不符')
  assert.equal(record.level,choice,'生效强度不符')
@@ -124,7 +125,10 @@ async function next(expected,choice,tier=null,seq){
    assert.ok(!suffix.some(i=>i.type==='additional_tools'),'已有轮次内不能替换工具表')
    if(ws){
      assert.ok(delta&&p.previous_response_id==='local_reader_'+prev.seq,'切换后未继续使用前一个响应')
-     assert.equal(sockets.size,prev.connections,'轮内重新建立了连接')
+     // 另一个线程可能在此刻完成独立预热。检查本轮两次采样实际收到帧的连接，
+     // 而不是整个回环服务器曾经接入过的连接数。即使总数不变也不能换到已有的另一条。
+     assert.ok(Number.isSafeInteger(x.channel)&&x.channel>0,'缺少接收此帧的连接标识')
+     assert.equal(x.channel,prev.channel,'轮内重新建立或切换了连接')
    }else assert.equal(prefix,true,'既有输入前缀被改写')
    const expectedEdits=level===prev.level?[]:[level]
    assert.deepEqual(appended,expectedEdits,'未按实际变更追加唯一配置项')
@@ -134,7 +138,7 @@ async function next(expected,choice,tier=null,seq){
    assert.equal(outputs.length,1,'上一步工具结果丢失或重复')
    assert.ok(JSON.stringify(outputs).includes('local-ok-'+seq),'工具结果内容不符')
  }
- x.connections=sockets.size;x.level=level;prev=x
+ x.level=level;prev=x
  return x
 }
 async function barrier(x){
@@ -253,10 +257,21 @@ async function modes(){
  await finish(x)
 }
 async function scope(){
- const other=await startThread()
+ const overlapWarm=ws&&has('overlap-warm')
+ let other=overlapWarm?null:await startThread()
  await start('跨会话',{...initial})
  let x=await next(a,'medium')
  let release=await barrier(x)
+ if(overlapWarm){
+   // 让新会话特意在旧会话等工具时预热，稳定重现「总连接数变化但旧会话未重连」。
+   const before=report.warmChannels.length
+   const prior=sockets.size
+   other=await startThread()
+   await wait(()=>report.warmChannels.length>before,'新会话的独立预热')
+   const channel=report.warmChannels.at(-1)
+   assert.ok(Number.isSafeInteger(channel)&&channel!==x.channel&&sockets.size>prior,'没有真正交错两条连接')
+   report.overlap={active:x.channel,prewarm:channel,before:prior,after:sockets.size}
+ }
  // 不应通过全局实验直接开放轮次改写；原生接口仍按旧设置拒绝。
  await assert.rejects(bridge.rpc('turn/settings/update',{threadId:thread,turnId:turn,effort:'high'}),
     e=>e.code===-32600&&e.message.includes('step_model_switching'))
@@ -357,7 +372,7 @@ async function run(){
 }
 
 run().catch(e=>{
- console.error(JSON.stringify({...report,stage,failed:String(e.message).split('\n')[0].slice(0,124),line:String(e.stack).match(/model-step\.cjs:(\d+)/)?.[1],warnings,passed:false}))
+ console.error(JSON.stringify({...report,stage,failed:String(e.message).split('\n')[0].slice(0,124),line:String(e.stack).match(/cache-step\.cjs:(\d+)/)?.[1],warnings,passed:false}))
  process.exitCode=1
 }).finally(async()=>{
  await stop();ctl.close()

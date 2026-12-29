@@ -84,6 +84,7 @@ function main(){
    test('cache-step',...variant)
    test('cache-step','--ws',...variant)
    test('cache-step','--menu','--ws',...variant)
+   if(args.includes('--stress'))test('cache-step','--menu','--ws','--overlap-warm',...variant)
    for(const flag of ['--ordinary','--alias','--disabled','--unsupported','--non-desktop']){
      test('cache-step','--ws',flag,...variant)
    }

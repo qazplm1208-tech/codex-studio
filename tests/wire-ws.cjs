@@ -1,6 +1,7 @@
 'use strict'
 const crypto=require('node:crypto'),assert=require('node:assert/strict')
 function websocket(server,reply,frames,errors,hint=''){
+let connectionId=0
 // 测试用标准 WebSocket 文本帧。上限 8 MiB，不接受非回环连接或任何外部请求。
 function send(socket,type,body){
  const bytes=Buffer.from(body),large=bytes.length>=126
@@ -10,6 +11,7 @@ function send(socket,type,body){
 }
 server.on('upgrade',(req,socket,head)=>{
  if(socket.remoteAddress!=='127.0.0.1'||!req.url.endsWith('/responses')){socket.destroy();return}
+ const channel=++connectionId
  frames.add(socket);socket.on('error',()=>{});socket.once('close',()=>frames.delete(socket))
  const accept=crypto.createHash('sha1').update(req.headers['sec-websocket-key']+'258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64')
  socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: '+accept+'\r\n'+(hint?'openai-model: '+hint+'\r\n':'')+'\r\n')
@@ -36,7 +38,7 @@ server.on('upgrade',(req,socket,head)=>{
       const text=Buffer.concat(segments).toString('utf8');segments=[]
       const body=JSON.parse(text)
       if(body.type!=='response.create')continue
-      reply(body,d=>send(socket,1,JSON.stringify(d)))
+      reply(body,d=>send(socket,1,JSON.stringify(d)),channel)
     }
    }catch(e){errors.push(e.name);socket.destroy()}
  })
