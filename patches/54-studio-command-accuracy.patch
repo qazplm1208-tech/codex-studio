@@ -1,0 +1,344 @@
+diff --git a/codex-rs/core/src/studio_edits/commands.rs b/codex-rs/core/src/studio_edits/commands.rs
+--- a/codex-rs/core/src/studio_edits/commands.rs
++++ b/codex-rs/core/src/studio_edits/commands.rs
+@@ -7,6 +7,8 @@
+     Read,
+     Check,
+     Unknown,
++    Console,
++    Directory(String),
+     Format(String),
+     Stop(&'static str, Option<String>),
+ }
+@@ -273,6 +275,57 @@
+     (rows, opaque || quote.is_some())
+ }
+
++// 不把 Node 的 -e 当作通用只读脚本。只接受无加载参数、无转义、无插值的单字符串输出；
++// 启动前仍要再排除环境中注入的 Node 选项。
++fn literal_console(words: &[String]) -> bool {
++    let [exe, flag, statement] = words else { return false };
++    if !matches!(exe.to_ascii_lowercase().as_str(),"node"|"node.exe") || flag != "-e" { return false; }
++    let Some(value) = statement.strip_prefix("console.log(")
++        .or_else(|| statement.strip_prefix("process.stdout.write("))
++        .and_then(|v| v.strip_suffix(')')) else { return false };
++    let Some(quote @ ('\'' | '"')) = value.chars().next() else { return false };
++    value.strip_prefix(quote).and_then(|s| s.strip_suffix(quote)).is_some_and(|s|
++        s.len() <= 512 && s.chars().all(|c| c.is_alphanumeric() || " _.,!?:-=，。！？".contains(c)))
++}
++
++fn directory_name(value: &str) -> bool {
++    value.len() <= 240 && value.split(['/', '\\']).all(|part| {
++        if part.is_empty() || part.starts_with([' ','.','-']) || part.ends_with([' ','.'])
++            || !part.chars().all(|c| c.is_alphanumeric() || " _-.".contains(c))
++        {
++            return false;
++        }
++        let base = part.split('.').next().unwrap_or_default().trim_end().to_ascii_lowercase();
++        !matches!(base.as_str(),"aux"|"con"|"nul"|"prn"|"edit-scope-v1"|"change-review-v1")
++            && !base.strip_prefix("com").or_else(||base.strip_prefix("lpt"))
++                .is_some_and(|n| !n.is_empty() && n.chars().all(char::is_numeric))
++    })
++}
++
++fn new_directory(words: &[String]) -> Option<String> {
++    let [verb, first, a, second, b] = words else { return None };
++    if !verb.eq_ignore_ascii_case("New-Item") { return None; }
++    let (kind,path) = match (first.to_ascii_lowercase().as_str(), second.to_ascii_lowercase().as_str()) {
++        ("-path","-itemtype") => (b,a),
++        ("-itemtype","-path") => (a,b),
++        _ => return None,
++    };
++    (kind.eq_ignore_ascii_case("Directory") && directory_name(path)).then(|| path.to_owned())
++}
++
++fn filter(words: &[String]) -> bool {
++    let [cmd, field, test, value] = words else { return false };
++    if !cmd.eq_ignore_ascii_case("Where-Object") || value.is_empty() || value.len() > 160 { return false; }
++    let test = test.to_ascii_lowercase();
++    match field.to_ascii_lowercase().as_str() {
++        "extension" | "name" => matches!(test.as_str(),"-eq"|"-ne") && !value.starts_with('-')
++            && value.chars().all(|c| c.is_alphanumeric() || " ._-".contains(c)),
++        "length" => matches!(test.as_str(),"-eq"|"-ne"|"-lt"|"-gt"|"-le"|"-ge")
++            && value.bytes().all(|c| c.is_ascii_digit()),
++        _ => false,
++    }
++}
++
+ fn analyze(script: &str, shell: ShellType, depth: u8) -> Effect {
+     if depth >= 4 || script.len() > 128 * 1024 || script.contains('\0') {
+         return Effect::Stop("命令嵌套过深、过长或包含无效内容，无法核验写入范围",None);
+@@ -296,10 +349,25 @@
+     let confirmed = parsed.is_some() || shell == ShellType::Cmd && !opaque;
+     let commands = parsed.as_ref().unwrap_or(&fallback);
+     if commands.is_empty() { return Effect::Unknown; }
++    // 只为顶层、完整、语法树与独立分词完全一致的 PowerShell 命令缩小误报范围。
++    let plain = depth == 0 && shell == ShellType::PowerShell && !opaque
++        && parsed.as_ref() == Some(&fallback)
++        && !script.contains(['\n','\r',';','&','<','>','#','\u{0060}','$','{','}']);
++    if plain && commands.len() == 1 && !script.contains('|') {
++        if let Some(path) = new_directory(&commands[0]) { return Effect::Directory(path); }
++        if literal_console(&commands[0]) { return Effect::Console; }
++    }
++    let file_filter = plain && commands.len() > 1 && !script.contains("||")
++        && script.matches('|').count() == commands.len()-1
++        && commands[0].first().is_some_and(|s| s.eq_ignore_ascii_case("Get-ChildItem"))
++        && commands[1..].iter().all(|v| v.first().is_some_and(|s|
++            matches!(s.to_ascii_lowercase().as_str(),"where-object"|"select-object"|"sort-object"|"measure-object")));
+     let what_if = commands.len() == 1 && shell == ShellType::PowerShell && confirmed
+         && script.trim_end().to_ascii_lowercase().ends_with(" -whatif");
+     let mut effect = Effect::Read;
+-    for words in commands {
++    for (index,words) in commands.iter().enumerate() {
++        // 仅当前段是字面比较；前后的命令仍逐段检查，任何写入都否决整条命令。
++        if file_filter && index > 0 && filter(words) { continue; }
+         match classify(words, depth, what_if) {
+             failure @ Effect::Stop(..) => return failure,
+             Effect::Format(file) => {
+@@ -390,4 +458,72 @@
+         assert_eq!(ps("prettier --write 'src/foo bar.ts'"),Effect::Format("src/foo bar.ts".into()));
+         assert_eq!(ps("python unverified.py"),Effect::Unknown);
+     }
+-}
++
++    #[test]
++    fn uncomplicated_comparisons_do_not_whitelist_the_pipeline() {
++        let read = "Get-ChildItem -LiteralPath 'src' -File | Where-Object Extension -eq '.txt' | Select-Object -ExpandProperty Name";
++        assert_eq!(ps(read),Effect::Read);
++        assert_eq!(ps("Get-ChildItem | Where-Object Name -eq 'git reset --hard'"),Effect::Read);
++        assert_eq!(ps("Get-ChildItem -File | Where-Object Length -gt 4"),Effect::Read);
++        for script in [
++            format!("Set-Content a b; {read}"),
++            format!("{read} | Add-Content x"),
++            format!("{read} > out.txt"),
++            "Get-ChildItem | Where-Object Name -eq 'git reset --hard' | Set-Content a".into(),
++        ] {
++            assert!(matches!(ps(&script),Effect::Stop(..)), "不能跳过相邻写入：{script}");
++        }
++        for script in ["Get-ChildItem | Where-Object { $_.Length -gt 0 }",
++            "Get-ChildItem | Where-Object Extension -eq $ext",
++            "Get-ChildItem | Where-Object Unknown -eq 'file'", "Get-ChildItem; Where-Object Name -eq 'x'"]
++        {
++            assert_ne!(ps(script),Effect::Read,"不能推断未知表达式：{script}");
++        }
++    }
++
++    #[test]
++    fn single_literal_output_does_not_cover_script_execution_or_redirects() {
++        for s in [r#"node -e "console.log('git reset --hard')""#,
++            r#"node -e "process.stdout.write('QA_LOCAL_STDOUT')""#,
++            r#"node.exe -e 'console.log("仅输出中文")'"#]
++        {
++            assert_eq!(ps(s),Effect::Console);
++        }
++        for s in [r#"node -e "console.log(100)""#,r#"node -e "console.log('$env:HOME')""#,
++            r#"node --require other.js -e "console.log('abc')""#,
++            r#"node -e "console.log('abc')" --import loader.js"#,
++            r#"node --loader ext.js -e "console.log('abc')""#,
++            r#"node -e "console.log('abc' + doWork())""#,
++            r#"node -e "console.log('abc')" | Select-Object -First 1"#,
++            r#"cmd /c node -e "console.log('abc')""#]
++        {
++            assert!(!matches!(ps(s),Effect::Read|Effect::Console),"不是单纯字面输出：{s}");
++        }
++        for s in [r#"node -e "process.stdout.write('ok');require('fs').writeFileSync('file','changed')""#,
++            r#"node -e "console.log('1')" > file.txt"#,r#"node -e "console.log('ok')";git clean -fd"#]
++        {
++            assert!(matches!(ps(s),Effect::Stop(..)),"写入没有被拒绝：{s}");
++        }
++    }
++
++    #[test]
++    fn new_directory_requires_one_unambiguous_leaf_and_no_force_flag() {
++        assert_eq!(ps("New-Item -ItemType Directory -Path 'build-smoke'"),Effect::Directory("build-smoke".into()));
++        assert_eq!(ps("New-Item -Path 'build/输出 单元' -ItemType Directory"),Effect::Directory("build/输出 单元".into()));
++        for s in ["New-Item -ItemType File -Path existing.txt -Force",
++            "New-Item -ItemType Directory -Force -Path existing",
++            "New-Item -ItemType Directory -Path 'a','b'",
++            "New-Item -ItemType Directory -Path $folder", "New-Item -ItemType Directory -Path 'outer/*'",
++            "New-Item -ItemType Directory -Path a -Value b", "ni -ItemType Directory -Path build",
++            "New-Item -ItemType Directory -Path a; New-Item -ItemType Directory -Path b",
++            "pwsh -Command 'New-Item -ItemType Directory -Path output'"]
++        {
++            assert!(matches!(ps(s),Effect::Stop(..)),"不应承认目录操作：{s}");
++        }
++        for path in ["../parent","C:/other","dir//leaf","build/../x","build/.git","build/con.txt",
++            "D:relative","/abs","..","folder/","UNC~1/file","x/lpt8","a/OUT.","a/COM¹","change-review-v1"]
++        {
++            assert!(!directory_name(path),"{path}");
++        }
++    }
++}
+diff --git a/codex-rs/core/src/studio_edits/progress.rs b/codex-rs/core/src/studio_edits/progress.rs
+--- a/codex-rs/core/src/studio_edits/progress.rs
++++ b/codex-rs/core/src/studio_edits/progress.rs
+@@ -220,7 +220,7 @@
+     if prepared.turn_environment.environment().is_remote() { return None; }
+     let effect = commands::inspect(&prepared.hook_command,prepared.resolved.shell.shell.shell_type);
+     let op = match effect {
+-        commands::Effect::Read => "read",
++        commands::Effect::Read | commands::Effect::Console => "read",
+         commands::Effect::Check => "check",
+         _ => return None,
+     };
+diff --git a/codex-rs/core/src/tools/runtimes/unified_exec.rs b/codex-rs/core/src/tools/runtimes/unified_exec.rs
+--- a/codex-rs/core/src/tools/runtimes/unified_exec.rs
++++ b/codex-rs/core/src/tools/runtimes/unified_exec.rs
+@@ -616,6 +616,9 @@
+             ));
+         };
+         let options = unified_exec_options(attempt.network_denial_cancellation_token.clone());
++        // 只取是否存在 Node 启动选项，不记录选项正文，也不改写进程环境。
++        let node_options = crate::studio_swarm::enabled()
++            && env.iter().any(|(k,v)| k.eq_ignore_ascii_case("NODE_OPTIONS") && !v.trim().is_empty());
+         let request = if executor_managed {
+             attempt
+                 .env_for_exec_server(
+@@ -650,7 +653,7 @@
+         if prepared.completion_timeout.is_none() && ctx.cancellation_token.is_cancelled() {
+             return Err(ToolError::Codex(CodexErr::TurnAborted));
+         }
+-        crate::studio_edits::command(&ctx.session, &ctx.step_context.turn, prepared, Some(attempt))
++        crate::studio_edits::command(&ctx.session, &ctx.step_context.turn, prepared, Some((attempt,node_options)))
+             .await
+             .map_err(ToolError::Rejected)?;
+         let process = self
+diff --git a/codex-rs/core/src/studio_edits.rs b/codex-rs/core/src/studio_edits.rs
+--- a/codex-rs/core/src/studio_edits.rs
++++ b/codex-rs/core/src/studio_edits.rs
+@@ -512,7 +512,69 @@
+         Effect::Unknown => Err(shell_block("无法核实这条命令是否会写出限定范围，请分开执行纯读取、检查或定点补丁", None)),
+         Effect::Stop(reason, path) => Err(shell_block(reason, path.as_deref())),
+         Effect::Format(file) => Err(shell_block("交互输入不能确认格式化目标，请单独提交命令", Some(&file))),
+-    }
++        Effect::Directory(file) => Err(shell_block("不能通过交互输入核验新目录，请单独提交命令", Some(&file))),
++        Effect::Console => Err(shell_block("交互输入不能确认执行程序，请单独提交输出命令", None)),
++    }
++}
++
++async fn missing_directory(
++    fs: &dyn codex_exec_server::ExecutorFileSystem,
++    sandbox: Option<&codex_exec_server::FileSystemSandboxContext>,
++    root: &str, uri: &PathUri,
++) -> Result<(), String> {
++    let path = spelling(root,&uri.inferred_native_path_string())
++        .ok_or_else(|| shell_block("目录不在当前项目内",None))?;
++    let denied = |why: &str| shell_block(why,Some(&path));
++    let parent = uri.parent().ok_or_else(|| denied("无法定位新目录的父级"))?;
++    let options = codex_exec_server::GetMetadataOptions { follow_symlinks: false };
++    if !fs.get_metadata(&parent,options,sandbox).await.is_ok_and(|m| m.is_directory && !m.is_symlink) {
++        return Err(denied("只能在已核实的普通目录下新建一级目录"));
++    }
++    match fs.get_metadata(uri,options,sandbox).await {
++        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
++        _ => return Err(denied("目标已存在或无法在原权限内确认其不存在")),
++    }
++    links::check(root,uri,false)
++}
++
++// 新建目录不是只读操作。只让原终端在既有权限内创建单个、没有旧文件或别名的叶目录。
++async fn directory(
++    state: &State, prepared: &crate::tools::handlers::unified_exec::preparation::PreparedExecCommand,
++    file: &str, attempt: Option<&SandboxAttempt<'_>>,
++) -> Result<(), String> {
++    let denied = |why: &str| shell_block(why,Some(file));
++    if state.scope.restricted() || review::mode(state)?.active() {
++        return Err(denied("本轮已限制范围或开启改动审查，不能直接新建目录"));
++    }
++    let env = &prepared.turn_environment;
++    if env.environment().is_remote() || prepared.tty {
++        return Err(denied("只能核实非交互的本地新目录"));
++    }
++    let cwd = prepared.cwd.inferred_native_path_string();
++    if normalized(&cwd) != state.root && relative(&state.root,&cwd).is_none() {
++        return Err(denied("命令工作目录不在当前项目内"));
++    }
++    let uri = prepared.cwd.join(file).map_err(|_| denied("无法核实新目录路径"))?;
++    let key = relative(&state.root,&uri.inferred_native_path_string())
++        .ok_or_else(|| denied("新目录不在当前项目内"))?;
++    if key.split('/').any(|p| matches!(p, ".git" | "edit-scope-v1" | gate::DIRECTORY))
++        || state.seen.contains_key(&key) || state.external.contains(&key) || state.written.contains_key(&key)
++    {
++        return Err(denied("该路径有原文件记录或属于内部状态"));
++    }
++    let fs = env.environment().get_filesystem();
++    let sandbox = env.sandbox_context(None);
++    missing_directory(fs.as_ref(),Some(&sandbox),&state.root,&uri).await?;
++    if let Some(attempt) = attempt {
++        let versions = repository::inspect(attempt,std::slice::from_ref(&uri),&state.root).await
++            .map_err(|_| denied("无法核实新目录对应的 Git 记录"))?;
++        if versions.get(&uri).is_some_and(Revision::was_present) {
++            return Err(denied("目录位置原有 Git 文件，不能替换已删除的文件"));
++        }
++        if review::mode(state)?.active() { return Err(denied("会话已切换为审查模式")); }
++        links::check(&state.root,&uri,false)?;
++    }
++    Ok(())
+ }
+
+ // 调用方先处理真正的内置补丁。这里检查钩子最终选定的原始命令，不解读引擎为
+@@ -521,7 +583,7 @@
+     session: &Session,
+     turn: &TurnContext,
+     prepared: &crate::tools::handlers::unified_exec::preparation::PreparedExecCommand,
+-    attempt: Option<&SandboxAttempt<'_>>,
++    launch: Option<(&SandboxAttempt<'_>, bool)>,
+ ) -> Result<(), String> {
+     use commands::Effect;
+     if !crate::studio_swarm::enabled() { return Ok(()); }
+@@ -529,6 +591,18 @@
+     if matches!(effect, Effect::Read | Effect::Check) { return Ok(()); }
+     let Some(mut state) = lock(session, turn).await? else { return Ok(()) };
+     if !state.commands { return Ok(()); }
++    if effect == Effect::Console {
++        if prepared.tty || prepared.turn_environment.environment().is_remote()
++            || launch.is_some_and(|(_, node_options)| node_options)
++        {
++            return Err(shell_block("无法确认是本地、非交互且无额外启动选项的字面输出",None));
++        }
++        return Ok(());
++    }
++    let attempt = launch.map(|(attempt,_)| attempt);
++    if let Effect::Directory(file) = effect {
++        return directory(&state,prepared,&file,attempt).await;
++    }
+     let Effect::Format(file) = effect else { return command_policy(&state, effect) };
+     let denied = |why: &str| shell_block(why, Some(&file));
+     if review::mode(&state)?.active() {
+@@ -598,3 +672,36 @@
+     let effect = commands::inspect(input, crate::shell::ShellType::PowerShell);
+     command_policy(&state, effect)
+ }
++
++#[cfg(test)]
++mod directory_tests {
++    use super::*;
++
++    #[tokio::test]
++    async fn a_new_directory_must_not_replace_or_follow_existing_items() {
++        let temp = tempfile::tempdir().unwrap();
++        let root = temp.path().join("测试项目");
++        let parent = root.join("build");
++        std::fs::create_dir_all(&parent).unwrap();
++        let old = parent.join("untouched.txt");
++        std::fs::write(&old,"用户内容").unwrap();
++        let key = normalized(root.to_str().unwrap());
++        let fs = codex_exec_server::LOCAL_FS.as_ref();
++        let uri = |path: &std::path::Path| PathUri::from_host_native_path(path).unwrap();
++        let leaf = parent.join("新目录");
++        assert!(missing_directory(fs,None,&key,&uri(&leaf)).await.is_ok());
++        assert!(!leaf.exists(), "预检不得自行创建项目目录");
++        for item in [&parent,&old,&root.join("missing/leaf"),&temp.path().join("sibling")] {
++            assert!(missing_directory(fs,None,&key,&uri(item)).await.is_err());
++        }
++        #[cfg(windows)]
++        {
++            let alias = root.join("linked");
++            if std::os::windows::fs::symlink_dir(&parent,&alias).is_ok() {
++                assert!(missing_directory(fs,None,&key,&uri(&alias.join("child"))).await.is_err());
++                std::fs::remove_dir(alias).unwrap();
++            }
++        }
++        assert_eq!(std::fs::read_to_string(&old).unwrap(),"用户内容");
++    }
++}
