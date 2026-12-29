@@ -35,8 +35,9 @@ assert.equal(effects.F06,'下次打开 Studio 页时生效。')
 assert.equal(defaults.B07,true)
 assert.equal(defaults.B09,true)
 assert.equal(defaults.B10,true)
-assert.equal(Object.keys(defaults).length,34)
-const added={F07:'分项回退筛选',B22:'后台网页临时目录回收',B23:'归档余量利用',B24:'连续阅读去重',B25:'中文读取乱码校正'}
+assert.equal(Object.keys(defaults).length,36)
+assert.equal(list().conditions,undefined,'页面专用条件不向外部命令行公开')
+const added={F07:'分项回退筛选',F08:'分项依赖提示',B22:'后台网页临时目录回收',B23:'归档余量利用',B24:'连续阅读去重',B25:'中文读取乱码校正',B26:'工作区连续翻页去重'}
 for(const [id,title] of Object.entries(added)){
  const item=list().items.find(x=>x.id===id)
  assert.equal(item.title,title)
@@ -47,11 +48,13 @@ for(const [id,title] of Object.entries(added)){
  assert.deepEqual(state(run(['on',id])),defaults)
 }
 assert.match(effects.F07,/立即生效/)
+assert.match(effects.F08,/立即生效/)
 assert.match(effects.B22,/下次打开独立后台网页/)
 assert.match(effects.B23,/下次归档/)
 assert.match(effects.B24,/下次读取/)
 for(const id of ['B23','B24','B25'])assert.match(effects[id],/B17/)
 assert.match(effects.B25,/归档/)
+assert.match(effects.B26,/B03、B24 独立/)
 assert.match(list().items.find(x=>x.id==='F07').description,/齿轮按钮上按 Enter 定位/)
 const cleanup=list().items.find(item=>item.id==='B21')
 assert.equal(cleanup.title,'项目内工作与收尾')

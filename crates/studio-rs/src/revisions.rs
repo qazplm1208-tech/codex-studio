@@ -170,6 +170,13 @@ const CATALOG: &[Entry] = &[
         restart: false,
     },
     Entry {
+        id: "B26",
+        default_on: true,
+        title: "工作区连续翻页去重",
+        description: "同一轮分段阅读工作区文件时，只复用仍能核对的重叠行。保留新行、变化和明确要求的全文。",
+        restart: false,
+    },
+    Entry {
         id: "B03",
         default_on: true,
         title: "工作区原页复用",
@@ -262,6 +269,14 @@ const CATALOG: &[Entry] = &[
         description: "按编号或关键词筛选，也可只看非默认项。设置页打开后，在齿轮按钮上按 Enter 定位搜索框；关闭后定位本开关。",
         restart: false,
     },
+    #[cfg(feature = "storage")]
+    Entry {
+        id: "F08",
+        default_on: true,
+        title: "分项依赖提示",
+        description: "已打开的功能受其他设置限制时，说明原因并可定位相关开关。不会代你更改设置。",
+        restart: false,
+    },
 ];
 
 fn entry(id: &str) -> Res<&'static Entry> {
@@ -295,6 +310,7 @@ fn effect(item: &Entry) -> &'static str {
         "V01" | "V02" | "V03" | "F04" => "仅用于浅色窗口。",
         "F05" | "F06" => "下次打开 Studio 页时生效。",
         "F07" => "当前窗口保存后立即生效，其他窗口下次打开设置时生效。",
+        "F08" => "当前窗口保存后立即生效，其他窗口下次打开设置时生效。",
         "B03" => "从下一次读取生效，已发送的内容不改写。",
         "B04" => "下一次压缩、新会话或重新打开会话后生效。",
         "B05" => "下一次任务生效。",
@@ -314,6 +330,7 @@ fn effect(item: &Entry) -> &'static str {
         "B23" => "需开启 B17。下次归档新结果时生效。关闭后，超出容量的整批新结果保留全文。",
         "B24" => "需开启 B17、归档和去重。下次读取生效，已发结果和原文回读不变。",
         "B25" => "需开启 B17 和归档。下次执行读取命令时生效，不改变系统或终端编码。",
+        "B26" => "需启用工作区阅读、去重和混合或入站归档模式。下次读取生效，与 B03、B24 独立。",
         _ => "下次打开相关页面时生效。",
     }
 }
@@ -332,6 +349,21 @@ fn describe(_ctx: &App, all: &V) -> Res<V> {
 }
 pub fn list(ctx: &App) -> Res<V> {
     describe(ctx, &settings::original(ctx)?)
+}
+// 仅设置页需要隐藏配置的生效条件。与分项状态只取同一份快照，不输出原配置或额外权限。
+pub(crate) fn page_data(ctx: &App) -> Res<V> {
+    let all = settings::original(ctx)?;
+    let mut data = describe(ctx, &all)?;
+    let mode = all["mode"].as_str();
+    data["conditions"] = json!({
+        "archive": all["mode"] != "off",
+        "ingress": all.get("mode").is_none() || matches!(mode, Some("hybrid" | "penro")),
+        "explicitMode": matches!(mode, Some("hybrid" | "penro" | "classic" | "off")),
+        "midTurn": all.get("midTurn").is_none_or(|v| v == true),
+        // 引擎需要用量记录被明确开启。普通控件兼容缺省值，不是写入成功的证据。
+        "usageRecorded": all["usageStats"] == true
+    });
+    Ok(data)
 }
 pub(crate) fn assign(all: &mut V, id: &str, on: bool) -> Res<()> {
     let item = entry(id)?;
@@ -434,6 +466,33 @@ mod tests {
     }
     #[test]
     #[cfg(feature = "storage")]
+    fn page_conditions_are_private_and_never_enable_missing_recording() {
+        let (_temp, app) = fixture();
+        for (raw, archive, ingress, explicit, mid_turn, usage) in [
+            (json!({}), true, true, false, true, false),
+            (json!({"mode":"hybrid","midTurn":false,"usageStats":true}), true, true, true, false, true),
+            (json!({"mode":"penro","usageStats":false}), true, true, true, true, false),
+            (json!({"mode":"off"}), false, false, true, true, false),
+            (json!({"mode":"classic"}), true, false, true, true, false),
+            (json!({"mode":null,"usageStats":"true","midTurn":null}), true, false, false, false, false),
+        ] {
+            let mut input = raw;
+            input["other"] = json!("测试数据不得进入设置页");
+            fs::write(app.prefs(), input.to_string()).unwrap();
+            let shown = page_data(&app).unwrap();
+            assert_eq!(shown["conditions"], json!({
+                "archive":archive, "ingress":ingress, "explicitMode":explicit,
+                "midTurn":mid_turn, "usageRecorded":usage
+            }));
+            assert!(!shown.to_string().contains("测试数据不得进入设置页"));
+            assert!(list(&app).unwrap().get("conditions").is_none());
+            assert!(change(&app, "F08", false).unwrap().get("conditions").is_none());
+            change(&app, "F08", true).unwrap();
+            assert_eq!(settings::original(&app).unwrap(), input);
+        }
+    }
+    #[test]
+    #[cfg(feature = "storage")]
     fn settings_updates_keep_confirmation_and_return_the_feedback_entry_locally() {
         let (_temp, app) = fixture();
         let update = |id: &str, enabled: bool| {
@@ -451,11 +510,11 @@ mod tests {
         assert_eq!(update("F03", false)["feedbackEntry"], "");
         let shown = update("F03", true);
         assert_eq!(shown["feedbackEntry"], crate::page::feedback_entry(false));
-        assert_eq!(shown["items"].as_array().unwrap().len(), 34);
+        assert_eq!(shown["items"].as_array().unwrap().len(), 36);
         let html = controls();
         for id in [
             "B14", "B15", "B16", "B17", "B18", "B19", "B20", "B21", "B22", "B23", "B24",
-            "B25", "F07",
+            "B25", "B26", "F07", "F08",
         ] {
             assert_eq!(html.matches(&format!(r#"id="revision-{id}""#)).count(), 1);
             assert!(html.contains(&format!("{id} · {}", entry(id).unwrap().title)));
