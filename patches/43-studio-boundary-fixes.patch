@@ -1,0 +1,635 @@
+diff --git a/codex-rs/core/src/studio_edits.rs b/codex-rs/core/src/studio_edits.rs
+--- a/codex-rs/core/src/studio_edits.rs
++++ b/codex-rs/core/src/studio_edits.rs
+@@ -5,6 +5,7 @@
+ mod scope;
+ mod store;
+ mod commands;
++mod links;
+
+ use crate::session::TurnInput;
+ use crate::session::session::Session;
+@@ -28,6 +29,8 @@
+     hash: Option<Stamp>,
+     revision: Option<Revision>,
+     protected: Protected,
++    // 只沿真实的新增和随后同源的更新传递，不从“本轮改过”推断“本轮所有”。
++    created_in: Option<String>,
+ }
+
+ #[derive(Default)]
+@@ -204,6 +207,7 @@
+ pub(crate) struct Lease {
+     state: OwnedMutexGuard<State>,
+     pending: HashMap<PathUri, (String, Written)>,
++    local: bool,
+ }
+
+ // 写锁只覆盖最终检查和真实文件操作，不在请求用户批准期间持有。授权、Git 状态、
+@@ -246,7 +250,9 @@
+             return Err(reject("在上次读取或写入后已被外部修改，请先用 studio_read 重读"));
+         }
+         let prior = state.written.get(&key)
+-            .filter(|w| w.hash == before && w.revision.as_ref() == revision);
++            .filter(|w| !state.external.contains(&key)
++                && w.hash == before && w.revision.as_ref() == revision);
++        let mut created_in = prior.and_then(|w| w.created_in.clone());
+         let protected = match (prior, original, revision) {
+             (Some(known), _, _) => known.protected.clone(),
+             (_, Some(text), Some(git)) => git.protect(attempt, text).await
+@@ -260,11 +266,16 @@
+                 if !allow && prior.is_none() && revision.is_some_and(Revision::was_present) {
+                     return Err(existing(0));
+                 }
++                if !revision.is_some_and(Revision::was_present)
++                    && !state.written.contains_key(&key) && !state.external.contains(&key)
++                {
++                    created_in = Some(state.turn.clone());
++                }
+                 (Some(stamp(content, false)), Protected::clean(content))
+             }
+             ApplyPatchFileChange::Delete { .. } => {
+                 if !allow && protected.dirty() { return Err(existing(0)); }
+-                if prior.is_none() && !state.permit.remove.contains(&key) {
++                if created_in.as_deref() != Some(state.turn.as_str()) && !state.permit.remove.contains(&key) {
+                     return Err(reject(&format!("删除已有文件需要用户明确说“允许删除 {key}”")));
+                 }
+                 (None, Protected::clean(""))
+@@ -290,6 +301,7 @@
+                     }
+                     pending.insert(dest.clone(), (target, Written {
+                         hash, revision: versions.get(dest).cloned(), protected: mask,
++                        created_in: created_in.take(),
+                     }));
+                     (None, Protected::clean(""))
+                 } else {
+@@ -297,15 +309,21 @@
+                 }
+             }
+         };
+-        pending.insert(uri.clone(), (key, Written { hash, protected, revision: revision.cloned() }));
++        pending.insert(uri.clone(), (key, Written { hash, protected, revision: revision.cloned(), created_in }));
+     }
+     if ctx.cancellation_token.is_cancelled() {
+         return Err(ToolError::Rejected("改动保护：本次改动已取消，未执行写入。".into()));
+     }
+-    Ok(Some(Lease { state, pending }))
++    Ok(Some(Lease { state, pending, local: !req.turn_environment.environment().is_remote() }))
+ }
+
+ impl Lease {
++    pub(crate) fn check_path(&self, path: &PathUri, existing: bool) -> Result<(), String> {
++        // 远端路径绝不在本机解析，仍由原执行器的沙盒和不跟随链接规则决定。
++        if !self.local { return Ok(()); }
++        links::check(&self.state.root, path, existing)
++    }
++
+     // 仅承认原执行器明确报告的已提交项。磁盘错误、取消等无法确认的结果不扩展自有范围。
+     pub(crate) fn complete(mut self, delta: &AppliedPatchDelta) {
+         if !delta.is_exact() { return; }
+@@ -387,6 +405,7 @@
+     }
+     let current = fs.read_file_text(&uri, codex_exec_server::ReadFileOptions { follow_symlinks:false },
+         Some(&sandbox)).await.map_err(|_| denied("无法安全读取格式化目标"))?;
++    links::check(&state.root, &uri, true)?;
+     let hash = stamp(&current, false);
+     if state.seen.get(&key).is_some_and(|old| old != &hash) {
+         return Err(denied("读取后已有外部变化，请先重读并保留原有内容"));
+@@ -407,6 +426,7 @@
+         return Err(denied("不能用格式化许可覆盖已有编辑，请改用保留原行的局部补丁"));
+     }
+     // 启动后即可能写回；超时或启动状态不确定时不把单次许可留给下一条命令。
++    links::check(&state.root, &uri, true)?;
+     state.permit.format.remove(&key);
+     state.permit.dirty.remove(&key);
+     Ok(())
+diff --git a/codex-rs/core/src/studio_edits/scope.rs b/codex-rs/core/src/studio_edits/scope.rs
+--- a/codex-rs/core/src/studio_edits/scope.rs
++++ b/codex-rs/core/src/studio_edits/scope.rs
+@@ -54,9 +54,22 @@
+     Some(text.to_owned())
+ }
+
++// “只改这个按钮”“不要动其他逻辑”是内容约束，不是两个无后缀文件名。
++// 非常规文件名可明确包在反引号中。无法解读的显式路径列表仍不能放开。
++fn path_like(s: &str) -> bool {
++    let s = s.trim();
++    s.contains(['/', '\\', '\u{0060}'])
++        || s.rsplit_once('.').is_some_and(|(_, ext)| !ext.is_empty())
++        || matches!(s.to_ascii_lowercase().as_str(),
++            "readme" | "license" | "licence" | "makefile" | "dockerfile" | "containerfile"
++            | "gemfile" | "rakefile" | "justfile" | "procfile" | "changelog" | "notice"
++            | "authors" | "copying" | "contributing" | "jenkinsfile" | "cmakelists")
++}
++
+ impl Target {
+     fn parse(root: &str, raw: &str) -> Option<Self> {
+         let raw = raw.trim();
++        if !path_like(raw) { return None; }
+         let value = if let Some(s) = raw.strip_prefix('\u{0060}') {
+             s.strip_suffix('\u{0060}')?
+         } else {
+@@ -167,10 +180,15 @@
+                 }
+                 let only = strip(part,&["只修改", "只能修改", "只能改", "仅修改", "只改", "仅改"]);
+                 let deny = strip(part,&["不要修改", "不要改动", "不要改", "不要动", "禁止修改",
+-                    "禁止改动", "禁止改", "不得修改", "不能修改", "不能改", "不许修改", "不许改"]);
++                    "禁止改动", "禁止改", "不得修改", "不能修改", "不能改", "不许修改", "不许改", "不改", "别动"]);
+                 let Some(tail) = only.or(deny) else { continue };
++                let explicit = tail.is_empty() || path_like(tail) || tail.contains(['*', '?', '、'])
++                    || part.strip_suffix(tail).is_some_and(|p| p.trim_end().ends_with([':', '：']))
++                    || tail.starts_with("文件：") || tail.starts_with("目录：");
++                if !explicit { continue; }
++                let tail = strip(tail,&["文件：","目录：","文件:","目录:"]).unwrap_or(tail);
+                 let mut paths = targets(root, tail);
+-                while i < words.len() && words[i].contains(['.', '/', '\\', '\u{0060}'])
++                while i < words.len() && path_like(words[i])
+                     && !words[i].starts_with(['禁','不','只','仅','请','勿'])
+                 {
+                     let Some(extra) = targets(root, words[i]) else { break };
+@@ -182,7 +200,7 @@
+                     out.rules.push(Rule::Only(paths.unwrap_or_default()));
+                 } else if let Some(paths) = paths {
+                     out.rules.push(Rule::Deny(paths));
+-                } else if tail.contains(['.', '/', '\\', '\u{0060}', '*']) {
++                } else {
+                     out.rules.push(Rule::Only(Vec::new()));
+                 }
+             }
+@@ -262,6 +280,17 @@
+
+     #[test]
+     fn ordinary_tasks_stay_open_but_ambiguous_lists_do_not() {
++        for sentence in ["只改这个按钮", "只改颜色，不改布局", "不要动其他逻辑。",
++            "只改这个按钮，不要动其他逻辑。", "只改必要的部分，不要修改其他模块"] {
++            let mut s = Scope::default();
++            set(&mut s, sentence);
++            assert!(!s.restricted(), "内容描述不是文件名：{sentence}");
++        }
++        for name in ["README", "Dockerfile", "\u{0060}无后缀文件\u{0060}", "src/"] {
++            let mut s = Scope::default();
++            set(&mut s, &format!("只改 {name}"));
++            assert!(s.restricted() && !s.allows("other/other.rs"));
++        }
+         for deny in ["不要动", "不要改", "禁止改", "禁止修改", "不能修改"] {
+             let mut s = Scope::default();
+             set(&mut s, "请在设置页加一个按钮和对应测试");
+@@ -269,7 +298,7 @@
+             set(&mut s, &format!("{deny}：src/a.rs"));
+             assert!(!s.allows("src/a.rs") && s.allows("src/b.rs"));
+         }
+-        for text in ["只改 src/*.rs", "只改 src/a.rs、../外部.rs", "只改", "先只读，不要改代码"] {
++        for text in ["只改 src/*.rs", "只改 src/a.rs、../外部.rs", "仅修改：不明确", "只改", "先只读，不要改代码"] {
+             let mut s = Scope::default();
+             set(&mut s, text);
+             assert!(s.restricted() && !s.allows("src/a.rs"), "歧义不能放行：{text}");
+diff --git a/codex-rs/core/src/studio_edits/repository.rs b/codex-rs/core/src/studio_edits/repository.rs
+--- a/codex-rs/core/src/studio_edits/repository.rs
++++ b/codex-rs/core/src/studio_edits/repository.rs
+@@ -13,7 +13,7 @@
+
+ #[derive(Clone, PartialEq, Eq, Debug)]
+ pub(super) struct Revision {
+-    root: PathBuf,
++    cwd: PathBuf,
+     head: Option<String>,
+     index: Option<String>,
+ }
+@@ -124,40 +124,70 @@
+     Ok(())
+ }
+
++// 仓库本身可能高于选定工作区。从子项目内核验，不能为了查父仓把进程 cwd 向上挪。
++// HEAD 中的树足以证明子项目归属；新建且仅暂存的目录只查索引是否有项，不获取其他名称。
++async fn tracked_project(
++    attempt: &SandboxAttempt<'_>, cwd: &Path, root: &Path, head: &str,
++) -> Result<bool, ()> {
++    if cwd == root { return Ok(true); }
++    let project = cwd.strip_prefix(root).map_err(|_| ())?
++        .to_str().ok_or(())?.replace('\\', "/");
++    if !head.is_empty() {
++        let tree = run(attempt, cwd, &["ls-tree", "--full-tree", "-d", "-z", head, "--", &project], false).await?;
++        if !tree.is_empty() {
++            let (meta, name) = tree.strip_suffix('\0').and_then(|s| s.split_once('\t')).ok_or(())?;
++            if name != project || !meta.strip_prefix("040000 tree ").is_some_and(valid_oid) {
++                return Err(());
++            }
++            return Ok(true);
++        }
++    }
++    let index = run(attempt, cwd, &["ls-files", "--cached", "--format=x", "-z", "--", "."], false).await?;
++    Ok(!index.is_empty())
++}
++
++fn working_dir(root: &Path, file: &Path, project: &str) -> Result<PathBuf, ()> {
++    let key = super::scope::normalized(root.to_str().ok_or(())?);
++    if key == project || super::scope::relative(project, &key).is_some() {
++        return Ok(root.to_owned());
++    }
++    file.ancestors().skip(1)
++        .find(|dir| dir.to_str().is_some_and(|p| super::scope::normalized(p) == project))
++        .filter(|dir| dir.starts_with(root)).map(Path::to_owned).ok_or(())
++}
++
+ // 按仓库批量查索引，只按命令行长度分段，不按文件数量拒绝整批。
+ pub(super) async fn inspect(
+     attempt: &SandboxAttempt<'_>, paths: &[PathUri], project: &str,
+ ) -> Result<HashMap<PathUri, Revision>, ()> {
+-    let mut groups: HashMap<PathBuf, Vec<(String, PathUri)>> = HashMap::new();
++    let mut groups: HashMap<(PathBuf, PathBuf), Vec<(String, String, PathUri)>> = HashMap::new();
+     for path in paths {
+         let native = path.to_abs_path().map_err(|_| ())?;
+         let Some(root) = codex_git_utils::get_git_repo_root(native.as_path().parent().ok_or(())?) else {
+             continue;
+         };
+-        // 不把选定项目外层（例如试验槽所在的宿主仓库）当成这份用户输入的 Git。
+-        let root_key = super::scope::normalized(root.to_str().ok_or(())?);
+-        if root_key != project && super::scope::relative(project, &root_key).is_none() {
+-            continue;
+-        }
++        let cwd = working_dir(&root, native.as_path(), project)?;
+         let name = native.as_path().strip_prefix(&root).map_err(|_| ())?
+             .to_str().ok_or(())?.replace('\\', "/");
+-        groups.entry(root).or_default().push((name, path.clone()));
++        let spec = native.as_path().strip_prefix(&cwd).map_err(|_| ())?
++            .to_str().ok_or(())?.replace('\\', "/");
++        groups.entry((root,cwd)).or_default().push((name, spec, path.clone()));
+     }
+     let mut records = HashMap::new();
+-    for (root, group) in groups {
+-        let head = run(attempt, &root, &["rev-parse", "--verify", "--quiet", "HEAD"], true).await?;
++    for ((root, cwd), group) in groups {
++        let head = run(attempt, &cwd, &["rev-parse", "--verify", "--quiet", "HEAD"], true).await?;
+         let head = head.trim();
+         if !head.is_empty() && !valid_oid(head) { return Err(()); }
+         let mut names = HashMap::new();
+-        for (name, path) in &group {
++        for (name, _, path) in &group {
+             if names.insert(name.to_ascii_lowercase(), path.clone()).is_some() { return Err(()); }
+-            records.insert(path.clone(), Revision { root: root.clone(), head: None, index: None });
++            records.insert(path.clone(), Revision { cwd: cwd.clone(), head: None, index: None });
+         }
+         let mut files = group.iter().peekable();
+         while files.peek().is_some() {
+             let mut batch = Vec::new();
+             let mut len = 0;
+-            while let Some((name, _)) = files.peek() {
++            while let Some((_, name, _)) = files.peek() {
+                 if len + name.len() + 3 > 12_000 { break; }
+                 batch.push(name.as_str());
+                 len += name.len() + 3;
+@@ -166,14 +196,20 @@
+             if batch.is_empty() { return Err(()); }
+             let mut argv = vec!["ls-files", "--stage", "--full-name", "-z", "--"];
+             argv.extend_from_slice(&batch);
+-            let text = run(attempt, &root, &argv, false).await?;
++            let text = run(attempt, &cwd, &argv, false).await?;
+             parse_entries(&text, true, &names, &mut records)?;
+             if !head.is_empty() {
+-                let mut argv = vec!["ls-tree", "--full-tree", "-z", head, "--"];
++                let mut argv = vec!["ls-tree", "--full-name", "-z", head, "--"];
+                 argv.extend_from_slice(&batch);
+-                let text = run(attempt, &root, &argv, false).await?;
++                let text = run(attempt, &cwd, &argv, false).await?;
+                 parse_entries(&text, false, &names, &mut records)?;
+             }
++        }
++        if cwd != root && !names.values().any(|p| records.get(p).is_some_and(Revision::was_present))
++            && !tracked_project(attempt, &cwd, &root, head).await?
++        {
++            // 例如只存在外层宿主仓库的独立临时项目；按无仓库处理，不假装目标已经纳入版本库。
++            for path in names.values() { records.remove(path); }
+         }
+     }
+     Ok(records)
+@@ -196,7 +232,7 @@
+             {
+                 continue;
+             }
+-            let base = run(attempt, &self.root, &["cat-file", "blob", id], false).await?;
++            let base = run(attempt, &self.cwd, &["cat-file", "blob", id], false).await?;
+             if base.len() > LIMIT || base.contains('\0') || !matches_oid(id, &base) { return Err(()); }
+             mask.include(&base, current);
+         }
+@@ -215,7 +251,7 @@
+         let dir = std::env::temp_dir();
+         let path = PathUri::from_host_native_path(dir.join("空 格.rs")).unwrap();
+         let paths = HashMap::from([("空 格.rs".to_owned(), path.clone())]);
+-        let mut rows = HashMap::from([(path.clone(), Revision { root:dir, head:None, index:None })]);
++        let mut rows = HashMap::from([(path.clone(), Revision { cwd:dir, head:None, index:None })]);
+         let file = "100644 ce013625030ba8dba906f756967f9e9ca394464a 0\t空 格.rs\0";
+         for bad in [file.trim_end_matches('\0').to_owned(), file.replace(" 0\t"," 2\t"),
+             file.replace("100644","120000"),file.replace("空 格.rs","外部.rs")] {
+@@ -224,4 +260,15 @@
+         assert!(parse_entries(file, true, &paths, &mut rows).is_ok());
+         assert!(parse_entries(file, true, &paths, &mut rows).is_err());
+     }
+-}
++    #[test]
++    fn parent_repository_uses_only_the_selected_subproject() {
++        let root = std::env::temp_dir().join("合成父仓");
++        let selected = root.join("子项目");
++        let key = super::super::scope::normalized(selected.to_str().unwrap());
++        let file = selected.join("src/view.rs");
++        assert_eq!(working_dir(&root,&file,&key).unwrap(),selected);
++        let inner = selected.join("src");
++        assert_eq!(working_dir(&inner,&file,&key).unwrap(),inner);
++        assert!(working_dir(&root,&root.join("同名前缀/view.rs"),&key).is_err());
++    }
++}
+diff --git a/codex-rs/core/src/studio_edits/links.rs b/codex-rs/core/src/studio_edits/links.rs
+new file mode 100644
+--- /dev/null
++++ b/codex-rs/core/src/studio_edits/links.rs
+@@ -0,0 +1,108 @@
++//! 仅在原执行环境通过文件检查后核实本机目标的对象属性；不打开正文、不获取写权限。
++//! 目录联接和硬链接都不是按文件名限定的独占修改，不自动跟随或断开。
++use super::scope::{normalized, relative};
++use codex_utils_path_uri::PathUri;
++use std::path::Path;
++
++const UNCERTAIN: &str = "无法在原有权限内确认文件身份";
++const LINK: &str = "路径中含链接或重解析点";
++const SHARED: &str = "文件有多个硬链接，修改会连带影响其他路径";
++
++#[cfg(windows)]
++fn attributes(path: &Path) -> std::io::Result<(bool, bool, u32)> {
++    use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
++    use windows_sys::Win32::Storage::FileSystem::*;
++    let file = std::fs::OpenOptions::new()
++        .access_mode(FILE_READ_ATTRIBUTES)
++        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
++        .open(path)?;
++    let mut info = BY_HANDLE_FILE_INFORMATION::default();
++    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
++        return Err(std::io::Error::last_os_error());
++    }
++    Ok((
++        info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0,
++        info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0,
++        info.nNumberOfLinks,
++    ))
++}
++
++#[cfg(not(windows))]
++fn attributes(path: &Path) -> std::io::Result<(bool, bool, u32)> {
++    let info = std::fs::symlink_metadata(path)?;
++    #[cfg(unix)]
++    let links = {
++        use std::os::unix::fs::MetadataExt;
++        u32::try_from(info.nlink()).unwrap_or(0)
++    };
++    #[cfg(not(unix))]
++    let links = 0;
++    Ok((info.is_symlink(), info.is_dir(), links))
++}
++
++fn inspect(root: &str, path: &Path, existing: bool) -> Result<(), &'static str> {
++    let mut started = false;
++    for item in path.ancestors().collect::<Vec<_>>().into_iter().rev() {
++        let base = !started;
++        if base {
++            if normalized(item.to_str().ok_or(UNCERTAIN)?) != root { continue; }
++            started = true;
++        }
++        let (link, directory, count) = match attributes(item) {
++            Ok(info) => info,
++            Err(e) if !base && !existing && e.kind() == std::io::ErrorKind::NotFound => {
++                // 从这里开始尚不存在；实际创建仍使用执行器原有的逐段无跟随接口。
++                return Ok(());
++            }
++            Err(_) => return Err(UNCERTAIN),
++        };
++        if link { return Err(LINK); }
++        if item == path {
++            if !existing || directory || count == 0 { return Err(UNCERTAIN); }
++            if count != 1 { return Err(SHARED); }
++            return Ok(());
++        }
++        if !directory { return Err(UNCERTAIN); }
++    }
++    Err(UNCERTAIN)
++}
++
++pub(super) fn check(root: &str, path: &PathUri, existing: bool) -> Result<(), String> {
++    let name = path.inferred_native_path_string();
++    let key = relative(root, &name).ok_or_else(|| "改动保护：文件不在当前项目内。".to_owned())?;
++    let native = path.to_abs_path().map_err(|_| format!("改动保护：{key} 路径无法核实。"))?;
++    inspect(root, native.as_path(), existing)
++        .map_err(|reason| format!("改动保护：{key} {reason}。已停止该项，可继续其他允许的操作。"))
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    #[test]
++    fn never_mutate_a_sibling_through_aliases() {
++        let root = std::env::temp_dir().join(format!("links-{}", uuid::Uuid::new_v4().simple()));
++        let key = normalized(root.to_str().unwrap());
++        let sub = root.join("src");
++        std::fs::create_dir_all(&sub).unwrap();
++        let file = sub.join("original.txt");
++        let shared = root.join("outside.txt");
++        std::fs::write(&file, "保留原始内容").unwrap();
++        assert!(inspect(&key, &file, true).is_ok());
++        assert!(inspect(&key, &sub.join("missing/new.txt"), false).is_ok());
++        std::fs::hard_link(&file, &shared).unwrap();
++        assert_eq!(inspect(&key, &file, true), Err(SHARED));
++        assert_eq!(std::fs::read_to_string(&shared).unwrap(), "保留原始内容");
++        std::fs::remove_file(shared).unwrap();
++        #[cfg(windows)]
++        {
++            let link = root.join("alias");
++            if std::os::windows::fs::symlink_dir(&sub, &link).is_ok() {
++                assert_eq!(inspect(&key, &link.join("new.txt"), false), Err(LINK));
++                std::fs::remove_dir(link).unwrap();
++            }
++        }
++        std::fs::remove_file(file).unwrap();
++        std::fs::remove_dir(sub).unwrap();
++        std::fs::remove_dir(root).unwrap();
++    }
++}
+diff --git a/codex-rs/apply-patch/src/lib.rs b/codex-rs/apply-patch/src/lib.rs
+--- a/codex-rs/apply-patch/src/lib.rs
++++ b/codex-rs/apply-patch/src/lib.rs
+@@ -367,6 +367,14 @@
+     apply_hunks_with_options(&hunks, options, cwd, stdout, stderr, fs, sandbox, None).await
+ }
+
++pub type StudioPathCheck<'a> = dyn Fn(&PathUri, bool) -> Result<(), String> + Send + Sync + 'a;
++
++#[derive(Clone, Copy)]
++struct StudioAction<'a> {
++    action: &'a ApplyPatchAction,
++    validate: &'a StudioPathCheck<'a>,
++}
++
+ // Studio 只从经过原始审批流程的最终动作进入此路径。先整批核对，写入时还会复查，
+ // 不把失败后的“再恢复”当成保护。其余调用方保持上游行为。
+ pub async fn apply_studio_action(
+@@ -375,13 +383,14 @@
+     stderr: &mut impl std::io::Write,
+     fs: &dyn ExecutorFileSystem,
+     sandbox: Option<&FileSystemSandboxContext>,
++    validate: &StudioPathCheck<'_>,
+ ) -> Result<AppliedPatchDelta, ApplyPatchFailure> {
+     let args = parse_patch(&action.patch)
+         .map_err(ApplyPatchError::from)
+         .map_err(ApplyPatchFailure::without_delta)?;
+     apply_hunks_with_options(
+         &args.hunks, ApplyPatchOptions { follow_symlinks: false },
+-        &action.cwd, stdout, stderr, fs, sandbox, Some(action),
++        &action.cwd, stdout, stderr, fs, sandbox, Some(StudioAction { action, validate }),
+     ).await
+ }
+
+@@ -418,7 +427,7 @@
+     stderr: &mut impl std::io::Write,
+     fs: &dyn ExecutorFileSystem,
+     sandbox: Option<&FileSystemSandboxContext>,
+-    checked: Option<&ApplyPatchAction>,
++    checked: Option<StudioAction<'_>>,
+ ) -> Result<AppliedPatchDelta, ApplyPatchFailure> {
+     let mut delta = AppliedPatchDelta::empty();
+     match apply_hunks_to_files(hunks, options, cwd, fs, sandbox, &mut delta, checked).await {
+@@ -462,6 +471,7 @@
+     cwd: &PathUri,
+     path: &PathUri,
+     original: Option<&str>,
++    validate: &StudioPathCheck<'_>,
+ ) -> anyhow::Result<()> {
+     let meta = fs.get_metadata(path, GetMetadataOptions { follow_symlinks: false }, sandbox).await;
+     let valid = match (original, meta) {
+@@ -476,9 +486,9 @@
+         let full = path.to_path_buf();
+         let shown = full.strip_prefix(cwd.to_path_buf()).unwrap_or(&full)
+             .to_string_lossy().replace('\\', "/");
+-        anyhow::bail!("改动保护：{shown} 在写入前已变化、已存在或无法安全核实。请重读后再做局部修改，可继续其他独立操作。");
+-    }
+-    Ok(())
++        anyhow::bail!("改动保护：{shown} 在写入前已变化、已存在、含链接或无法核实。请重读后再做局部修改，可继续其他独立操作。");
++    }
++    validate(path, original.is_some()).map_err(anyhow::Error::msg)
+ }
+
+ /// Apply the hunks to the filesystem, returning which files were added, modified, or deleted.
+@@ -490,13 +500,13 @@
+     fs: &dyn ExecutorFileSystem,
+     sandbox: Option<&FileSystemSandboxContext>,
+     delta: &mut AppliedPatchDelta,
+-    checked: Option<&ApplyPatchAction>,
++    checked: Option<StudioAction<'_>>,
+ ) -> anyhow::Result<AffectedPaths> {
+     let ApplyPatchOptions { follow_symlinks } = options;
+     if hunks.is_empty() {
+         anyhow::bail!("No files were modified.");
+     }
+-    if let Some(action) = checked {
++    if let Some(StudioAction { action, validate }) = checked {
+         anyhow::ensure!(action.changes().len() == hunks.len(), "改动保护：补丁计划与核验结果不一致。");
+         for (path, change) in action.changes() {
+             let original = match change {
+@@ -504,12 +514,12 @@
+                 ApplyPatchFileChange::Delete { content } => Some(content.as_str()),
+                 ApplyPatchFileChange::Update { original_content, move_path, .. } => {
+                     if let Some(dest) = move_path {
+-                        require_unchanged(fs, sandbox, cwd, dest, None).await?;
++                        require_unchanged(fs, sandbox, cwd, dest, None, validate).await?;
+                     }
+                     Some(original_content.as_str())
+                 }
+             };
+-            require_unchanged(fs, sandbox, cwd, path, original).await?;
++            require_unchanged(fs, sandbox, cwd, path, original, validate).await?;
+         }
+     }
+
+@@ -534,7 +544,7 @@
+     for hunk in hunks {
+         let affected_path = hunk.path().to_path_buf();
+         let path_uri = hunk.resolve_path(cwd)?;
+-        let expected = checked.and_then(|plan| plan.changes().get(&path_uri));
++        let expected = checked.and_then(|plan| plan.action.changes().get(&path_uri));
+         match hunk {
+             Hunk::AddFile { contents, .. } => {
+                 let overwritten_content = read_optional_file_text_for_delta(
+@@ -545,10 +555,10 @@
+                     &mut delta.exact,
+                 )
+                 .await;
+-                if checked.is_some() {
++                if let Some(plan) = checked {
+                     anyhow::ensure!(matches!(expected, Some(ApplyPatchFileChange::Add { content }) if content == contents),
+                         "改动保护：新文件内容与已核验计划不符。");
+-                    require_unchanged(fs, sandbox, cwd, &path_uri, None).await?;
++                    require_unchanged(fs, sandbox, cwd, &path_uri, None, plan.validate).await?;
+                 }
+                 try_write!(
+                     write_file_with_missing_parent_retry(
+@@ -585,10 +595,11 @@
+                 if deleted_content.is_none() {
+                     delta.exact = false;
+                 }
+-                if checked.is_some() {
++                if let Some(plan) = checked {
+                     anyhow::ensure!(matches!(expected, Some(ApplyPatchFileChange::Delete { content })
+                         if Some(content) == deleted_content.as_ref()),
+-                    "改动保护：{} 在删除前已变化，已停止。", affected_path.display());
++                        "改动保护：{} 在删除前已变化，已停止。", affected_path.display());
++                    (plan.validate)(&path_uri, true).map_err(anyhow::Error::msg)?;
+                 }
+                 ensure_not_directory(&path_uri, fs, follow_symlinks, sandbox)
+                     .await
+@@ -656,12 +667,13 @@
+                     sandbox,
+                 )
+                 .await?;
+-                if checked.is_some() {
++                if let Some(plan) = checked {
+                     let dest = move_path.as_ref().map(|p| cwd.join(&p.to_string_lossy())).transpose()?;
+                     anyhow::ensure!(matches!(expected, Some(ApplyPatchFileChange::Update {
+                         original_content, new_content, move_path, ..
+                     }) if original_content == &original_contents && new_content == &new_contents && move_path == &dest),
+                         "改动保护：{} 已偏离已核验的修改，已停止。", affected_path.display());
++                    (plan.validate)(&path_uri, true).map_err(anyhow::Error::msg)?;
+                 }
+                 if let Some(dest) = move_path {
+                     let dest_uri = cwd.join(&dest.to_string_lossy())?;
+@@ -673,8 +685,8 @@
+                         &mut delta.exact,
+                     )
+                     .await;
+-                    if checked.is_some() {
+-                        require_unchanged(fs, sandbox, cwd, &dest_uri, None).await?;
++                    if let Some(plan) = checked {
++                        require_unchanged(fs, sandbox, cwd, &dest_uri, None, plan.validate).await?;
+                     }
+                     try_write!(
+                         write_file_with_missing_parent_retry(
+@@ -702,8 +714,8 @@
+                                 path_uri.inferred_native_path_string()
+                             )
+                         })?;
+-                    if checked.is_some() {
+-                        require_unchanged(fs, sandbox, cwd, &path_uri, Some(&original_contents)).await?;
++                    if let Some(plan) = checked {
++                        require_unchanged(fs, sandbox, cwd, &path_uri, Some(&original_contents), plan.validate).await?;
+                     }
+                     if let Err(error) = fs
+                         .remove(
+diff --git a/codex-rs/core/src/tools/runtimes/apply_patch.rs b/codex-rs/core/src/tools/runtimes/apply_patch.rs
+--- a/codex-rs/core/src/tools/runtimes/apply_patch.rs
++++ b/codex-rs/core/src/tools/runtimes/apply_patch.rs
+@@ -196,9 +196,10 @@
+         let mut stdout = Vec::new();
+         let mut stderr = Vec::new();
+         let lease = crate::studio_edits::authorize(req, attempt, ctx).await?;
+-        let result = if lease.is_some() {
++        let result = if let Some(guard) = lease.as_ref() {
+             codex_apply_patch::apply_studio_action(
+                 &req.action, &mut stdout, &mut stderr, fs.as_ref(), sandbox.as_ref(),
++                &|path, existing| guard.check_path(path, existing),
+             ).await
+         } else {
+             codex_apply_patch::apply_patch_with_options(
