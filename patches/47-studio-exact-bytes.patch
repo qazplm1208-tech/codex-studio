@@ -1,0 +1,407 @@
+diff --git a/codex-rs/apply-patch/src/file_update.rs b/codex-rs/apply-patch/src/file_update.rs
+--- a/codex-rs/apply-patch/src/file_update.rs
++++ b/codex-rs/apply-patch/src/file_update.rs
+@@ -28,6 +28,7 @@
+     fs: &dyn ExecutorFileSystem,
+     follow_symlinks: bool,
+     sandbox: Option<&FileSystemSandboxContext>,
++    studio: bool,
+ ) -> std::result::Result<AppliedPatch, ApplyPatchError> {
+     let original_contents = fs
+         .read_file_text(path, ReadFileOptions { follow_symlinks }, sandbox)
+@@ -43,15 +44,50 @@
+         })?;
+
+     let path_text = path.inferred_native_path_string();
+-    let mut source_file = SourceFile::parse(&original_contents);
+-    let original_lines = source_file.line_texts();
+-    let replacements = compute_replacements(&original_lines, &path_text, chunks)?;
+-    source_file.apply_replacements(&replacements);
+-    let new_contents = source_file.into_contents();
++    let new_contents = updated_text(&original_contents, &path_text, chunks, studio)?;
+     Ok(AppliedPatch {
+         original_contents,
+         new_contents,
+     })
++}
++
++// 审批前和实际写入前共用同一份推演，不能事后修补磁盘字节或只更换展示用的差异。
++fn updated_text(
++    original: &str, path: &str, chunks: &[UpdateFileChunk], studio: bool,
++) -> Result<String, ApplyPatchError> {
++    const SIGNATURE: char = '\u{feff}';
++    let marked = studio && original.starts_with(SIGNATURE);
++    let body = if marked { &original[SIGNATURE.len_utf8()..] } else { original };
++    let mut source = SourceFile::parse(body);
++    let mut lines = source.line_texts();
++    // studio_read 隐去开头的 UTF-8 签名；普通读取则可能把它带进首行匹配条件。
++    // 签名只参与第一行的显式匹配，不改动正文中其他位置的 U+FEFF。
++    if marked && chunks.iter().find_map(|chunk| {
++        chunk.change_context.as_ref().or_else(|| chunk.old_lines.first())
++    }).is_some_and(|s| s.starts_with(SIGNATURE)) {
++        if let Some(first) = lines.first_mut() {
++            first.insert(0, SIGNATURE);
++        } else {
++            lines.push(SIGNATURE.to_string());
++        }
++    }
++    let mut replacements = compute_replacements(&lines, path, chunks)?;
++    if marked {
++        if body.is_empty() {
++            // 只有签名时不存在真实的空白行，匹配用的虚拟首行不能产生分隔符。
++            for (start, len, _) in &mut replacements { *start = 0; *len = 0; }
++        }
++        if let Some((0, _, added)) = replacements.first_mut()
++            && let Some(first) = added.first_mut()
++            && first.starts_with(SIGNATURE)
++        {
++            first.remove(0);
++        }
++    }
++    source.apply_replacements(&replacements, studio);
++    let mut result = source.into_contents();
++    if marked { result.insert(0, SIGNATURE); }
++    Ok(result)
+ }
+
+ /// Compute a list of replacements needed to transform `original_lines` into the
+@@ -189,10 +225,21 @@
+     fs: &dyn ExecutorFileSystem,
+     sandbox: Option<&FileSystemSandboxContext>,
+ ) -> std::result::Result<ApplyPatchFileUpdate, ApplyPatchError> {
++    diff_in_mode(path, chunks, context, fs, sandbox, false).await
++}
++
++pub(crate) async fn diff_in_mode(
++    path: &PathUri,
++    chunks: &[UpdateFileChunk],
++    context: usize,
++    fs: &dyn ExecutorFileSystem,
++    sandbox: Option<&FileSystemSandboxContext>,
++    studio: bool,
++) -> std::result::Result<ApplyPatchFileUpdate, ApplyPatchError> {
+     let AppliedPatch {
+         original_contents,
+         new_contents,
+-    } = derive_new_contents_from_chunks(path, chunks, fs, /*follow_symlinks*/ true, sandbox)
++    } = derive_new_contents_from_chunks(path, chunks, fs, /*follow_symlinks*/ true, sandbox, studio)
+         .await?;
+     let text_diff = TextDiff::from_lines(&original_contents, &new_contents);
+     let unified_diff = text_diff.unified_diff().context_radius(context).to_string();
+diff --git a/codex-rs/apply-patch/src/invocation.rs b/codex-rs/apply-patch/src/invocation.rs
+--- a/codex-rs/apply-patch/src/invocation.rs
++++ b/codex-rs/apply-patch/src/invocation.rs
+@@ -23,7 +23,7 @@
+ use crate::parser::Hunk;
+ use crate::parser::ParseError;
+ use crate::parser::parse_patch;
+-use crate::unified_diff_from_chunks;
++use crate::file_update::diff_in_mode;
+ use codex_utils_path_uri::PathConvention;
+ use codex_utils_path_uri::PathUri;
+ use tree_sitter::LanguageError;
+@@ -175,6 +175,26 @@
+     fs: &dyn ExecutorFileSystem,
+     sandbox: Option<&FileSystemSandboxContext>,
+ ) -> Result<ApplyPatchAction, ApplyPatchError> {
++    verify_args(args, cwd, fs, sandbox, false).await
++}
++
++// 只供启用改动保护的 Studio 生成审批计划；普通入口仍保留原有换行策略。
++pub async fn verify_studio_patch_args(
++    args: ApplyPatchArgs,
++    cwd: &PathUri,
++    fs: &dyn ExecutorFileSystem,
++    sandbox: Option<&FileSystemSandboxContext>,
++) -> Result<ApplyPatchAction, ApplyPatchError> {
++    verify_args(args, cwd, fs, sandbox, true).await
++}
++
++async fn verify_args(
++    args: ApplyPatchArgs,
++    cwd: &PathUri,
++    fs: &dyn ExecutorFileSystem,
++    sandbox: Option<&FileSystemSandboxContext>,
++    studio: bool,
++) -> Result<ApplyPatchAction, ApplyPatchError> {
+     let ApplyPatchArgs { patch, hunks, .. } = args;
+     let mut changes = HashMap::new();
+     for hunk in hunks {
+@@ -212,7 +232,7 @@
+                     unified_diff,
+                     original_content,
+                     content: contents,
+-                } = unified_diff_from_chunks(&path, &chunks, fs, sandbox).await?;
++                } = diff_in_mode(&path, &chunks, 1, fs, sandbox, studio).await?;
+                 changes.insert(
+                     path,
+                     ApplyPatchFileChange::Update {
+diff --git a/codex-rs/apply-patch/src/lib.rs b/codex-rs/apply-patch/src/lib.rs
+--- a/codex-rs/apply-patch/src/lib.rs
++++ b/codex-rs/apply-patch/src/lib.rs
+@@ -5,6 +5,8 @@
+ mod standalone_executable;
+ mod streaming_parser;
+ mod text_file;
++#[cfg(test)]
++mod studio_bytes_tests;
+
+ use std::collections::HashMap;
+ use std::io;
+@@ -39,6 +41,7 @@
+ pub use invocation::maybe_parse_apply_patch;
+ pub use invocation::maybe_parse_apply_patch_verified;
+ pub use invocation::verify_apply_patch_args;
++pub use invocation::verify_studio_patch_args;
+ pub use standalone_executable::main;
+
+ use crate::invocation::ExtractHeredocError;
+@@ -665,6 +668,7 @@
+                     fs,
+                     follow_symlinks,
+                     sandbox,
++                    checked.is_some(),
+                 )
+                 .await?;
+                 if let Some(plan) = checked {
+diff --git a/codex-rs/apply-patch/src/text_file.rs b/codex-rs/apply-patch/src/text_file.rs
+--- a/codex-rs/apply-patch/src/text_file.rs
++++ b/codex-rs/apply-patch/src/text_file.rs
+@@ -76,12 +76,12 @@
+         self.lines.iter().map(|line| line.text.clone()).collect()
+     }
+
+-    /// Rebuilds the file from source-ordered, non-overlapping replacements.
+-    ///
+-    /// Unchanged lines retain their original endings, inserted lines use the
+-    /// preferred ending, and every resulting line receives an ending to match
+-    /// apply-patch's historical trailing-newline behavior.
+-    pub(super) fn apply_replacements(&mut self, replacements: &[Replacement]) {
++    // 未动行保留原始分隔符。Studio 对应位置的替换沿用该行原格式，新增行用文件偏好。
++    // 若删除了整个末行，前一行本来就有的分隔符不属于本次改动，不能顺手删除。
++    pub(super) fn apply_replacements(&mut self, replacements: &[Replacement], studio: bool) {
++        let unterminated = studio && self.lines.last().is_none_or(|line| line.ending.is_none())
++            && replacements.last().is_some_and(|(start, len, rows)|
++                start + len == self.lines.len() && !rows.is_empty());
+         let mut source_lines = std::mem::take(&mut self.lines).into_iter();
+         let mut new_lines = Vec::new();
+         let mut source_index = 0;
+@@ -91,21 +91,28 @@
+             for line in source_lines.by_ref().take(*start_idx - source_index) {
+                 new_lines.push(line);
+             }
+-            for _ in source_lines.by_ref().take(*old_len) {}
+-            new_lines.extend(new_segment.iter().map(|text| SourceLine {
+-                text: text.clone(),
+-                ending: Some(self.preferred_ending),
+-            }));
++            let mut removed = source_lines.by_ref().take(*old_len);
++            for text in new_segment {
++                let prior = removed.next();
++                let ending = if studio {
++                    prior.map(|line| line.ending).unwrap_or(Some(self.preferred_ending))
++                } else {
++                    Some(self.preferred_ending)
++                };
++                new_lines.push(SourceLine { text: text.clone(), ending });
++            }
++            for _ in removed {}
+             source_index = start_idx + old_len;
+         }
+         new_lines.extend(source_lines);
+         self.lines = new_lines;
+
+-        // Updates have historically added a trailing newline. This also gives
+-        // an unterminated last line an ending if an insertion moved it inward.
+-        for line in &mut self.lines {
++        // 原入口仍补齐末尾换行。Studio 只为被移到中间的无换行末行添加必要分隔。
++        let count = self.lines.len().saturating_sub(usize::from(studio));
++        for line in self.lines.iter_mut().take(count) {
+             line.ending.get_or_insert(self.preferred_ending);
+         }
++        if unterminated && let Some(last) = self.lines.last_mut() { last.ending = None; }
+     }
+
+     pub(super) fn into_contents(self) -> String {
+diff --git a/codex-rs/core/src/guardian/recorded_tool_call.rs b/codex-rs/core/src/guardian/recorded_tool_call.rs
+--- a/codex-rs/core/src/guardian/recorded_tool_call.rs
++++ b/codex-rs/core/src/guardian/recorded_tool_call.rs
+@@ -239,7 +239,7 @@
+                     let environment =
+                         selected_executor(&invocation.environments, &step.environments)
+                             .map_err(tool_error)?;
+-                    let prepared = prepare_patch_request(input, environment, step)
++                    let prepared = prepare_patch_request(input, environment, step, &invocation.session)
+                         .await
+                         .map_err(tool_error)?;
+                     let action = prepared.approval_action(&invocation.call_id);
+diff --git a/codex-rs/core/src/studio_edits.rs b/codex-rs/core/src/studio_edits.rs
+--- a/codex-rs/core/src/studio_edits.rs
++++ b/codex-rs/core/src/studio_edits.rs
+@@ -212,6 +212,13 @@
+         state.paths(request)?;
+     }
+     Ok(())
++}
++
++// 计划与写入使用同一根轮已锁定的 B27 状态，不在审批过程中重新读取开关。
++pub(crate) async fn exact_bytes(session: &Session, turn: &TurnContext) -> bool {
++    if !crate::studio_swarm::enabled() { return false; }
++    let state = tree(session).lock().await;
++    state.enabled && state.turn == turn.root_turn_id()
+ }
+
+ pub(crate) struct Lease {
+diff --git a/codex-rs/core/src/tools/handlers/apply_patch.rs b/codex-rs/core/src/tools/handlers/apply_patch.rs
+--- a/codex-rs/core/src/tools/handlers/apply_patch.rs
++++ b/codex-rs/core/src/tools/handlers/apply_patch.rs
+@@ -323,7 +323,7 @@
+             ));
+         };
+         let turn_environment = selected_executor(&environments, &step_context.environments)?;
+-        let request = prepare_patch_request(&patch_input, turn_environment, &step_context).await?;
++        let request = prepare_patch_request(&patch_input, turn_environment, &step_context, &session).await?;
+         let tool_ctx = ToolCtx {
+             session,
+             step_context,
+@@ -583,8 +583,9 @@
+     args.check_patch_parents(&patch_cwd, &physical_cwd, fs.as_ref(), Some(&sandbox))
+         .await
+         .map_err(patch_verification_error)?;
+-    let request =
+-        prepare_parsed_patch(args, &patch_cwd, turn_environment, &tool_ctx.step_context).await?;
++    let request = prepare_parsed_patch(
++        args, &patch_cwd, turn_environment, &tool_ctx.step_context, &tool_ctx.session,
++    ).await?;
+     Ok(Some(PreparedInterceptedPatch {
+         request,
+         hook_use_id,
+@@ -595,9 +596,10 @@
+     patch_input: &str,
+     turn_environment: &TurnEnvironment,
+     step_context: &StepContext,
++    session: &Session,
+ ) -> Result<ApplyPatchRequest, FunctionCallError> {
+     let args = codex_apply_patch::parse_patch(patch_input).map_err(patch_verification_error)?;
+-    prepare_parsed_patch(args, turn_environment.cwd(), turn_environment, step_context).await
++    prepare_parsed_patch(args, turn_environment.cwd(), turn_environment, step_context, session).await
+ }
+
+ async fn prepare_parsed_patch(
+@@ -605,12 +607,15 @@
+     cwd: &PathUri,
+     turn_environment: &TurnEnvironment,
+     step_context: &StepContext,
++    session: &Session,
+ ) -> Result<ApplyPatchRequest, FunctionCallError> {
+     let fs = turn_environment.environment().get_filesystem();
+     let sandbox = turn_environment.sandbox_context(/*additional_permissions*/ None);
+-    let action = codex_apply_patch::verify_apply_patch_args(args, cwd, fs.as_ref(), Some(&sandbox))
+-        .await
+-        .map_err(patch_verification_error)?;
++    let action = if crate::studio_edits::exact_bytes(session, &step_context.turn).await {
++        codex_apply_patch::verify_studio_patch_args(args, cwd, fs.as_ref(), Some(&sandbox)).await
++    } else {
++        codex_apply_patch::verify_apply_patch_args(args, cwd, fs.as_ref(), Some(&sandbox)).await
++    }.map_err(patch_verification_error)?;
+     prepare_verified_patch(action, turn_environment.clone(), step_context)
+ }
+
+diff --git a/codex-rs/apply-patch/src/studio_bytes_tests.rs b/codex-rs/apply-patch/src/studio_bytes_tests.rs
+new file mode 100644
+--- /dev/null
++++ b/codex-rs/apply-patch/src/studio_bytes_tests.rs
+@@ -0,0 +1,93 @@
++use crate::{
++    AppliedPatchFileChange, ApplyPatchFileChange, apply_patch, apply_studio_action,
++    parse_patch, verify_apply_patch_args, verify_studio_patch_args,
++};
++use codex_exec_server::LOCAL_FS;
++use codex_utils_path_uri::PathUri;
++use similar::TextDiff;
++use std::fs;
++use tempfile::tempdir;
++
++fn update(body: &str) -> String {
++    format!("*** Begin Patch\n*** Update File: exact.txt\n@@\n{body}\n*** End Patch")
++}
++
++#[tokio::test]
++async fn studio_plan_bytes_and_committed_delta_agree() {
++    let dir = tempdir().unwrap();
++    let cwd = PathUri::from_host_native_path(dir.path()).unwrap();
++    let file = dir.path().join("exact.txt");
++    for (original, body, expected) in [
++        ("开头\n旧值\n用户尾行", "-旧值\n+新值", "开头\n新值\n用户尾行"),
++        ("开头\r\n旧值\r\n用户尾行", "-旧值\n+新值", "开头\r\n新值\r\n用户尾行"),
++        ("标题\n旧值\r\n甲\r乙\n", "-旧值\n-甲\n+新值\n+丙", "标题\n新值\r\n丙\r乙\n"),
++        ("旧值", "-旧值\n+新值", "新值"),
++        ("旧值\r", "-旧值\n+新值", "新值\r"),
++        ("首行\n末行", " 末行\n+追加", "首行\n末行\n追加"),
++        ("首行\r\n末行", "+追加", "首行\r\n末行\r\n追加"),
++        ("首行\r\n末行", " 首行\n+中间\n 末行", "首行\r\n中间\r\n末行"),
++        ("首行\r\n末行", " 首行\n-末行", "首行\r\n"),
++        ("首行\n\n末行", "-末行", "首行\n\n"),
++        ("单行", "-单行", ""),
++        ("首行\n", " 首行\n+", "首行\n\n"),
++        ("\u{feff}旧值\r\n尾行", "-旧值\n+新值", "\u{feff}新值\r\n尾行"),
++        ("\u{feff}旧值\n尾行\n", "-\u{feff}旧值\n+新值", "\u{feff}新值\n尾行\n"),
++        ("\u{feff}旧值\n尾行", "-旧值\n+\u{feff}新值", "\u{feff}新值\n尾行"),
++        ("\u{feff}首行\n末行", "-首行", "\u{feff}末行"),
++        ("\u{feff}首行\n末行", "+插入\n 首行", "\u{feff}插入\n首行\n末行"),
++        ("\u{feff}首行\n\u{feff}正文\n末行", "-末行\n+末尾", "\u{feff}首行\n\u{feff}正文\n末尾"),
++        ("\u{feff}", "+文字", "\u{feff}文字"),
++        ("\u{feff}", "-\u{feff}\n+文字", "\u{feff}文字"),
++        ("\u{feff}单行", "-单行", "\u{feff}"),
++    ] {
++        fs::write(&file, original).unwrap();
++        let args = parse_patch(&update(body)).unwrap();
++        let plan = verify_studio_patch_args(args, &cwd, LOCAL_FS.as_ref(), None).await.unwrap();
++        assert_eq!(plan.changes().len(), 1);
++        let change = plan.changes().values().next().unwrap();
++        let ApplyPatchFileChange::Update { unified_diff, original_content, new_content, .. } = change
++            else { panic!("应为更新计划") };
++        assert_eq!(original_content, original);
++        assert_eq!(new_content, expected, "计划与原始换行不一致：{body}");
++        assert_eq!(unified_diff, &TextDiff::from_lines(original, expected).unified_diff().context_radius(1).to_string());
++        let mut stdout = Vec::new();
++        let mut stderr = Vec::new();
++        let delta = apply_studio_action(&plan, &mut stdout, &mut stderr, LOCAL_FS.as_ref(), None,
++            &|_, existing| { assert!(existing); Ok(()) }).await.unwrap();
++        assert!(delta.is_exact() && stderr.is_empty());
++        assert_eq!(fs::read(&file).unwrap(), expected.as_bytes());
++        let [applied] = delta.changes() else { panic!("应只有一项写入") };
++        let AppliedPatchFileChange::Update { old_content, new_content, .. } = &applied.change
++            else { panic!("应为更新记录") };
++        assert_eq!(old_content, original);
++        assert_eq!(new_content, expected);
++    }
++}
++
++#[tokio::test]
++async fn upstream_keeps_its_original_policy_and_studio_rechecks_before_writing() {
++    let dir = tempdir().unwrap();
++    let cwd = PathUri::from_host_native_path(dir.path()).unwrap();
++    let file = dir.path().join("exact.txt");
++    let original = "首行\n旧值\r\n末行";
++    fs::write(&file, original).unwrap();
++    let patch = update("-旧值\n+新值");
++    let plan = verify_apply_patch_args(parse_patch(&patch).unwrap(), &cwd, LOCAL_FS.as_ref(), None).await.unwrap();
++    let Some(ApplyPatchFileChange::Update { new_content, .. }) = plan.changes().values().next()
++        else { panic!("缺少上游更新计划") };
++    assert_eq!(new_content, "首行\n新值\n末行\n");
++    apply_patch(&patch, &cwd, &mut Vec::new(), &mut Vec::new(), LOCAL_FS.as_ref(), None).await.unwrap();
++    assert_eq!(fs::read_to_string(&file).unwrap(), *new_content);
++
++    fs::write(&file, original).unwrap();
++    let other = dir.path().join("other.txt");
++    fs::write(&other, "旧值").unwrap();
++    let both = update("-旧值\n+新值\n*** Update File: other.txt\n@@\n-旧值\n+新值");
++    let plan = verify_studio_patch_args(parse_patch(&both).unwrap(), &cwd, LOCAL_FS.as_ref(), None).await.unwrap();
++    fs::write(&other, "外部改动").unwrap();
++    let failure = apply_studio_action(&plan, &mut Vec::new(), &mut Vec::new(), LOCAL_FS.as_ref(), None,
++        &|_, _| Ok(())).await.unwrap_err();
++    assert!(failure.into_parts().1.is_empty());
++    assert_eq!(fs::read_to_string(&file).unwrap(), original);
++    assert_eq!(fs::read_to_string(&other).unwrap(), "外部改动");
++}
