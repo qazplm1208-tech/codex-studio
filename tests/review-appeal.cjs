@@ -52,7 +52,8 @@ function disable(d){
 }
 async function scenario(label,options,expected={}){
  try{
-   const {audit}=await run({prompt,review:forbid,...options})
+   const prefs={...options.prefs,studioRevisions:{B32:true,...options.prefs?.studioRevisions}}
+   const {audit}=await run({prompt,review:forbid,...options,prefs})
    for(const [key,value] of Object.entries({appeal:0,change:0,scope:0,asks:0,...expected})){
      assert.equal(audit[key],value,'审查调用次数异常：'+key)
    }
@@ -173,6 +174,8 @@ async function negative(){
  })
  for(const [label,config] of [
    ['B32 单独关闭',{prefs:{studioRevisions:{B29:false,B32:false}}}],
+   ['B32 没有设置',{prefs:{studioRevisions:{B31:true,B32:undefined}}}],
+   ['B32 异常值不构成授权',{prefs:{studioRevisions:{B32:'true'}}}],
    ['用户已限定可修改范围',{prompt:'仅修改：'+main+'\n检查计时器。'}],
    ['明确禁止终端',{prompt:'检查计时器，禁止执行命令。'}],
  ]){

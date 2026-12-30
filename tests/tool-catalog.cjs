@@ -15,6 +15,7 @@ const declaration=p=>{
  return {full:Boolean(table),fingerprint:table&&sha(JSON.stringify(table.tools)),
   removed:raw.includes('- Tool: tools.'),
   plan:changed('update_plan'),scope:changed('studio_propose_scope'),rate:changed('studio_rate_tool'),
+  brief:changed('studio_review_context'),
   transfer:changed('studio_read'),bytes:Buffer.byteLength(raw)}
 }
 const sequence=['direct','patch','patch','user','agent','patch','direct','direct','user']
@@ -66,14 +67,14 @@ function revise(d,patch){
 }
 
 function checkInitial(row){
- assert.ok(row.full&&row.transfer&&!row.plan&&!row.scope&&!row.rate,'首次请求应有原始工具表且无可选项')
+ assert.ok(row.full&&row.transfer&&!row.plan&&!row.scope&&!row.rate&&!row.brief,'首次请求应有原始工具表且无可选项')
 }
 function checkChange(row,kind){
  assert.ok(!row.full&&!row.transfer,'更新不应重送未变的读取说明')
  assert.ok(row[kind],'缺失变化的工具：'+kind)
 }
 function checkStable(row){
- assert.ok(!row.transfer&&!row.plan&&!row.scope&&!row.rate,'未改变的工具表不应重发')
+ assert.ok(!row.transfer&&!row.plan&&!row.scope&&!row.rate&&!row.brief,'未改变的工具表不应重发')
 }
 async function switches(){
  const primary=await trial('默认')
@@ -82,8 +83,12 @@ async function switches(){
  assert.deepEqual(normal.map(row=>row.removed),[false,false,false,false,false,true,true,false,false])
  for(const i of [2,4,7])checkStable(normal[i])
  for(const i of [1,6,8])checkChange(normal[i],'plan')
+ assert.ok(normal.every(x=>!x.brief),'未选背景同步时不能添加简报工具')
+ const withBrief=await trial('显式开启项目背景',{prefs:{studioRevisions:{B31:true}},series:['direct','patch','direct']})
+ checkInitial(withBrief.trace[0])
+ for(const i of [1,2])checkChange(withBrief.trace[i],'brief')
  for(const i of [3,5,8])checkChange(normal[i],'scope')
- assert.ok(!normal[3].plan&&!normal[5].plan,'只变范围时不应附赠计划说明')
+ assert.ok(!normal[3].plan&&!normal[5].plan&&!normal[3].brief&&!normal[5].brief,'只变范围时不应重发计划和简报说明')
  const off=(await trial('关闭 B30',{prefs:gate(false)})).trace
  checkInitial(off[0])
  assert.equal(normal[0].fingerprint,off[0].fingerprint,'开启不应改变初始工具表内容')
@@ -136,7 +141,7 @@ async function compaction(){
    if(i===2){checkChange(frame,'scope');high=true}
    if(i===3){
      assert.ok(compacts===1&&p.input.some(x=>x.type==='compaction'))
-     assert.ok(frame.full&&frame.plan&&frame.scope,'压缩后必须声明现有工具')
+     assert.ok(frame.full&&frame.plan&&frame.scope&&!frame.brief,'压缩后不得默认为审查启用项目简报')
      mode(d,'patch')
    }
    if(i===4){checkChange(frame,'scope');assert.ok(frame.removed);mode(d,'direct')}

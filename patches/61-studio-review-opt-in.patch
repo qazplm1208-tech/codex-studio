@@ -1,0 +1,28 @@
+diff --git a/codex-rs/core/src/studio_usage.rs b/codex-rs/core/src/studio_usage.rs
+--- a/codex-rs/core/src/studio_usage.rs
++++ b/codex-rs/core/src/studio_usage.rs
+@@ -77,5 +77,11 @@
+-// 单项回退采用稀疏覆盖：未列出时默认启用，损坏的配置不开放新入口。
++// 主会话的审查档位仍由用户逐会话选择；同步和复核还必须各自显式打开。
++// 旧设置缺字段、空值和字符串等异常值都不是用户的开启选择。
+ pub(crate) fn revision(cfg: &Value, name: &str) -> bool {
++    if matches!(name, "B31" | "B32") {
++        return cfg.get("studioRevisions")
++            .and_then(|flags| flags.get(name))
++            .and_then(Value::as_bool) == Some(true);
++    }
+     cfg.is_object() && cfg.get("studioRevisions").is_none_or(|flags| {
+         flags.is_object() && flags.get(name).is_none_or(|v| v == true)
+     })
+diff --git a/codex-rs/core/src/studio_edits/project.rs b/codex-rs/core/src/studio_edits/project.rs
+--- a/codex-rs/core/src/studio_edits/project.rs
++++ b/codex-rs/core/src/studio_edits/project.rs
+@@ -301,7 +301,7 @@
+         state.actor = "审查轮".into();
+         state.main = Main::parse(r#"{"project":"计时器","constraints":"上轮要求","necessity":"上轮理由"}"#).unwrap();
+         add_module(&mut state.applied,"src/start.rs");
+-        state.next_turn(&json!({}));
++        state.next_turn(&json!({"studioRevisions":{"B31":true}}));
+         let before = state.brief(&scope);
+         assert_eq!(before["previous"]["main"],json!({"project":"计时器"}));
+         assert_eq!(before["previous"]["applied_modules"],json!(["src/start.rs"]));

@@ -38,7 +38,7 @@ function checked(r,choice){
 }
 async function trial(label,options,counts){
   try{
-    const {audit}=await run(options)
+    const {audit}=await run({prefs:{studioRevisions:{B31:true}},...options})
     for(const [k,n] of Object.entries(counts))assert.equal(audit[k],n,'请求数不符：'+k)
     for(const key of ['progress','scope','change','asks'])report[key]+=audit[key]
     report.groups++
@@ -49,7 +49,7 @@ async function trial(label,options,counts){
 }
 
 async function gates(){
-  for(const [choice,flag] of [['direct',true],['patch',false],['agent','true']]){
+  for(const [choice,flag] of [['direct',true],['patch',false],['agent','true'],['patch',undefined],['agent',null]]){
     await trial('默认直接档与 B31 回退 '+choice,{
       choice,prefs:{studioRevisions:{B31:flag,B29:true}},
       steps({n,p,d}){

@@ -486,10 +486,10 @@ if($Mode -eq 'smoke'){
         'B14','B15','B16','B17','B18','B19','B20','B21','B22','B23','B24','B25','B26','B27','B28','B29','B30','B31','B32','V01','V02','V03','N01')
     if(Compare-Object -ReferenceObject $expected -DifferenceObject @($flags.items.id)){throw '安装后分项列表与试用范围不符。'}
     foreach($entry in $flags.items){
-        $on=$entry.id -notin @('B04','B05','B29','V01')
+        $on=$entry.id -notin @('B04','B05','B29','B31','B32','V01')
         if($entry.enabled -isnot [bool] -or $entry.enabled -ne $on -or $entry.defaultEnabled -ne $on){throw "默认值不符：$($entry.id)"}
     }
-    Write-Output "新安装默认原样、无图；$($expected.Count) 个分项已核对，B04、B05、B29 与 V01 默认关闭。"
+    Write-Output "新安装默认原样、无图；$($expected.Count) 个分项已核对，B04、B05、B29、B31、B32 与 V01 默认关闭。"
     Write-Output '工作区阅读、子代理简报、压缩前缀保护、长间隔续接和 GitHub 更新提示默认开启。每 15 分钟只核对本机记录，订阅抽测关闭，额度保护线 10%。'
     $seal=[ordered]@{
         trial=$name
