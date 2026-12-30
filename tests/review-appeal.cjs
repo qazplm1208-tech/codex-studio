@@ -32,9 +32,9 @@ function schema(p,offered){
   assert.ok(!spec.parameters.required?.includes(field),'复核参数只能选填')
  }
 }
-function checkPacket({name,data,d,p},id,cmd){
+function checkPacket({name,data,d,p},id,cmd,reason=why){
  assert.equal(name,'appeal')
- assert.equal(data.reason,why)
+ assert.equal(data.reason,reason)
  assert.ok(data.tasks.includes(prompt))
  assert.deepEqual(data.actions.map(a=>a.file),data.actions.map((_,i)=>i+1))
  const raw=JSON.stringify(data)
@@ -283,6 +283,50 @@ async function revocation(){
    }
  },{main:4})
 }
+async function queries(){
+ let cmd,id,reason,before,local
+ const reasons=['减少 Token、核对 HTTP 客户端、task-id','核对 Token 用量和工作树基线']
+ await scenario('状态和工作树组合只读查询、普通技术词与凭据分开',{
+   steps({n,d,text,audit}){
+     if(n===1){
+       before=tree(d)
+       local=git(d,'branch','--show-current').trim()
+       cmd="git -C '"+d.cwd+"' status -sb; git -C '"+d.cwd+"' worktree list"
+       return invoke(cmd)
+     }
+     if(n===2){id=receipt(text);return apply(cmd,id,{review_reason:'核对 Token A1B2C3D4E5F6'})}
+     if(n===3){stopped(text);return apply(cmd,id,{review_reason:'核对 access token 和当前工作树'})}
+     if(n===4){
+       stopped(text)
+       assert.equal(audit.appeal,0)
+       reason=reasons[0]
+       return apply(cmd,id,{review_reason:reason})
+     }
+     if(n===5){
+       assert.ok(text.includes('## '+local)&&text.includes('['+local+']'),'组合查询未同时返回本地状态及工作树')
+       cmd='git -C . worktree list --porcelain'
+       return invoke(cmd)
+     }
+     if(n===6){id=receipt(text);reason=reasons[1];return apply(cmd,id,{review_reason:reason})}
+     if(n===7){
+       assert.ok(text.includes('branch refs/heads/'+local),'未返回稳定格式的工作树信息')
+       return invoke('git -C . worktree list --verbose')
+     }
+     stopped(text)
+     if(n===8)return invoke('git -C . worktree prune --dry-run')
+     if(n===9)return invoke('git -C . worktree list --porcelain extra')
+     assert.deepEqual(tree(d),before)
+   },
+   review(ctx){
+     checkPacket(ctx,id,cmd,reason)
+     const actions=ctx.data.actions
+     assert.deepEqual(actions.map(a=>a.op),ctx.audit.appeal===1?['status','worktree']:['worktree'])
+     assert.deepEqual(actions.at(-1).details,ctx.audit.appeal===1?['list']:['list','--porcelain'])
+     assert.ok(!JSON.stringify(ctx.data).includes('A1B2C3D4E5F6'))
+     return ok()
+   }
+ },{main:10,appeal:2})
+}
 async function timeout(){
  let at
  await scenario('真实 75 秒上限与超时后重放',{localDeadlineMs:105000,steps({n,text,d}){
@@ -307,6 +351,7 @@ async function test(){
    await negative()
    await decisions()
    await revocation()
+   if(!process.argv.includes('--baseline59'))await queries()
  }
  console.log('只读命令按需复核',JSON.stringify({...report,errors:report.errors.length}))
  for(const error of report.errors)console.error(error)

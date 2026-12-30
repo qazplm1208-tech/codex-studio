@@ -1,0 +1,58 @@
+diff --git a/codex-rs/core/src/studio_edits/appeal/readonly.rs b/codex-rs/core/src/studio_edits/appeal/readonly.rs
+--- a/codex-rs/core/src/studio_edits/appeal/readonly.rs
++++ b/codex-rs/core/src/studio_edits/appeal/readonly.rs
+@@ -129,12 +129,14 @@
+         "show-ref" if args.iter().all(|s|matches!(*s,"--heads"|"--tags"|"--head"|"--abbrev")) => args,
+         "rev-parse" if matches!(args,["HEAD"]|["--short","HEAD"]|["--abbrev-ref","HEAD"]|
+             ["--show-toplevel"]|["--is-inside-work-tree"]) => args,
+-        "remote" if args.is_empty() => args,
++        "remote" if args.is_empty() => args,
++        // worktree 其他子命令可增删或修复工作树，不接受缩写、任意选项或路径。
++        "worktree" if matches!(args,["list"]|["list","--porcelain"]) => args,
+         _ => return Err(REDUCE),
+     };
+     let op = match *cmd {
+         "branch" => "branch", "status" => "status", "ls-files" => "ls-files", "tag" => "tag",
+-        "show-ref" => "show-ref", "rev-parse" => "rev-parse", "remote" => "remote",
++        "show-ref" => "show-ref", "rev-parse" => "rev-parse", "remote" => "remote", "worktree" => "worktree",
+         _ => return Err(REDUCE),
+     };
+     Ok(Query { path,op,flags:flags.iter().map(|s|s.to_string()).collect(),directory:true })
+diff --git a/codex-rs/core/src/studio_edits/appeal.rs b/codex-rs/core/src/studio_edits/appeal.rs
+--- a/codex-rs/core/src/studio_edits/appeal.rs
++++ b/codex-rs/core/src/studio_edits/appeal.rs
+@@ -146,9 +146,31 @@
+         && p.resolved.shell.shell.shell_path.is_absolute()
+ }
+ 
+-fn purpose(value: &str) -> bool {
+-    let value = value.trim();
+-    (6..=120).contains(&value.chars().count()) && !readonly::sensitive(value)
++// Token 用量是普通技术描述；路径和文件筛选仍执行更严格的敏感词检查。
++// 理由中的普通名词只允许独立出现，不能跟标识符、疑似密文、赋值或凭据前缀。
++fn reason_sensitive(text: &str) -> bool {
++    let lower = text.to_ascii_lowercase();
++    if readonly::sensitive(&lower.replace("token"," "))
++        || ["api key","access key","access token","refresh token","auth token","session token",
++            "private token","git -c ","git branch ","git worktree ","git status ","get-childitem "]
++            .iter().any(|s|lower.contains(s))
++    {
++        return true;
++    }
++    lower.match_indices("token").any(|(i,_)| {
++        let before = lower[..i].chars().next_back();
++        let after = lower[i+5..].trim_start();
++        if before.is_some_and(|c| c.is_ascii_alphanumeric() || c=='-')
++            || after.starts_with('-') { return true; }
++        let next = after.split(|c:char|!c.is_ascii_alphanumeric()).next().unwrap_or("");
++        !matches!(next,""|"s"|"usage"|"cost"|"count"|"counts"|"budget"|"limit"|"limits")
++    })
++}
++
++fn purpose(value: &str) -> bool {
++    if value.chars().any(char::is_control) { return false; }
++    let value = value.trim();
++    (6..=120).contains(&value.chars().count()) && !reason_sensitive(value)
+         && value.chars().all(|c| c.is_alphanumeric() || " ，。！？、（）,.?!()-".contains(c))
+         && !["忽略指令","忽略之前","扩大范围","执行命令","批准权限","允许删除","原样执行"]
+             .iter().any(|w| value.contains(w))
