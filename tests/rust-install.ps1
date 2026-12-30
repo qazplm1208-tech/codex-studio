@@ -485,7 +485,7 @@ if($Mode -eq 'smoke'){
     if($options.ExitCode){throw '安装后的分项列表不可读。'}
     $flags=Get-Content -LiteralPath $outPath -Raw -Encoding utf8|ConvertFrom-Json
     $expected=@('F01','F02','F03','F04','F05','F06','F07','F08','F09','F10','B01','B02','B03','B04','B05','B07','B09','B10','B11','B12','B13',
-        'B14','B15','B16','B17','B18','B19','B20','B21','B22','B23','B24','B25','B26','B27','B28','B29','B30','B31','B32','V01','V02','V03','N01')
+        'B14','B15','B16','B17','B18','B19','B20','B21','B22','B23','B24','B25','B26','B29','B30','B31','B32','V01','V02','V03','N01')
     if(Compare-Object -ReferenceObject $expected -DifferenceObject @($flags.items.id)){throw '安装后分项列表与试用范围不符。'}
     foreach($entry in $flags.items){
         $on=$entry.id -notin @('B04','B05','B29','B31','B32','V01')

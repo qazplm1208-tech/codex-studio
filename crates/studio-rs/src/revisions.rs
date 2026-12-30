@@ -176,20 +176,6 @@ const CATALOG: &[Entry] = &[
         description: "同一轮分段阅读工作区文件时，只复用仍能核对的重叠行。保留新行、变化和明确要求的全文。",
         restart: false,
     },
-    Entry {
-        id: "B27",
-        default_on: true,
-        title: "补丁改动保护",
-        description: "拦住越界补丁和覆盖已有修改的操作，其他工作继续。在消息中单独写「仅修改：src/app.rs」或「不要动 docs/」。",
-        restart: false,
-    },
-    Entry {
-        id: "B28",
-        default_on: true,
-        title: "高影响命令保护",
-        description: "拦住能识别的越界写入、整库格式化、批量修复和覆盖还原命令。不会改系统权限，也不隔离任意脚本。",
-        restart: false,
-    },
     #[cfg(feature = "storage")]
     Entry {
         id: "B29",
@@ -215,8 +201,8 @@ const CATALOG: &[Entry] = &[
     Entry {
         id: "B32",
         default_on: false,
-        title: "拦截后申请复核",
-        description: "默认关闭，不会替你开启会话审查。本地只读操作被拦后，主代理可按需申请一次复核，须说明理由。复核会消耗模型用量。通过后只能继续原操作，不扩大授权。",
+        title: "退回补丁后申请重审",
+        description: "默认关闭，不会替你开启会话审查。模型退回补丁后，主代理可按需附理由申请一次重审。须重新提交同一补丁，会消耗模型用量，不能扩大授权。",
         restart: false,
     },
     Entry {
@@ -391,12 +377,10 @@ fn effect(item: &Entry) -> &'static str {
         "B24" => "需开启 B17、归档和去重。下次读取生效，已发结果和原文回读不变。",
         "B25" => "需开启 B17 和归档。下次执行读取命令时生效，不改变系统或终端编码。",
         "B26" => "需启用工作区阅读、去重和混合或入站归档模式。下次读取生效，与 B03、B24 独立。",
-        "B27" => "下一次主任务开始时生效。限制范围只接受用户更改，关闭本项时 B28 暂停。",
-        "B28" => "需开启 B27。下一次主任务开始时生效。",
         "B29" => "需开启 F03。下次任务开始后可评；关闭即停止采集，已有统计可在反馈页清空。",
         "B30" => "下次模型请求构建工具列表时生效。不改变可用工具和权限。",
         "B31" => "仅限开启审查的主会话。下次审查生效，不额外调用模型。",
-        "B32" => "仅限开启审查的主会话。「直接实现」不申请复核。下次拦截生效，关闭后保留本地保护。",
+        "B32" => "仅限开启审查的主会话。下次补丁被模型退回时生效。不用于终端命令或人工拒绝。",
         _ => "下次打开相关页面时生效。",
     }
 }
@@ -613,11 +597,11 @@ mod tests {
         assert_eq!(update("F03", false)["feedbackEntry"], "");
         let shown = update("F03", true);
         assert_eq!(shown["feedbackEntry"], crate::page::feedback_entry(false));
-        assert_eq!(shown["items"].as_array().unwrap().len(), 44);
+        assert_eq!(shown["items"].as_array().unwrap().len(), 42);
         let html = controls();
         for id in [
             "B14", "B15", "B16", "B17", "B18", "B19", "B20", "B21", "B22", "B23", "B24",
-            "B25", "B26", "B27", "B28", "B29", "B30", "B31", "B32", "F07", "F08", "F09", "F10",
+            "B25", "B26", "B29", "B30", "B31", "B32", "F07", "F08", "F09", "F10",
         ] {
             assert_eq!(html.matches(&format!(r#"id="revision-{id}""#)).count(), 1);
             assert!(html.contains(&format!("{id} · {}", entry(id).unwrap().title)));
@@ -635,7 +619,7 @@ mod tests {
             assert!(enabled(&app, id));
             assert!(!enabled(&app, other));
             assert!(!enabled(&app, "B29"));
-            assert!(enabled(&app, "B27") && enabled(&app, "B28"));
+            assert!(entry("B27").is_err() && entry("B28").is_err());
             update(id, false);
             assert_eq!(settings::original(&app).unwrap(), before);
         }
