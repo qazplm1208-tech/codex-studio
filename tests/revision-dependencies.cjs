@@ -67,7 +67,7 @@ function fixture(initial={},spec=rules) {
   $('revision-filter').contains=n=>[query,$('revision-changed'),$('revision-clear')].includes(n)
   for(const key of ['B03','B11','B12','B14','B17','B18','B20','B23','B24','B25','B26','V01','V02','V03','F04','F07','F08',
       'F09','B27','B28','B29','B31','B32','F03','usageStats','cacheDiagnostics','routeMonitor','taskMemory','subagentTools','workspaceRead','deduplicate']) {
-    const id=name(key), def=key!=='V01' && key!=='B29', on=initial[key]??def
+    const id=name(key), def=!['V01','B29','B31','B32'].includes(key), on=initial[key]??def
     const item=el(id,{type:'checkbox',checked:on,defaultChecked:on})
     if (id==='usageStats') item.setAttribute('aria-label','后台用量统计')
     const action=id===key?{call:'studio_settings_update',setting:key}:{call:'studio_revision',args:{id:key,enabled:!on}}
@@ -314,7 +314,7 @@ test('高风险命令保护暂停时，从 B28 只定位 B27，不代为改变�
 test('背景同步和拦截复核只定位缺失的保护，关闭一项不影响另一项',()=>{
   const rule={keys:['revision-B27','revision-B28']}
   for(const [id,other] of [['B31','B32'],['B32','B31']]){
-    const f=fixture({B27:false,B28:false,[other]:false},{B31:rule,B32:rule})
+    const f=fixture({B27:false,B28:false,[id]:true},{B31:rule,B32:rule})
     assert.ok(f.hint(other).hidden)
     assert.deepEqual(f.keys(id),rule.keys)
     f.search(id)
@@ -325,6 +325,30 @@ test('背景同步和拦截复核只定位缺失的保护，关闭一项不影�
     assert.equal(f.$('revision-'+other).checked,false)
     assert.equal(f.writes.length,0)
   }
+})
+
+test('B31、B32 默认关闭，只在开启后列入非默认项，关回后保留筛选且不改 B29',async()=>{
+  const rule={keys:['revision-B27','revision-B28']}
+  const f=fixture({},{B31:rule,B32:rule})
+  for(const id of ['B31','B32']){
+    assert.equal(f.$('revision-'+id).checked,false)
+    assert.ok(f.hint(id).hidden)
+    f.toggle(id);f.writes.at(-1).ok();await idle()
+  }
+  f.toggle('revision-changed')
+  assert.deepEqual(f.shown(),['B31','B32'])
+  for(const id of ['B31','B32']){
+    f.toggle(id)
+    assert.ok(f.shown().includes(id),'等待保存时不应提前隐藏')
+    f.writes.at(-1).ok();await idle()
+    assert.ok(!f.shown().includes(id))
+  }
+  assert.deepEqual(f.shown(),[])
+  assert.equal(f.$('revision-changed').checked,true)
+  assert.equal(f.$('revision-B29').checked,false)
+  assert.deepEqual(f.writes.map(w=>w.args),[
+    {id:'B31',enabled:true},{id:'B32',enabled:true},{id:'B31',enabled:false},{id:'B32',enabled:false}
+  ])
 })
 
 test('B29 默认关，反馈入口关闭时只定位 F03，不打开联网或自动恢复',()=>{

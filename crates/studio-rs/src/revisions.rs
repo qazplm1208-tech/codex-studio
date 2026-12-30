@@ -207,16 +207,16 @@ const CATALOG: &[Entry] = &[
     },
     Entry {
         id: "B31",
-        default_on: true,
+        default_on: false,
         title: "审查前同步项目背景",
-        description: "审查时附上相关模块、已有约束和主代理补充的简报。简报不扩大授权。关闭后恢复原有审查依据。",
+        description: "默认关闭，不会替你开启会话审查。审查时附上相关模块、已有约束和主代理补充的简报。简报不扩大授权。关闭后恢复原有审查依据。",
         restart: false,
     },
     Entry {
         id: "B32",
-        default_on: true,
+        default_on: false,
         title: "拦截后申请复核",
-        description: "本地只读操作被拦后，主代理可按需申请一次复核，须说明理由。复核会消耗模型用量。通过后只能继续原操作，不扩大授权。",
+        description: "默认关闭，不会替你开启会话审查。本地只读操作被拦后，主代理可按需申请一次复核，须说明理由。复核会消耗模型用量。通过后只能继续原操作，不扩大授权。",
         restart: false,
     },
     Entry {
@@ -563,6 +563,38 @@ mod tests {
         }
     }
     #[test]
+    fn review_extensions_require_explicit_true_in_new_and_existing_settings() {
+        let (_temp, app) = fixture();
+        for initial in [
+            json!({}),
+            json!({"studioRevisions":{"B29":true,"Z01":{"choice":"unknown"}}}),
+        ] {
+            fs::write(app.prefs(), initial.to_string()).unwrap();
+            for id in ["B31", "B32"] {
+                assert!(!enabled(&app, id));
+                change(&app, id, true).unwrap();
+                let mut expected = initial.clone();
+                expected[FIELD][id] = json!(true);
+                assert_eq!(settings::original(&app).unwrap(), expected);
+                assert!(enabled(&app, id));
+                change(&app, id, false).unwrap();
+                assert_eq!(settings::original(&app).unwrap(), initial);
+            }
+        }
+        for id in ["B31", "B32"] {
+            let mut raw = json!({"studioRevisions":{"B31":false,"B32":false}});
+            assert!(!configured(&raw, id).unwrap());
+            for invalid in [json!("true"), json!(1), V::Null, json!({})] {
+                raw[FIELD][id] = invalid;
+                fs::write(app.prefs(), raw.to_string()).unwrap();
+                assert!(!enabled(&app, id));
+                assert!(list(&app).is_err());
+                assert!(change(&app, id, true).is_err());
+                assert_eq!(fs::read_to_string(app.prefs()).unwrap(), raw.to_string());
+            }
+        }
+    }
+    #[test]
     #[cfg(feature = "storage")]
     fn settings_updates_keep_confirmation_and_return_the_feedback_entry_locally() {
         let (_temp, app) = fixture();
@@ -597,12 +629,14 @@ mod tests {
         update("B30", true);
         assert_eq!(settings::original(&app).unwrap(), before);
         for (id, other) in [("B31", "B32"), ("B32", "B31")] {
-            update(id, false);
+            assert!(html.contains(&format!(r#"data-revision="{id}" data-default="false""#)));
             assert!(!enabled(&app, id));
-            for keep in [other, "B27", "B28"] {
-                assert!(enabled(&app, keep));
-            }
             update(id, true);
+            assert!(enabled(&app, id));
+            assert!(!enabled(&app, other));
+            assert!(!enabled(&app, "B29"));
+            assert!(enabled(&app, "B27") && enabled(&app, "B28"));
+            update(id, false);
             assert_eq!(settings::original(&app).unwrap(), before);
         }
         update("B14", false);

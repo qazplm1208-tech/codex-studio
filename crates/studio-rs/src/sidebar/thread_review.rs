@@ -185,6 +185,27 @@ mod tests {
         assert_eq!(fs::read(&db).unwrap(),original);
     }
     #[test]
+    fn review_extensions_never_enable_or_replace_thread_choices() {
+        let (_temp,ctx)=lab();
+        for id in ["B31","B32"] {
+            assert!(!revisions::enabled(&ctx,id));
+            revisions::change(&ctx,id,true).unwrap();
+            assert_eq!(through(&ctx,&state(A)).unwrap()["mode"],"direct");
+            assert!(!ctx.live().exists(),"分项开关不能创建审查会话");
+        }
+        let chosen=through(&ctx,&set(B,"user","off")).unwrap();
+        let saved=fs::read(location(&ctx,B)).unwrap();
+        for on in [false,true] {
+            for id in ["B31","B32"] {
+                revisions::change(&ctx,id,on).unwrap();
+                assert_eq!(through(&ctx,&state(A)).unwrap()["mode"],"direct");
+                assert!(!location(&ctx,A).exists());
+                assert_eq!(through(&ctx,&state(B)).unwrap(),chosen);
+                assert_eq!(fs::read(location(&ctx,B)).unwrap(),saved);
+            }
+        }
+    }
+    #[test]
     fn no_generic_calls_and_no_implicit_bypass_of_existing_guards() {
         let (_temp,ctx)=lab();
         let msg=set(A,"agent","off");
