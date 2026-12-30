@@ -1,0 +1,156 @@
+diff --git a/codex-rs/core/src/studio_edits.rs b/codex-rs/core/src/studio_edits.rs
+--- a/codex-rs/core/src/studio_edits.rs
++++ b/codex-rs/core/src/studio_edits.rs
+@@ -229,10 +229,11 @@
+     local: bool,
+     mode: review::Mode,
+     reviewer: Option<review_model::Model>,
++    reconsidered: bool,
+     pub(crate) advice: Option<String>,
+ }
+ 
+-pub(crate) use review::authorize;
++pub(crate) use review::{authorize, Retry};
+ async fn authorize_once(
+     req: &ApplyPatchRequest, _attempt: &SandboxAttempt<'_>, ctx: &ToolCtx,
+ ) -> Result<Option<Lease>, ToolError> {
+@@ -244,7 +245,7 @@
+     }
+     state.admit(&mode, req, ctx).map_err(ToolError::Rejected)?;
+     Ok(Some(Lease { state, local: !req.turn_environment.environment().is_remote(),
+-        mode, reviewer: None, advice: None }))
++        mode, reviewer: None, reconsidered: false, advice: None }))
+ }
+ 
+ impl Lease {
+diff --git a/codex-rs/core/src/studio_edits/review.rs b/codex-rs/core/src/studio_edits/review.rs
+--- a/codex-rs/core/src/studio_edits/review.rs
++++ b/codex-rs/core/src/studio_edits/review.rs
+@@ -51,7 +51,7 @@
+ 
+ impl Lease {
+     pub(crate) fn check_review(&self) -> Result<(), String> {
+-        if mode(&self.state)? != self.mode || self.reviewer.as_ref()
++        if !super::reconsider::live(self.reconsidered) || mode(&self.state)? != self.mode || self.reviewer.as_ref()
+             .is_some_and(|m| !m.current(&self.state.thread, &self.state.turn))
+         {
+             return Err(refusal(STALE));
+@@ -78,12 +78,63 @@
+     Request::changes(&state.tasks, files).map_err(rejected)
+ }
+ 
++// 一次工具调用可能先遇到系统沙盒拒绝，用户在原版卡片授权后以同一个请求重试。
++// 只转移本次补丁的模型结论；不持有工作区锁，不保存系统权限，也不跨工具调用缓存。
++pub(crate) struct Retry {
++    model: Model,
++    call: String,
++    environment: String,
++    cwd: codex_utils_path_uri::PathUri,
++    patch: super::Stamp,
++    task: super::Stamp,
++    version: u64,
++    reconsidered: bool,
++    advice: Option<String>,
++}
++
++impl Lease {
++    pub(crate) fn take_retry(&mut self, req: &ApplyPatchRequest, ctx: &ToolCtx) -> Option<Retry> {
++        if !self.local || ctx.cancellation_token.is_cancelled() || self.check_review().is_err() {
++            return None;
++        }
++        let task = packet(&self.state,req).ok()?;
++        Some(Retry {
++            model: self.reviewer.take()?,
++            call: ctx.call_id.clone(),
++            environment: req.turn_environment.selection.environment_id.clone(),
++            cwd: req.action.cwd.clone(),
++            patch: super::stamp(&req.action.patch,false),
++            task: super::reconsider::signature(req,&task),
++            version: self.state.tasks.version,
++            reconsidered: self.reconsidered,
++            advice: self.advice.take(),
++        })
++    }
++}
++
+ pub(crate) async fn authorize(
+     req: &ApplyPatchRequest, attempt: &SandboxAttempt<'_>, ctx: &ToolCtx,
+-    fs: &dyn ExecutorFileSystem, sandbox: Option<&FileSystemSandboxContext>,
++    fs: &dyn ExecutorFileSystem, sandbox: Option<&FileSystemSandboxContext>, prior: Option<Retry>,
+ ) -> Result<Option<Lease>, ToolError> {
+-    let Some(initial) = authorize_once(req, attempt, ctx).await? else { return Ok(None) };
++    let Some(mut initial) = authorize_once(req, attempt, ctx).await? else {
++        return if prior.is_some() { Err(rejected(STALE)) } else { Ok(None) };
++    };
+     let mut task = packet(&initial.state, req)?;
++    if let Some(prior) = prior {
++        // 再校验相对目录、执行环境、实际差异、原件、根轮、模型与人工票据。
++        // 返回同一份执行计划；apply_checked_studio_action 仍在真实写入前逐字节核实文件。
++        if !initial.local || prior.call != ctx.call_id
++            || prior.environment != req.turn_environment.selection.environment_id
++            || prior.cwd != req.action.cwd || prior.patch != super::stamp(&req.action.patch,false)
++            || prior.task != super::reconsider::signature(req,&task)
++            || prior.version != initial.state.tasks.version || prior.model.actor.mode != initial.mode
++        { return Err(rejected(STALE)); }
++        initial.reviewer = Some(prior.model);
++        initial.advice = prior.advice;
++        initial.reconsidered = prior.reconsidered;
++        initial.check_review().map_err(ToolError::Rejected)?;
++        return Ok(Some(initial));
++    }
+     let model = Model::select(&initial.state.reviewer, &ctx.cancellation_token, &initial.mode).map_err(rejected)?;
+     let root = initial.state.thread.clone();
+     let turn = initial.state.turn.clone();
+@@ -115,6 +166,7 @@
+         return Err(rejected(STALE));
+     }
+     lease.reviewer = Some(model);
++    lease.reconsidered = retry;
+     lease.advice = advice;
+     Ok(Some(lease))
+ }
+diff --git a/codex-rs/core/src/tools/runtimes/apply_patch.rs b/codex-rs/core/src/tools/runtimes/apply_patch.rs
+--- a/codex-rs/core/src/tools/runtimes/apply_patch.rs
++++ b/codex-rs/core/src/tools/runtimes/apply_patch.rs
+@@ -72,6 +72,7 @@
+ pub struct ApplyPatchRuntime {
+     committed_delta: AppliedPatchDelta,
+     pub(crate) review_advice: Option<String>,
++    studio_retry: Option<crate::studio_edits::Retry>,
+ }
+ 
+ #[derive(Debug)]
+@@ -196,7 +197,9 @@
+         let sandbox = Self::file_system_sandbox_context_for_attempt(req, attempt);
+         let mut stdout = Vec::new();
+         let mut stderr = Vec::new();
+-        let lease = crate::studio_edits::authorize(req, attempt, ctx, fs.as_ref(), sandbox.as_ref()).await?;
++        let prior = self.studio_retry.take();
++        let first = prior.is_none();
++        let lease = crate::studio_edits::authorize(req, attempt, ctx, fs.as_ref(), sandbox.as_ref(), prior).await?;
+         let result = if let Some(guard) = lease.as_ref() {
+             codex_apply_patch::apply_checked_studio_action(
+                 &req.action, &mut stdout, &mut stderr, fs.as_ref(), sandbox.as_ref(),
+@@ -230,9 +233,13 @@
+             Err(failure) => failure.into_parts().1,
+         };
+         let guarded = lease.is_some();
++        let mut resume = None;
+         if let Some(mut lease) = lease {
+             if !failed && delta.is_exact() && !delta.is_empty() {
+                 self.review_advice = lease.advice.take();
++            }
++            if first && failed && delta.is_empty() && attempt.sandbox_requested && !remote {
++                resume = lease.take_retry(req,ctx);
+             }
+             lease.complete(&delta);
+             if failed && !delta.is_empty() {
+@@ -281,6 +288,8 @@
+                 is_likely_sandbox_denied(local_backend, &output)
+             };
+         if sandbox_denied {
++            // 只有原版审批器确实允许同一请求进入第二次尝试，才会消费这份结论。
++            self.studio_retry = resume;
+             // TODO(iceweasel): Report executor filesystem sandbox backends like process/start so
+             // executor-managed apply_patch denials can emit backend-specific violation telemetry.
+             if local_backend != SandboxType::None {
