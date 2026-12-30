@@ -75,6 +75,7 @@ function main(){
    }
    // c26 不再提供 B27、B28 本地审批。保留历史夹具，当前版本验证命令直通和原生权限转交。
    test('review-human',...flags)
+   test('review-retry',...flags)
    test('thread-review-hold',...flags)
    if(args.includes('--review-timeouts')){
      test('thread-review-timeout',...flags)
