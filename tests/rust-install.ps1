@@ -1,4 +1,4 @@
-# c25 安装与回退验收。仅向新建的便携测试目录安装，不接受已有用户安装目录。
+# c26 安装与回退验收。仅向新建的便携测试目录安装，不接受已有用户安装目录。
 # smoke 保留可测的独立副本；cleanup 只运行同一份已核验的测试卸载器。
 [CmdletBinding()]
 param(
@@ -88,11 +88,13 @@ if($Mode -ne 'cleanup'){
     if($Mode -eq 'rollback'){
         if(!$Previous){throw '回退验收需要指定已核验的旧版。'}
         $previousFile=(Resolve-Path -LiteralPath $Previous).Path
-        if((Split-Path -Leaf $previousFile) -cnotmatch '^Codex-Studio-Setup-(0\.177\.4-c(?:[6789]|1[0-8]|2[0-4]))-x64\.exe$'){
-            throw '只接受 c6 至 c18、c20 至 c24 的已核验安装器。'
+        if((Split-Path -Leaf $previousFile) -cnotmatch '^Codex-Studio-Setup-(0\.177\.4-c(?:[6789]|1[0-8]|2[0-5]))-x64\.exe$'){
+            throw '只接受 c6 至 c18、c20 至 c25 的已核验安装器。'
         }
         $previousVersion=$Matches[1]
-        $previousDigest=if($previousVersion -eq '0.177.4-c24'){
+        $previousDigest=if($previousVersion -eq '0.177.4-c25'){
+            '4600caedeaf0ab29583c3c6146b1a7a8cdd5cf028b1e3e6c12a7907900792130'
+        }elseif($previousVersion -eq '0.177.4-c24'){
             'f56fd77e314bbffc0e78d1e5b4c66e38bb7a2d452c06d2b2132b0b1a31ce3141'
         }elseif($previousVersion -eq '0.177.4-c23'){
             '0184fd219495b2f436f73cc966cce1b1e21fdba1af2f09a75f2ddc4e2ba2cd7a'
@@ -267,7 +269,7 @@ function Invoke-RustTrialProcess([string]$Executable,[string[]]$ProcessArguments
     $processEnv=$envTrial
     # 旧安装器不支持长路径下的 Chromium 临时资料。仅搭建旧版基线时传入同一目录的系统短名。
     # 新版安装、交互升级与回退仍使用原长路径，不能用试验脚本替新版绕开长路径验收。
-    if($Mode -eq 'rollback' -and $previousVersion -notin '0.177.4-c22','0.177.4-c23','0.177.4-c24' -and $Tag -ceq "install-$previousVersion" -and $local.Length+59 -gt 185){
+    if($Mode -eq 'rollback' -and $previousVersion -notin '0.177.4-c22','0.177.4-c23','0.177.4-c24','0.177.4-c25' -and $Tag -ceq "install-$previousVersion" -and $local.Length+59 -gt 185){
         Confirm-RustPlainPath $local
         $aliasPath=(New-Object -ComObject Scripting.FileSystemObject).GetFolder($local).ShortPath
         if($aliasPath -and $aliasPath.Length -lt $local.Length){
@@ -509,7 +511,7 @@ if($Mode -eq 'smoke'){
     Write-Output '安装、来源核对、连接、卸载及保留外来文件完成。'
 }else{
     Install-IsolatedStudio $previousFile $previousVersion
-    $withoutPlugin=$previousVersion -in '0.177.4-c15','0.177.4-c16','0.177.4-c17','0.177.4-c18','0.177.4-c20','0.177.4-c21','0.177.4-c22','0.177.4-c23','0.177.4-c24'
+    $withoutPlugin=$previousVersion -in '0.177.4-c15','0.177.4-c16','0.177.4-c17','0.177.4-c18','0.177.4-c20','0.177.4-c21','0.177.4-c22','0.177.4-c23','0.177.4-c24','0.177.4-c25'
     if($withoutPlugin){
         if(Test-Path -LiteralPath "$destination\$pluginFile"){throw '上个样本不应登记 Studio 插件。'}
     }else{
