@@ -1,0 +1,184 @@
+diff --git a/codex-rs/core/src/guardian/mod.rs b/codex-rs/core/src/guardian/mod.rs
+--- a/codex-rs/core/src/guardian/mod.rs
++++ b/codex-rs/core/src/guardian/mod.rs
+@@ -55,6 +55,59 @@
+ use crate::session::step_settings::ResolvedStepSettings;
+ use crate::session::turn_context::TurnContext;
+ use crate::tools::sandboxing::ApprovalRequestReasons;
++
++// 独立补丁审查不具备操作授权。只改这次可选审批的收件人，保留原生权限门、
++// 拒绝、取消、强制审查和后续人工交互；不写回会话或用户设置。
++pub(crate) fn studio_optional_reviewer(
++    session: &crate::session::session::Session,
++    config: &crate::config::Config,
++    source: &codex_protocol::protocol::SessionSource,
++    model: &str,
++    policy: AskForApproval,
++    reviewer: ApprovalsReviewer,
++) -> ApprovalsReviewer {
++    use codex_protocol::protocol::SessionSource;
++    let requirements = config.config_layer_stack.requirements();
++    if !routes_approval_policy_to_guardian(policy, reviewer)
++        || config.ephemeral
++        || model.is_empty()
++        || !matches!(source, SessionSource::VSCode | SessionSource::Cli | SessionSource::Exec)
++        || is_basic_session_source(source)
++        || requirements.auto_review_required_for_model(model)
++        || requirements.approvals_reviewer.can_set(&ApprovalsReviewer::User).is_err()
++        || !crate::studio_edits::independent_review(&session.thread_id().to_string())
++    {
++        return reviewer;
++    }
++    ApprovalsReviewer::User
++}
++
++pub(crate) async fn studio_turn_reviewer(
++    session: &crate::session::session::Session,
++    turn: &TurnContext,
++    model: &str,
++    policy: AskForApproval,
++    reviewer: ApprovalsReviewer,
++) -> ApprovalsReviewer {
++    if turn.parent_thread_id.is_some() || turn.root_capabilities_restricted
++        || turn.strict_auto_review_enabled()
++        || !routes_approval_policy_to_guardian(turn.approval_policy(), reviewer)
++        || turn.initial_environments.single_local_environment().is_none()
++        || studio_optional_reviewer(session, &turn.config, &turn.session_source, model, policy, reviewer)
++            != ApprovalsReviewer::User
++    {
++        return reviewer;
++    }
++    let live = session.get_config().await;
++    let requirements = live.config_layer_stack.requirements();
++    if requirements.auto_review_required_for_model(model)
++        || requirements.approvals_reviewer.can_set(&ApprovalsReviewer::User).is_err()
++        || turn.strict_auto_review_enabled()
++    {
++        return reviewer;
++    }
++    ApprovalsReviewer::User
++}
+
+ pub(crate) use approval_request::GuardianApprovalRequest;
+ pub(crate) use approval_request::GuardianMcpAnnotations;
+diff --git a/codex-rs/core/src/guardian/decision.rs b/codex-rs/core/src/guardian/decision.rs
+--- a/codex-rs/core/src/guardian/decision.rs
++++ b/codex-rs/core/src/guardian/decision.rs
+@@ -149,6 +149,19 @@
+                     .can_set(&ApprovalsReviewer::User)
+                     .is_err()
+             });
++        // 仅有原生人工回退的操作参与。MCP 在应用/工具显式配置之前选择默认值；
++        // 无人工回退的原生工具与加密调用不能用此处的返回值代替强制裁决。
++        let reviewer = if !require_guardian && context.encrypted_mcp_call.is_none()
++            && let Ok(action) = &request.request
++            && let Some(environment) = action.target_environment_id()
++            && context.environments().resolve_env(Some(environment))
++                .is_ok_and(|env| !env.environment().is_remote())
++        {
++            super::studio_turn_reviewer(&session, turn, &context.model_info.slug,
++                context.approval_policy, context.approvals_reviewer).await
++        } else {
++            context.approvals_reviewer
++        };
+         let has_full_access = context.environments().has_full_access(
+             context.approval_policy,
+             &turn.config.permissions.effective_permission_profile(),
+@@ -225,7 +238,7 @@
+             turn_store: &turn.extension_data,
+             category: request.category,
+             approval_policy: context.approval_policy,
+-            approvals_reviewer: context.approvals_reviewer,
++            approvals_reviewer: reviewer,
+             require_guardian,
+             require_synchronous_review,
+             model_requires_review,
+diff --git a/codex-rs/core/src/codex_thread.rs b/codex-rs/core/src/codex_thread.rs
+--- a/codex-rs/core/src/codex_thread.rs
++++ b/codex-rs/core/src/codex_thread.rs
+@@ -558,8 +558,21 @@
+         if contributors.is_empty() {
+             return;
+         }
+-        let (config, history_initialization, history_mode) =
++        let (mut config, history_initialization, history_mode) =
+             self.session.thread_ready_config().await;
++        // 仅供预热阶段使用一份临时配置，不能把本次选择持久化为线程偏好。
++        if config.approvals_reviewer == ApprovalsReviewer::AutoReview
++            && self.session.services.turn_environments.snapshot_now().single_local_environment().is_some()
++        {
++            let snapshot = self.config_snapshot().await;
++            if snapshot.parent_thread_id.is_none() && !snapshot.ephemeral
++                && crate::guardian::studio_optional_reviewer(&self.session, &config,
++                    &self.session_source, &snapshot.model, snapshot.approval_policy,
++                    config.approvals_reviewer) == ApprovalsReviewer::User
++            {
++                Arc::make_mut(&mut config).approvals_reviewer = ApprovalsReviewer::User;
++            }
++        }
+         for contributor in contributors {
+             contributor
+                 .on_thread_ready(codex_extension_api::ThreadReadyInput {
+@@ -1565,13 +1578,16 @@
+
+     /// Returns the active turn's reviewer, including live updates, or the thread default.
+     pub async fn approvals_reviewer_for_turn(&self, turn_id: &str) -> ApprovalsReviewer {
+-        if let Some((turn, settings, _, _)) = self
++        if let Some((turn, settings, _, strict)) = self
+             .session
+             .active_turn_context_and_strict_auto_review()
+             .await
+             && turn.sub_id == turn_id
+         {
+-            settings.approvals_reviewer()
++            // 原生后台评分也要读同一选择，避免已经交给本人仍启动可选预审。
++            if strict { return settings.approvals_reviewer(); }
++            crate::guardian::studio_turn_reviewer(&self.session, &turn,
++                &settings.model_info.slug, settings.approval_policy(), settings.approvals_reviewer()).await
+         } else {
+             self.config_snapshot().await.approvals_reviewer
+         }
+diff --git a/codex-rs/core/src/mcp_tool_call.rs b/codex-rs/core/src/mcp_tool_call.rs
+--- a/codex-rs/core/src/mcp_tool_call.rs
++++ b/codex-rs/core/src/mcp_tool_call.rs
+@@ -1903,6 +1903,19 @@
+         return McpToolApprovalRequirement::Remembered;
+     }
+
++    // 仅替换普通本地工具的默认审批人，随后仍由连接器解析显式工具、应用和组织约束。
++    let requested_reviewer = if !strict_auto_review && policy.encrypted_call.is_none()
++        && !(is_node_repl_backed_connector(&invocation.server,metadata.connector_id.as_deref())
++            && step_context.settings.model_info.computer_use_review_required())
++        && (environment_id == codex_config::DEFAULT_MCP_SERVER_ENVIRONMENT_ID
++            || step_context.environments.resolve_env(Some(environment_id))
++                .is_ok_and(|env| !env.environment().is_remote()))
++    {
++        crate::guardian::studio_turn_reviewer(sess,turn_context,&step_context.settings.model_info.slug,
++            config.approval_policy.value(),requested_reviewer).await
++    } else {
++        requested_reviewer
++    };
+     let approvals_reviewer = connectors::mcp_approvals_reviewer_from_layers(
+         &config.config_layer_stack,
+         turn_context.config.config_layer_stack.requirements(),
+diff --git a/codex-rs/core/src/session/mcp.rs b/codex-rs/core/src/session/mcp.rs
+--- a/codex-rs/core/src/session/mcp.rs
++++ b/codex-rs/core/src/session/mcp.rs
+@@ -1306,6 +1306,17 @@
+             Some(context) => context.requested_reviewer,
+             None => session.mcp_requested_reviewer(&step_settings).await,
+         };
++        // 不改前面的严格校验、提前拒绝或预检判断。只有常规明文询问可改派给本人。
++        let requested_reviewer = if !scoped
++            && !((is_js_preflight || guardian_scope == GuardianScope::ComputerUse)
++                && review_context.model_info.computer_use_review_required())
++            && approval_context.as_ref().is_none_or(|a| a.review_context.encrypted_mcp_call.is_none())
++        {
++            crate::guardian::studio_turn_reviewer(&session,review_context.turn(),
++                &review_context.model_info.slug,approval_policy,requested_reviewer).await
++        } else {
++            requested_reviewer
++        };
+         let approvals_reviewer = crate::connectors::mcp_approvals_reviewer_from_layers(
+             &mcp_config.config_layer_stack,
+             requirements,
