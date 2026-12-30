@@ -1,0 +1,22 @@
+diff --git a/codex-rs/core/src/studio_edits/appeal.rs b/codex-rs/core/src/studio_edits/appeal.rs
+--- a/codex-rs/core/src/studio_edits/appeal.rs
++++ b/codex-rs/core/src/studio_edits/appeal.rs
+@@ -151,7 +151,17 @@
+ fn reason_sensitive(text: &str) -> bool {
+     let lower = text.to_ascii_lowercase();
+-    if readonly::sensitive(&lower.replace("token"," "))
++    // task-id、disk-id 的词中连字符不表示密钥。只对完整的英文名词加 -id
++    // 处理；独立前缀、附带值及同一句中的其他凭据仍按原规则检查。
++    let mut checked = lower.clone();
++    for (i, _) in lower.match_indices("sk-id") {
++        let stem = lower[..i].bytes().rev().take_while(u8::is_ascii_alphabetic).count();
++        let tail = lower[i+5..].chars().next();
++        if stem >= 2 && !tail.is_some_and(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
++            checked.replace_range(i+2..i+3, " ");
++        }
++    }
++    if readonly::sensitive(&checked.replace("token"," "))
+         || ["api key","access key","access token","refresh token","auth token","session token",
+             "private token","git -c ","git branch ","git worktree ","git status ","get-childitem "]
+             .iter().any(|s|lower.contains(s))
+     {

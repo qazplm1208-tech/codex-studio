@@ -91,6 +91,7 @@ const LAYOUT: &[Target] = &[
             "59-studio-review-appeal.patch",
             "60-studio-appeal-queries.patch",
             "61-studio-review-opt-in.patch",
+            "62-studio-appeal-terms.patch",
         ],
     },
     Target {
@@ -155,6 +156,7 @@ const LAYOUT: &[Target] = &[
             "59-studio-review-appeal.patch",
             "60-studio-appeal-queries.patch",
             "61-studio-review-opt-in.patch",
+            "62-studio-appeal-terms.patch",
         ],
     },
     Target {
@@ -512,6 +514,7 @@ mod tests {
             "59-studio-review-appeal.patch",
             "60-studio-appeal-queries.patch",
             "61-studio-review-opt-in.patch",
+            "62-studio-appeal-terms.patch",
         ];
         for name in ["official", "custom"] {
             let target = LAYOUT.iter().find(|t| t.name == name).unwrap();
