@@ -19,6 +19,21 @@ function command(index){
  return {name:'exec_command',args:{cmd,login:false,tty:false,sandbox_permissions:'require_escalated',
    justification:'本机隔离试验：只读合成样本 '+index}}
 }
+function exactCommand(value,index){
+ const cmd=command(index).args.cmd
+ if(value===cmd)return true
+ // 原版命令卡可能展示完整的宿主启动行，只接受此固定命令的已知本机 PowerShell 包装。
+ const shells=[process.env.STUDIO_QA_PWSH,
+   path.join(process.env.ProgramFiles||'C:\\Program Files','PowerShell','7','pwsh.exe'),
+   path.join(process.env.SystemRoot||'C:\\Windows','System32','WindowsPowerShell','v1.0','powershell.exe')]
+ for(const shell of shells){
+   if(!shell||!path.isAbsolute(shell)||!['pwsh.exe','powershell.exe'].includes(path.basename(shell).toLowerCase()))continue
+   for(const prefix of [JSON.stringify(shell),'"'+shell+'"',shell]){
+     if(value===prefix+' -NoProfile -Command "'+cmd+'"')return true
+   }
+ }
+ return false
+}
 const sample=(choice,decision)=>({choice,decision})
 async function exercise(name,sequence,settings={}){
  const never=!!settings.never,cancel=sequence.at(-1).decision==='cancel'
@@ -51,8 +66,9 @@ async function exercise(name,sequence,settings={}){
      if(q.method!==human)return false
      const expected=expect(),current=active()
      if(!current||current.asks++!==0||q.params.threadId!==d.thread||q.params.cwd!==d.cwd
-        ||q.params.command!==command(step).args.cmd||!expected||never||expected.decision==='auto'){
-       d.errors.push('收到不属于当前合成读取的人工审批：'+name+' / '+step)
+        ||!exactCommand(q.params.command,step)||!expected||never||expected.decision==='auto'){
+       d.errors.push('人工卡与当前合成读取不符：'+name+' / '+step+'，命令匹配='+exactCommand(q.params.command,step)
+          +'，目录匹配='+(q.params.cwd===d.cwd)+'，会话匹配='+(q.params.threadId===d.thread))
        return b.answer(q.id,{decision:'decline'})
      }
      trialPath(d.cwd)
