@@ -2,7 +2,7 @@
 
 下面在仓库根目录执行。建议用短路径，只向新目录输出。正式构建不需要已经安装的 Studio，不依赖 Python、npm、Electron、C# 编译器或 NSIS。
 
-当前源码对应本机候选版 0.177.4-c24，未公开发布。以下命令供本地构建、校验和回归使用。官方原包在安装时另行核验，不随仓库和安装器分发。自行构建的文件应按本次生成的 `SHA256SUMS.txt` 校验。
+当前源码对应本机候选版 0.177.4-c25，未公开发布。以下命令供本地构建、校验和回归使用。官方原包在安装时另行核验，不随仓库和安装器分发。自行构建的文件应按本次生成的 `SHA256SUMS.txt` 校验。
 
 ## 工具和输入
 
@@ -45,8 +45,8 @@ $builder = Join-Path $env:CARGO_TARGET_DIR 'release\StudioBuild.exe'
 $native = Join-Path $repo 'build\runtime-target'
 $bin = Join-Path $repo 'build\binaries'
 $engine = Join-Path $repo 'build\engine'
-$stage = Join-Path $repo 'build\release-c24\stage'
-$release = Join-Path $repo 'build\release-c24\published'
+$stage = Join-Path $repo 'build\release-c25\stage'
+$release = Join-Path $repo 'build\release-c25\published'
 $seven = 'C:\Program Files\7-Zip\7z.exe'
 & $builder package --root $repo --runtime-target $native --binaries $bin --jobs 2 --engine $engine --stage $stage --output $release --sevenzip $seven
 ```
@@ -54,12 +54,12 @@ $seven = 'C:\Program Files\7-Zip\7z.exe'
 - `build` 只编译，接受 `--root`、`--runtime-target`、`--binaries`、`--jobs`；`package` 默认先完成同样的编译。`--dry-run` 仅打印计划。
 - 四个依赖较多的上游入口共用 `build\target`，其他 Rust 程序用独立目录。原生模块用 Cargo 锁文件、路径重映射和 Windows SDK 资源。只改桌面模块并确认既有上游树一致时，可加 `--skip-engines`；已有整套已验收的平铺程序，可在打包时改用 `--reuse-binaries`。两个选项不能同时使用。
 - `StudioPackage.exe` 按白名单收集文件。第一轮不绑定安装清单，生成正式载荷中的官方原包助手。第二轮把清单摘要编入安装助手，再把助手及清单摘要编入原生安装引导器。
-- 编排器为引导器追加标准 ZIP 数据（Zstandard 压缩），再通过 7-Zip 测试、独立展开、核对文件集合和完整摘要。打包时还会检查本机编译的程序是否残留构建用户的普通路径或 Windows 短路径，分别查找窄字符与 UTF-16。只在核验通过后生成 `Codex-Studio-Setup-0.177.4-c24-x64.exe` 及 `SHA256SUMS.txt`。旧版 7-Zip 若不支持该 ZIP 方法，请更新验收工具；最终用户无需安装 7-Zip。
+- 编排器为引导器追加标准 ZIP 数据（Zstandard 压缩），再通过 7-Zip 测试、独立展开、核对文件集合和完整摘要。打包时还会检查本机编译的程序是否残留构建用户的普通路径或 Windows 短路径，分别查找窄字符与 UTF-16。只在核验通过后生成 `Codex-Studio-Setup-0.177.4-c25-x64.exe` 及 `SHA256SUMS.txt`。旧版 7-Zip 若不支持该 ZIP 方法，请更新验收工具；最终用户无需安装 7-Zip。
 
 手动重复校验，不改变当前安装：
 
 ```powershell
-$installer = Join-Path $release 'Codex-Studio-Setup-0.177.4-c24-x64.exe'
+$installer = Join-Path $release 'Codex-Studio-Setup-0.177.4-c25-x64.exe'
 & "$bin\StudioPackage.exe" verify --root $repo --stage $stage --installer $installer --sevenzip $seven
 $check = Start-Process -FilePath $installer -ArgumentList '/VERIFY' -WindowStyle Hidden -Wait -PassThru
 $check.ExitCode
@@ -82,7 +82,7 @@ foreach ($module in $modules) {
 外部测试驱动使用 PowerShell 7.4+ 和 Node.js 24，均不装进产品。试装使用新建的便携目录、临时配置和独立数据库。不要将 `LC_RUN_ROOT` 或 `STUDIO_QA_PORTABLE_ROOT` 指向日常使用的安装目录。使用 `-OfficialSource <独立目录>` 可复用预先下载的官方 `ChatGPT-x64.msix`。脚本不读取日常安装的缓存，安装器仍会联网核对并验签。
 
 ```powershell
-$scratch = (New-Item -ItemType Directory -Path '.\build\accept-c24').FullName
+$scratch = (New-Item -ItemType Directory -Path '.\build\accept-c25').FullName
 .\tests\rust-install.ps1 -Mode smoke -Installer $installer -Scratch $scratch
 # 仅使用上一条命令打印的 TrialRoot 完整路径。
 $env:LC_RUN_ROOT = 'D:\示例\rolltest-012345abcdef\Codex Studio'
@@ -100,7 +100,7 @@ cargo test --release --locked --manifest-path .\crates\bootstrap-rs\Cargo.toml -
 - 历史与投影测试覆盖普通请求、前台压缩、后台压缩、升级历史、长单行差异、按需回读、并发建库、写锁和事务恢复。保留 `--long-idle` 时会实际等待归档进程闲置退出。
 - 兼容性和性能对照另需一份已验收的 c7 副本，保留 c7 原来的 Electron 和测试依赖。设置 `LC_PREVIOUS_ROOT`、`STUDIO_STORAGE_C7` 指向其根目录，使用 `node --no-warnings tests/rust-archive-bench.cjs` 和 `cargo test --locked --manifest-path crates/studio-rs/Cargo.toml --test performance -- --ignored --nocapture paired_offline`。基准使用合成记录，区分首次查询、短时间重复查询、工作集和 CPU，不能反映模型生成速率。
 - 使用 `node --no-warnings tests/turn-bench.cjs` 对照两版应用服务。设置 `STUDIO_BENCH_ROUNDS` 可控制交替轮数。每组在独立空目录发送 21 轮预热后的文本请求、15 轮双工具请求，另计首次文本和首次工具轮；每次读取均使用同样的 23,280 字节合成文本，核对 SSE 首段、工具次数和重复预览。所有请求只到回环地址。
-- 旧版覆盖与真实回退：`.\tests\rust-install.ps1 -Mode rollback -Installer $installer -Previous <已核验的 c6 至 c18、c20 至 c23 安装程序> -Scratch $scratch`。之前的安装程序可能重新联网获取完整 MSIX。
+- 旧版覆盖与真实回退：`.\tests\rust-install.ps1 -Mode rollback -Installer $installer -Previous <已核验的 c6 至 c18、c20 至 c24 安装程序> -Scratch $scratch`。之前的安装程序可能重新联网获取完整 MSIX。
 - 检查完毕后，`.\tests\rust-install.ps1 -Mode cleanup -TrialRoot $env:LC_RUN_ROOT -Scratch $scratch` 只卸载已登记的这份测试副本，保留外来文件和测试日志。
 
 ### c13 独立更新与退出等待
@@ -112,6 +112,15 @@ cargo test --release --locked --manifest-path .\crates\bootstrap-rs\Cargo.toml -
 ```
 
 测试只操作新建并登记的便携副本。它在另一个不可见的 Windows 桌面运行旧版客户端和新版向导。第一次确认后，在等待退出时取消，核对旧版和客户端未受影响；第二次在等待时结束测试客户端的专用进程组，核对向导自动装完。随后检查快捷方式、原配置、固定引擎与备份，执行真实回退并卸载样本。测试桌面不切换到前台，不使用日常窗口。启动器与本机操作间的抢占、取消和中断恢复由 `studio-rs` 的 `update_bridge` 单测覆盖。
+
+### c25 项目简报、复核与默认关闭
+
+在同一隔离试装上执行下列回归。加 `--custom` 走备用服务，`--code` 走代码工具入口。样本仅含合成任务与本地回环，不能拿真实配置做试验。
+
+- `tests/review-opt-in.cjs` 覆盖缺省、旧配置、错误类型、单独打开或同时打开 B31/B32 与按会话选择的组合。直接实现下不产生审查，不创建审查偏好。
+- `tests/review-context.cjs` 检查公开简报的来源与容量、同轮补充、保留实际差异、切换会话与目录时的隔离。
+- `tests/review-appeal.cjs` 检查一次性申请、相同命令、工作目录及权限复验、取消与过期。另加 `--timeout` 运行 75 秒实际超时分支。
+- `tests/review-flow.cjs` 检查计划、按需复核、提案和写前终审之间的连续性。四类记录使用匿名父键，`tests/review-usage.cjs` 另核验会话筛选和去重。
 
 ### c24 工具列表增量更新
 
@@ -152,7 +161,7 @@ node --no-warnings tests/windows-read-encoding.cjs --custom
 
 源码基准从本仓库选 12 份 Rust 文件，各读 8 页、每页 80 行，分别设置相邻页重叠 0、20、40 行。可用 `--reverse` 反转开关测试顺序。六组对照共用一个独立程序，各自使用全新的数据库，完成一组即回收一组。每个缩写都按调用号回读，用完整摘要检查还原内容。输出的 `bytes` 仅计算首次送出结果，不含历史重放；`stored` 是新增加密载荷的字节数，不是整个数据库的物理占用。
 
-如果构建和跨版本试装同属本轮私有目录，可在 `-Mode rollback` 下显式加 `-ReuseHostBuild`。该目录使用 `build\c24-<8 位小写十六进制>`，其中 `.owner` 是本次生成的 32 位无分隔符 GUID，前八位与目录后缀一致。宿主 Cargo 目标是其下已有的 `host`，试装放在同级的 `i-local`。只复用当前 `CARGO_TARGET_DIR` 中已经存在的本轮宿主编译结果；目录或参数不符会中止。普通试装不需要这个选项。
+如果构建和跨版本试装同属本轮私有目录，可在 `-Mode rollback` 下显式加 `-ReuseHostBuild`。该目录使用 `build\c25-<8 位小写十六进制>`，其中 `.owner` 是本次生成的 32 位无分隔符 GUID，前八位与目录后缀一致。宿主 Cargo 目标是其下已有的 `host`，试装放在同级的 `i-local`。只复用当前 `CARGO_TARGET_DIR` 中已经存在的本轮宿主编译结果；目录或参数不符会中止。普通试装不需要这个选项。
 
 ### c21 项目内工作与收尾
 
