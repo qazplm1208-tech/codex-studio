@@ -36,7 +36,7 @@
   let pendingId = 0, generation = 0, poll, toastTimer, abort, cancelDialog
   let route = '', state = {}, lastMarkup = '', locked = false, paused = false, openingThread = false
   let enhanced = false, progressTimer, slowTimer, retryAction, reading, pointerFocus, listPlace
-  let suspended = false, appearanceReady = false
+  let suspended = false, appearanceReady = false, reviewRail
   const tabPlaces = new Map()
   // 只保留本窗口的单项值，不把表单、页面或控件引用交给后台保存。
   const saves = {pending:new Map(), patches:new Map(), errors:new Map(), version:0, running:0, slow:false, timer:null}
@@ -175,7 +175,7 @@
       flush('appearance')
     }
   }
-  const windowType = new MutationObserver(registerAppearance)
+  const windowType = new MutationObserver(()=>{registerAppearance();reviewRail?.sync()})
   function visibility() {
     if (suspended || !attached) return
     emit(JSON.stringify({id:0,name:'visibility',args:{hidden:document.hidden}}))
@@ -186,6 +186,7 @@
     if (pack.backgroundCss) {
       windowType.observe(document.documentElement,{attributes:true,attributeFilter:['data-codex-window-type']})
       registerAppearance()
+      reviewRail?.sync()
     }
     visibility()
   }
@@ -1528,11 +1529,16 @@
   else document.addEventListener('DOMContentLoaded',mount,{once:true})
   document.addEventListener('pointerdown',replyMenu,{capture:true,passive:true})
   document.addEventListener('keydown',replyMenu,{capture:true,passive:true})
+  const reviewReady=()=>attached && appearanceReady && !suspended && !document.hidden &&
+    document.documentElement.dataset.codexWindowType==='electron'
+  const reviewRequest=args=>call('studio_thread_review',args)
+  /* STUDIO_REVIEW_RAIL */
+  if (typeof installReviewRail==='function' && pack.backgroundCss) reviewRail=installReviewRail({
+    ready:()=>reviewReady() && !active(), request:reviewRequest, dark:isDark
+  })
   /* STUDIO_THREAD_REVIEW */
   if (typeof installThreadProtection==='function') installThreadProtection({
-    ready:()=>attached && appearanceReady && !suspended && !document.hidden &&
-      document.documentElement.dataset.codexWindowType==='electron',
-    request:args=>call('studio_thread_review',args),
+    ready:reviewReady,request:reviewRequest,changed:thread=>reviewRail?.changed(thread),
     confirm:confirmThreadProtection,cancel:()=>cancelDialog?.()
   })
   window.addEventListener('pagehide',()=>{

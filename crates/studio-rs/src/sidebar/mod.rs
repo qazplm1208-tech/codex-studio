@@ -115,6 +115,10 @@ fn script(
             "/* STUDIO_THREAD_REVIEW */",
             include_str!("../../resources/sidebar-thread-review.js"),
         )
+        .replace(
+            "/* STUDIO_REVIEW_RAIL */",
+            include_str!("../../resources/sidebar-review-rail.js"),
+        )
         .replace("__STUDIO_PAYLOAD__", &payload.to_string())
 }
 

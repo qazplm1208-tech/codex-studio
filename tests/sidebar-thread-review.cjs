@@ -13,7 +13,7 @@ const wait=()=>new Promise(ok=>setImmediate(ok))
 const marker='data-context-menu-open',prefix='data-app-action-sidebar-thread-'
 
 function fixture(initial={}) {
-  const env={ready:true,queue:[],menus:[],requests:[],questions:[],result:{mode:'direct',revision:'off',available:true,...initial}}
+  const env={ready:true,queue:[],menus:[],requests:[],questions:[],changed:[],result:{mode:'direct',revision:'off',available:true,...initial}}
   const listeners=()=>({
     events:{},
     addEventListener(type,fn,{signal}={}){ (this.events[type]??=[]).push({fn,signal}) },
@@ -67,6 +67,7 @@ function fixture(initial={}) {
     requestAnimationFrame:fn=>env.queue.push(fn)}
   menuScript.runInNewContext(context)({
     ready:()=>env.ready,
+    changed:thread=>env.changed.push(thread),
     request:async args=>{
       env.requests.push({...args})
       if(env.onRequest)return env.onRequest(args)
@@ -118,7 +119,7 @@ test('当前会话与右键目标不同：只取已打开菜单对应的规范�
   assert.equal(f.requests.length,1)
   assert.equal(f.questions.length,0)
 })
-test('三档开启都要明确确认、告知持续审查成本；保留旧版本号一次提交，切回直接实现无额外确认',async()=>{
+test('三档开启说明补丁边界和人工审批；只在保存成功后通知右栏，切回直接实现无额外确认',async()=>{
   const f=fixture()
   await f.open()
   for(const mode of ['agent','user','patch','direct']){
@@ -130,10 +131,12 @@ test('三档开启都要明确确认、告知持续审查成本；保留旧版�
   }
   assert.equal(f.requests.length,5)
   assert.equal(f.questions.length,3)
-  for(const q of f.questions)for(const term of ['这条会话','本轮','普通连续读取','计划','范围','偏离','实际写入前','本会话','模型用量','阻止本次写入'])assert.ok(q.body.includes(term),term)
+  assert.deepEqual(f.changed,[b,b,b,b])
+  assert.match(f.button().getAttribute('aria-label'),/改动审查，当前：直接实现/)
+  for(const q of f.questions)for(const term of ['这条会话','写入前核对代码补丁','不审查终端命令或普通计划','帮我批准','原版询问你','模型用量','阻止本次写入','右侧摘要','写入前等我确认'])assert.ok(q.body.includes(term),term)
   assert.match(f.questions[0].body,/超时.*不自动放行/)
   assert.match(f.questions[1].body,/确认后才能写入.*当轮.*补报/)
-  assert.match(f.questions[2].title,/代理持续审查/)
+  assert.match(f.questions[2].title,/代理审查补丁/)
 })
 test('不是本机 Codex 行、不可操作、多选或编号畸形，就不查不写',async()=>{
   for(const alter of [
@@ -195,14 +198,15 @@ test('只接管穿过新入口的一步和子菜单内的方向键，Esc/← 可
   assert.equal(f.questions.length,1)
   assert.equal(f.result.mode,'user')
 })
-test('缺少 B27/B28 时保留当前偏好，允许切回直接实现，不能代开依赖',async()=>{
+test('审查暂不可用时保留当前偏好，允许切回直接实现，不提示已移除的本地保护',async()=>{
   const f=fixture({mode:'agent',available:false,revision:'只读回执'})
   await f.open()
   f.click(f.button())
   assert.equal(f.doc.activeElement,f.options()[0])
   for(const n of f.options().slice(1)){
     assert.equal(n.getAttribute('aria-disabled'),'true')
-    assert.match(n.title,/B27.*B28/)
+    assert.match(n.title,/审查暂不可用/)
+    assert.doesNotMatch(n.title,/B27|B28/)
     for(const key of ['ArrowUp','ArrowDown','End','Home']){
       n.focus();f.click(n);f.key('Enter')
       assert.equal(f.requests.length,1)
@@ -236,6 +240,7 @@ test('确认前取消、换行、关闭或菜单消失：不写；确认过程�
     respond(action!=='no')
     await wait()
     assert.equal(f.requests.length,1,action)
+    assert.deepEqual(f.changed,[])
   }
 })
 test('借用可见标签或修改选项属性不能改成另一个模式',async()=>{
@@ -281,6 +286,7 @@ test('回包编号、模式、版本错误时不显示；状态冲突不重试�
   assert.equal(f.button().getAttribute('aria-disabled'),'true')
   f.click(f.button());f.key('Enter')
   assert.equal(f.requests.length,2)
+  assert.deepEqual(f.changed,[])
   assert.match(f.button().getAttribute('aria-label'),/重新打开/)
   f.key('ArrowUp')
   assert.equal(f.doc.activeElement,f.menu.children[1])

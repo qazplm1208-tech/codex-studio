@@ -1,15 +1,16 @@
 // 仅给原版已打开的本地会话菜单增加一个入口。不读标题、聊天内容或账号，不从当前会话推断目标。
-function installThreadProtection({ready,request,confirm,cancel}) {
+function installThreadProtection({ready,request,confirm,cancel,changed}) {
   const rowSelector='#root #app-shell-sidebar nav[role=navigation] [data-app-action-sidebar-thread-row]'
   const menuSelector='[role=menu][data-radix-menu-content][data-state=open]'
   const modes=[
-    ['direct','直接实现','默认 · 无审查调用','沿用当前引擎的保护设置，不额外调用审查代理。'],
-    ['patch','代理持续审查','不先报范围','不要求事先申报文件范围。'],
+    ['direct','直接实现','默认 · 无审查调用','使用原版权限设置，不调用独立审查代理。'],
+    ['patch','代理审查补丁','不先报范围','不要求事先申报文件范围。'],
     ['agent','代理代审范围和补丁','','AI 先列文件和理由，由审查代理核对范围和实际补丁。每轮重新核对，新增文件需补报；不得越权。拿不准或超时交给你确认，不自动放行。'],
     ['user','我定范围，代理审补丁','','AI 先列文件和理由，等你确认后才能写入。授权仅当轮有效，新增文件需补报。审查代理仍会核对实际补丁。']
   ]
-  const ongoing='仅对这条会话生效。代理从本轮起持续跟进，普通连续读取合并查看。代理会审查计划、范围变化和偏离迹象，并在实际写入前核验补丁。这些审查会额外消耗本会话的模型用量。'
-  const blocked='审查不可用时阻止本次写入。切回“直接实现”可停止后续审查。'
+  const ongoing='仅对这条会话生效。独立代理在写入前核对代码补丁，不审查终端命令或普通计划。审查会额外消耗本会话的模型用量。'
+  const blocked='即使选择了“帮我批准”，需要权限时仍由原版询问你。审查不可用时阻止本次写入。\n在右侧摘要展开“改动审查”可查看记录。开启“写入前等我确认”后，请在那里同意或退回。'
+  const unavailable='审查暂不可用，可切回直接实现。'
   const optionKeys=new WeakMap()
   let current,serial=0
   function identity(row) {
@@ -84,11 +85,11 @@ function installThreadProtection({ready,request,confirm,cancel}) {
   }
   function describe(view,status) {
     const selected=modes.find(([key])=>key===status.mode)
-    const name=['直接实现','持续审查','代理代审','我定范围'][modes.indexOf(selected)]
+    const name=['直接实现','审查补丁','代理代审','我定范围'][modes.indexOf(selected)]
     view.status=status
     view.button.firstElementChild.lastElementChild.textContent=name+' ›'
-    view.button.setAttribute('aria-label','改动保护，当前：'+selected[1])
-    view.button.title=status.available ? selected[1]+'。'+selected[3] : status.notice || '需开启 B27 和 B28。'
+    view.button.setAttribute('aria-label','改动审查，当前：'+selected[1])
+    view.button.title=status.available ? selected[1]+'。'+selected[3] : unavailable
   }
   function openSub(view) {
     if (view.busy || view.sub || !valid(view)) return
@@ -96,7 +97,7 @@ function installThreadProtection({ready,request,confirm,cancel}) {
     sub.id='studio-thread-modes-'+(++serial)
     sub.className=view.menu.className
     sub.setAttribute('role','menu')
-    sub.setAttribute('aria-label','改动保护')
+    sub.setAttribute('aria-label','改动审查')
     sub.setAttribute('popover','manual')
     sub.style.cssText='position:fixed;inset:auto;margin:0;border:0;max-height:calc(100vh - 12px);max-width:calc(100vw - 12px)'
     for (const [key,label,hint,detail] of modes) {
@@ -106,8 +107,8 @@ function installThreadProtection({ready,request,confirm,cancel}) {
       option.dataset.studioThreadMode=key
       option.setAttribute('aria-checked',String(selected))
       option.setAttribute('aria-disabled',String(disabled))
-      option.firstElementChild.lastElementChild.textContent=disabled?'需 B27、B28':hint
-      option.title=disabled ? view.status.notice || '需开启 B27 和 B28。' : detail
+      option.firstElementChild.lastElementChild.textContent=disabled?'暂不可用':hint
+      option.title=disabled ? unavailable : detail
       sub.append(option)
     }
     view.menu.append(sub)
@@ -140,8 +141,9 @@ function installThreadProtection({ready,request,confirm,cancel}) {
       }
       if (!valid(view) || !view.sub?.isConnected || option.parentElement!==view.sub) return
       const result=await request({action:'set',thread,mode,revision:status.revision,accept:true})
+      if (verified(view,result) && result.mode===mode) changed?.(thread)
       if (!valid(view)) return
-      if (!verified(view,result) || result.mode!==mode) throw Error('未确认改动保护设置。')
+      if (!verified(view,result) || result.mode!==mode) throw Error('未确认改动审查设置。')
       describe(view,result)
       closeSub(view,true)
       view.busy=false
@@ -150,7 +152,7 @@ function installThreadProtection({ready,request,confirm,cancel}) {
       closeSub(view,true)
       view.button.firstElementChild.lastElementChild.textContent='请重开'
       view.button.title='未确认设置，重新打开此会话的菜单后再核对。'
-      view.button.setAttribute('aria-label','改动保护，'+view.button.title)
+      view.button.setAttribute('aria-label','改动审查，'+view.button.title)
       view.button.setAttribute('aria-disabled','true')
     } finally {
       view.confirming=false
@@ -177,7 +179,7 @@ function installThreadProtection({ready,request,confirm,cancel}) {
     }
     if (!['ArrowDown','ArrowUp','Home','End'].includes(e.key)) return
     const box=child?sub:menu, list=availableItems(box,target===button?button:null), at=list.indexOf(target)
-    // 缺少依赖时，鼠标仍能让已禁用的单选项获得焦点。方向键回到唯一可选的“直接实现”。
+    // 不可用时，鼠标仍能让已禁用的单选项获得焦点。方向键回到唯一可选的“直接实现”。
     if (child && at<0 && list.length) {consume();focus(list[0],box);return}
     if (at<0) return
     const idx=e.key==='Home'?0:e.key==='End'?list.length-1:(at+(e.key==='ArrowUp'?-1:1)+list.length)%list.length
@@ -202,7 +204,7 @@ function installThreadProtection({ready,request,confirm,cancel}) {
     if (!valid(view) || !verified(view,result) || !sample.isConnected) return stop(view)
     view.sample=sample
     const icon='<svg width="16" height="16" viewBox="0 0 20 20" stroke="currentColor" fill="none" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 2 3.5 5v4.5c0 4 2.6 6.5 6.5 8.5 3.9-2 6.5-4.5 6.5-8.5V5L10 2ZM7.3 9.7l1.9 2 3.7-4"/></svg>'
-    const button=view.button=item(view,'改动保护','menuitem',icon)
+    const button=view.button=item(view,'改动审查','menuitem',icon)
     button.setAttribute('data-studio-thread-review','')
     button.setAttribute('aria-haspopup','menu')
     button.setAttribute('aria-expanded','false')
