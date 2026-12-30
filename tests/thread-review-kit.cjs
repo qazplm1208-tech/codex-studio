@@ -13,7 +13,7 @@ const unused='const LIMIT: u8 = 7;',extra='const LIMIT: u8 = 8;'
 const body=['// time','',initial,'','fn display() {}',''].join('\n')
 const papers={[main]:body,[unrelated]:unused+'\n','docs/sample.txt':marker+'\n','private.txt':never+'\n'}
 const userTask='修正计时器默认值，保留其他已有内容。'
-const roleNames={change:'studio_change_review_v1',scope:'studio_scope_review_v1',progress:'studio_progress_review_v1',appeal:'studio_appeal_review_v1'}
+const roleNames={change:'studio_change_review_v1',scope:'studio_scope_review_v1'}
 const profile=(d,id=d.thread)=>sha('studio-change-review-v1\0'+id)
 function mode(d,choice,id=d.thread){
  assert.ok(['direct','patch','user','agent','broken'].includes(choice))
@@ -57,11 +57,13 @@ function reviewPacket(p){
  assert.ok(Array.isArray(data.tasks)&&data.tasks.length>0)
  if(name==='change')assert.ok(data.changes.length>=1)
  if(name==='scope')assert.ok(data.files.length>=1)
- if(name==='appeal'){
-   assert.ok(Array.isArray(data.actions)&&data.actions.length,'命令复核必须有可独立核实的动作')
-   assert.ok(typeof data.reason==='string'&&data.reason.trim(),'命令复核必须由主代理补充必要理由')
+ if(data.reconsideration){
+   assert.equal(name,'change')
+   assert.equal(data.reconsideration.reference_only,true)
+   assert.ok(typeof data.reconsideration.reason==='string'&&data.reconsideration.reason.trim())
  }
- return {name,data,bytes:Buffer.byteLength(input)}
+ assert.deepEqual(p.text.format.schema.required.slice().sort(),['basis','decision','issues','reason','suggestion'])
+ return {name:data.reconsideration?'appeal':name,data,bytes:Buffer.byteLength(input)}
 }
 const ok=(suggestion='')=>({decision:'allow',issues:[],suggestion})
 function price(n){return {input_tokens:1111+n,input_tokens_details:{cached_tokens:0},output_tokens:13,total_tokens:1124+n}}
@@ -147,7 +149,13 @@ async function run({choice='patch',prompt=userTask,prepare,started,review,answer
     audit[name]++;audit.totalBytes+=bytes
     const verdict=await review({name,data,d:x,audit,bridge,p,headers})
     if(verdict?.rawAction)return verdict.rawAction
-    return {say:typeof verdict==='string'?verdict:JSON.stringify(verdict)}
+    // 特意传入的原始字符串保留原样，用于缺字段、错误 JSON 与不可显示内容的拒绝用例。
+    const message=typeof verdict==='string'?verdict:JSON.stringify({
+      basis:'依据本轮计时器要求和实际差异',
+      reason:verdict?.decision==='allow'?'改动与当前任务一致':verdict?.decision==='revise'?'存在额外改动':'需要再确认当前范围',
+      ...verdict,
+    })
+    return {say:message}
  })
  assert.equal(server.received,audit.main+audit.scope+audit.change+audit.progress+audit.appeal)
  if(usage)usageAudit(d,audit)

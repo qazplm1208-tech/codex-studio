@@ -15,10 +15,10 @@ function main(){
  const args=process.argv.slice(2),full=args.includes('--integration')
  assert.ok(Number(process.versions.node.split('.')[0])>=24,'外部协议测试请使用 Node 24 或更高版本')
  const files=fs.readdirSync(__dirname).filter(x=>x.endsWith('.cjs')).map(x=>'tests/'+x)
- for(const f of ['host','sidebar','sidebar-appearance','sidebar-feedback','sidebar-thread-review'])files.push('crates/studio-rs/resources/'+f+'.js')
+ for(const f of ['host','sidebar','sidebar-appearance','sidebar-feedback','sidebar-thread-review','sidebar-review-rail'])files.push('crates/studio-rs/resources/'+f+'.js')
  files.push('crates/studio-rs/src/background/snapshot.js')
  for(const f of files)check(process.execPath,['--check',f])
- check(process.execPath,['--test','tests/sidebar-navigation.cjs','tests/sidebar-appearance.cjs','tests/sidebar-feedback.cjs','tests/sidebar-thread-review.cjs','tests/sidebar-settings.cjs','tests/revision-filter.cjs','tests/revision-dependencies.cjs','tests/compact-upstream.cjs','tests/trial-scope-test.cjs'])
+ check(process.execPath,['--test','tests/sidebar-navigation.cjs','tests/sidebar-appearance.cjs','tests/sidebar-feedback.cjs','tests/sidebar-thread-review.cjs','tests/review-rail.cjs','tests/sidebar-settings.cjs','tests/revision-filter.cjs','tests/revision-dependencies.cjs','tests/compact-upstream.cjs','tests/trial-scope-test.cjs'])
  const config=path.resolve(process.env.LC_RUN_ROOT||path.join(root,'dist/Codex-0.177.4'))
  const runtime=path.resolve(process.env.LC_RUNTIME_EXE||path.join(config,'desktop/resources/app/StudioRuntime.exe'))
  if(!fs.existsSync(runtime))throw Error('请提供 LC_RUNTIME_EXE 或安装到隔离的 LC_RUN_ROOT')
@@ -73,19 +73,8 @@ function main(){
      }
      if(args.includes('--stress'))test('workspace-overlap-bench',...flags,...format)
    }
-   test('edit-guard',...flags)
-   test('edit-guard-turns',...flags)
-   test('edit-guard-files',...flags)
-   test('edit-guard-integrity',...flags)
-   test('edit-guard-git',...flags)
-   test('edit-guard-permissions',...flags)
-   test('edit-guard-tree',...flags)
-   test('edit-guard-isolate',...flags)
-   test('edit-scope-language',...flags)
-   test('edit-guard-rename',...flags)
-   test('edit-guard-format',...flags)
-   test('edit-commands',...flags)
-   test('edit-command-accuracy',...flags)
+   // c26 不再提供 B27、B28 本地审批。保留历史夹具，当前版本验证命令直通和原生权限转交。
+   test('review-human',...flags)
    test('thread-review-hold',...flags)
    if(args.includes('--review-timeouts')){
      test('thread-review-timeout',...flags)
@@ -93,7 +82,6 @@ function main(){
    }
    test('tool-reviews',...flags,...(args.includes('--stress')?['--stress']:[]))
    test('tool-reviews','--code',...flags)
-   if(args.includes('--stress'))test('edit-guard-bench',...flags)
  }
  for(const flags of [[],['--custom']])test('workspace-hygiene',...flags)
  for(const flag of ['--official','--custom'])test('compact-semantics',flag)

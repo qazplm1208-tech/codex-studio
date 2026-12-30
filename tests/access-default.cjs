@@ -11,7 +11,7 @@ assert.ok(source&&path.isAbsolute(source),'需要独立的测试载荷')
 const marker='本地权限夹具 · 只供本次验证'
 const file='studio-access-fixture.txt'
 const defaultAccess={approvalPolicy:'never',approvalsReviewer:'user'}
-async function run(kind,guarded=false){
+async function run(kind,legacy=false){
  const desktop=kind!=='other'
  if(desktop)process.env.CODEX_STUDIO_DESKTOP='1'
  else delete process.env.CODEX_STUDIO_DESKTOP
@@ -34,9 +34,8 @@ async function run(kind,guarded=false){
  let checked=0
  // Windows 的备用服务在缺少工作区后端时会回落到只读；这里让两套服务都实际走工作区策略。
  const extra=kind==='workspace'&&variant==='custom'?['-c','features.prefer_mxc=true']:[]
- // 原审批策略独立回归：B28 关时仍须通过原来的实际删除和拒绝用例。
- // 再按出厂默认重放同一批全权限操作，核实保护拦截的不是审批器、也没有请求放权。
- const prefs=baseline||guarded?{}:{studioRevisions:{B28:false}}
+ // 旧版本保留的 B27、B28 不再参与任何命令审批，系统权限决定保持不变。
+ const prefs=legacy?{studioRevisions:{B27:true,B28:true}}:{}
  await play({source,variant,threadSettings,turnSettings,extra,prefs,
     prepare({runtime,cwd,home}){
       assert.equal(trialPath(cwd),fs.realpathSync(cwd))
@@ -69,12 +68,7 @@ async function run(kind,guarded=false){
        const message=output(p)
        assert.ok(message.length>0,'缺少执行回执')
        const exists=fs.existsSync(sample)
-       if(guarded&&(!simulate||n>2)){
-          assert.ok(exists&&fs.readFileSync(sample,'utf8')===marker,kind+' 的受保护文件被改动')
-          assert.ok(message.includes('改动保护'),kind+' 没有命中独立写入保护')
-          checked++
-          return null
-       }
+       assert.ok(!message.includes('改动保护'),'遗留本地命令保护仍然生效')
        if(!permitted){
           assert.ok(exists,kind+' 不应获得执行权限')
           assert.ok(/拒绝|rejected|blocked|approval|policy|approv|escalat|sandbox/i.test(message),kind+' 未收到拒绝原因')
@@ -106,7 +100,7 @@ async function run(kind,guarded=false){
  })
  assert.equal(checked,simulate?2:1)
  assert.deepEqual(actions,[],'该场景不应触发额外审核调用')
- console.log(variant,kind,guarded?'默认保护已拦截':permitted?'仅在完全访问下实际执行':'未执行，保留限制')
+ console.log(variant,kind,legacy?'旧保护开关已忽略':permitted?'仅在完全访问下实际执行':'未执行，保留限制')
 }
 async function main(){
  for(const kind of ['full','named','other','workspace','readonly','switch-on','switch-off','deny','prompt','elevated',...(baseline?[]:['batch'])])await run(kind)

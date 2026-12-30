@@ -4,10 +4,12 @@ const {assert,variant,via,run,body,main,initial,modified,one,read,tree,exec,inpu
 const {git}=require('./edit-guard-kit.cjs')
 const schema=p=>JSON.stringify([p.tools||[],p.input.filter(x=>x.type==='additional_tools')])
 const query='git -C . branch -a'
-const ticket=/review_id=[0-9a-f]{24}\b/
+const ticket=/review_id=[0-9a-f]{24}\b/ // 旧命令回执不得出现
 const configs=[
  {name:'默认',revisions:undefined},
  {name:'旧版',revisions:{B29:false,B30:true}},
+ {name:'旧版保护开启',revisions:{B27:true,B28:true}},
+ {name:'旧版保护关闭',revisions:{B27:false,B28:false,B31:true,B32:true}},
  {name:'明确关闭',revisions:{B31:false,B32:false}},
  {name:'错误的字段',revisions:{B31:'true',B32:1}},
  {name:'仅简报',revisions:{B31:true}},
@@ -17,7 +19,7 @@ const configs=[
 const results=[]
 async function sample(choice,{name,revisions}){
  const active=choice!=='direct'
- const brief=active&&revisions?.B31===true,claim=active&&revisions?.B32===true
+ const brief=active&&revisions?.B31===true
  let prior,head,work,settings
  const {audit}=await run({choice,prefs:{studioRevisions:revisions},usage:true,
   prompt:'核对本地计时器的工作分支，调整初值。保留其他项目。',
@@ -37,9 +39,9 @@ async function sample(choice,{name,revisions}){
    }
    if(n===2){
     assert.equal(audit.appeal,0)
-    assert.equal(ticket.test(text),claim)
-    if(active)assert.ok(text.includes('改动保护')&&!text.includes('* '+head))
-    else assert.ok(!text.includes('改动保护')&&text.includes(head))
+    assert.ok(!ticket.test(text)&&!text.includes('改动保护'))
+    assert.ok(text.includes('* '+head),'普通命令应只执行原版权限检查')
+    assert.ok(!schema(p).includes('studio_reconsider_patch'),'命令不会发布补丁重审入口')
     if(choice==='user'||choice==='agent')return proposal([[main,'update']])
     return one()
    }
@@ -61,7 +63,7 @@ async function sample(choice,{name,revisions}){
  assert.equal(audit.change,Number(active))
  assert.equal(audit.scope,Number(choice==='agent'))
  assert.equal(audit.asks,Number(choice==='user'))
- results.push({name,choice,brief,claim,extraRequests:audit.appeal,review:audit.change})
+ results.push({name,choice,brief,extraRequests:audit.appeal,review:audit.change})
 }
 ;(async()=>{
  for(const options of configs)for(const choice of ['direct','patch']){
