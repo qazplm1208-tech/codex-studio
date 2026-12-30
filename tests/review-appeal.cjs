@@ -160,6 +160,8 @@ async function negative(){
        const fake="apply_patch <<'PATCH'\n"+block(change(main,initial,modified))+"PATCH"
        altered=[invoke(cmd,{review_id:id}),invoke(cmd,{review_reason:why}),apply(cmd,id,{review_reason:'   '}),
          apply(cmd,id,{review_reason:'必要性 QA_FAKE_LOCAL_TOKEN'}),apply(cmd,id,{review_reason:'例'.repeat(121)}),
+         apply(cmd,id,{review_reason:'核对独立前缀 sk-id'}),apply(cmd,id,{review_reason:'核对 task-id 后的 sk-FAKE'}),
+         apply(cmd,id,{review_reason:'核对 task-idextra 的工作树'}),apply(cmd,id,{review_reason:'检查 task-id-FAKE'}),
          apply(cmd,'0'.repeat(24)),apply('Get-TimeZone',id),apply("Write-Output 'UNEXPECTED_REVIEW_RUN'",id),
          apply(fake,id),apply(cmd,id,{workdir:'src'}),apply(cmd,id,{login:true}),apply(cmd,id,{tty:true}),
          apply(cmd,id,{sandbox_permissions:'require_escalated',justification:'仅合成测试，拒绝提升权限'})]
