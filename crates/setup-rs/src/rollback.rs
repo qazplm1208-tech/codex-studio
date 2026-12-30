@@ -281,6 +281,7 @@ mod isolated_upgrade {
                 | "0.177.4-c21"
                 | "0.177.4-c22"
                 | "0.177.4-c23"
+                | "0.177.4-c24"
         ));
         let original_settings = manifest::read_settings(&path).unwrap().unwrap();
         let (prior, _) = active.previous(&path).unwrap();
@@ -295,6 +296,7 @@ mod isolated_upgrade {
                 | "0.177.4-c21"
                 | "0.177.4-c22"
                 | "0.177.4-c23"
+                | "0.177.4-c24"
         ) {
             assert!(files::meta(&previous_plugin).unwrap().is_none());
             None

@@ -13,7 +13,7 @@ const unused='const LIMIT: u8 = 7;',extra='const LIMIT: u8 = 8;'
 const body=['// time','',initial,'','fn display() {}',''].join('\n')
 const papers={[main]:body,[unrelated]:unused+'\n','docs/sample.txt':marker+'\n','private.txt':never+'\n'}
 const userTask='修正计时器默认值，保留其他已有内容。'
-const roleNames={change:'studio_change_review_v1',scope:'studio_scope_review_v1',progress:'studio_progress_review_v1'}
+const roleNames={change:'studio_change_review_v1',scope:'studio_scope_review_v1',progress:'studio_progress_review_v1',appeal:'studio_appeal_review_v1'}
 const profile=(d,id=d.thread)=>sha('studio-change-review-v1\0'+id)
 function mode(d,choice,id=d.thread){
  assert.ok(['direct','patch','user','agent','broken'].includes(choice))
@@ -57,6 +57,10 @@ function reviewPacket(p){
  assert.ok(Array.isArray(data.tasks)&&data.tasks.length>0)
  if(name==='change')assert.ok(data.changes.length>=1)
  if(name==='scope')assert.ok(data.files.length>=1)
+ if(name==='appeal'){
+   assert.ok(Array.isArray(data.actions)&&data.actions.length,'命令复核必须有可独立核实的动作')
+   assert.ok(typeof data.reason==='string'&&data.reason.trim(),'命令复核必须由主代理补充必要理由')
+ }
  return {name,data,bytes:Buffer.byteLength(input)}
 }
 const ok=(suggestion='')=>({decision:'allow',issues:[],suggestion})
@@ -97,20 +101,21 @@ function usageAudit(d,audit){
  assert.equal(new Set(rows.map(v=>v.response)).size,rows.length,'响应重复记账')
  assert.equal(rows.filter(v=>v.role==='main').length,audit.main,'主会话的独立用量有差异')
  const ids=new Set(rows.filter(v=>v.role==='main').map(v=>v.thread))
- for(const name of ['change','scope','progress']){
+ for(const name of ['change','scope','progress','appeal']){
    const agents=rows.filter(v=>v.reviewKind===name)
    assert.equal(agents.length,audit[name],name+' 审查用量不符')
    for(const v of agents){
      assert.ok(v.kind==='sample'&&v.role==='agent'&&!ids.has(v.thread),'误并入主会话样本')
+     assert.ok(ids.has(v.parentThread),'审查用量未关联本轮匿名主会话')
      assert.ok(v.input>=1112&&v.output===13&&!v.cache&&!v.route,'审查不应使用主会话的缓存或路由快照')
    }
  }
- assert.equal(rows.length,audit.main+audit.change+audit.progress+audit.scope)
+ assert.equal(rows.length,audit.main+audit.change+audit.progress+audit.scope+audit.appeal)
 }
 async function run({choice='patch',prompt=userTask,prepare,started,review,answer,steps,afterTurn,prefs={},config=[],extra=[],interrupt=false,custom=variant,usage=false,localDeadlineMs,threadSettings=fixed,noRepo=false,ws=false,remoteCompact=false,meter=price}){
  process.env.CODEX_STUDIO_DESKTOP='1'
  let d,bridge,count=0
- const audit={change:0,scope:0,progress:0,asks:0,main:0,totalBytes:0}
+ const audit={change:0,scope:0,progress:0,appeal:0,asks:0,main:0,totalBytes:0}
  const server=await play({variant:custom,threadSettings,prompt,config,extra,fixtureBudget:126,localDeadlineMs,
    ws,acceptHttp:ws?p=>Boolean(reviewPacket(p)):undefined,
    prefs:{mode:'hybrid',usageStats:usage,routeMonitor:false,autoProbe:false,studioRevisions:{B29:false},...prefs},
@@ -144,7 +149,7 @@ async function run({choice='patch',prompt=userTask,prepare,started,review,answer
     if(verdict?.rawAction)return verdict.rawAction
     return {say:typeof verdict==='string'?verdict:JSON.stringify(verdict)}
  })
- assert.equal(server.received,audit.main+audit.scope+audit.change+audit.progress)
+ assert.equal(server.received,audit.main+audit.scope+audit.change+audit.progress+audit.appeal)
  if(usage)usageAudit(d,audit)
  return {d,audit}
 }
