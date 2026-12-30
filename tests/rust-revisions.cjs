@@ -35,7 +35,7 @@ assert.equal(effects.F06,'下次打开 Studio 页时生效。')
 assert.equal(defaults.B07,true)
 assert.equal(defaults.B09,true)
 assert.equal(defaults.B10,true)
-assert.equal(Object.keys(defaults).length,42)
+assert.equal(Object.keys(defaults).length,44)
 assert.equal(defaults.B29,false)
 assert.match(effects.B29,/F03/)
 assert.equal(list().items.find(x=>x.id==='B29').title,'AI 工具评价')
@@ -44,7 +44,8 @@ assert.deepEqual(state(run(['off','B29'])),defaults)
 assert.equal(list().conditions,undefined,'页面专用条件不向外部命令行公开')
 const added={F07:'分项回退筛选',F08:'分项依赖提示',F09:'普通设置定位',
  B22:'后台网页临时目录回收',B23:'归档余量利用',B24:'连续阅读去重',B25:'中文读取乱码校正',B26:'工作区连续翻页去重',
- B27:'补丁改动保护',B28:'高影响命令保护',B30:'工具列表增量更新',F10:'大额未命中占比'}
+ B27:'补丁改动保护',B28:'高影响命令保护',B30:'工具列表增量更新',
+ B31:'审查前同步项目背景',B32:'拦截后申请复核',F10:'大额未命中占比'}
 for(const [id,title] of Object.entries(added)){
  const item=list().items.find(x=>x.id===id)
  assert.equal(item.title,title)
@@ -61,6 +62,15 @@ assert.match(effects.F10,/缓存诊断/)
 assert.match(effects.B27,/主任务/)
 assert.match(effects.B28,/B27/)
 assert.match(effects.B30,/下次模型请求.*不改变可用工具和权限/)
+assert.match(effects.B31,/开启审查的主会话.*下次审查.*不额外调用模型/)
+assert.match(effects.B32,/开启审查的主会话.*直接实现.*不申请复核.*下次拦截.*保留本地保护/)
+assert.match(list().items.find(x=>x.id==='B31').description,/简报不扩大授权.*原有审查依据/)
+assert.match(list().items.find(x=>x.id==='B32').description,/本地只读.*按需申请一次复核.*须说明理由.*模型用量.*原操作.*不扩大授权/)
+assert.deepEqual(state(run(['off','B31'])),{...defaults,B31:false})
+assert.deepEqual(state(run(['off','B32'])),{...defaults,B31:false,B32:false})
+assert.deepEqual(state(run(['on','B31'])),{...defaults,B32:false})
+assert.deepEqual(state(run(['on','B32'])),defaults)
+assert.deepEqual(pref(),initial)
 assert.deepEqual(state(run(['off','B27'])),{...defaults,B27:false})
 assert.deepEqual(state(run(['off','B28'])),{...defaults,B27:false,B28:false})
 assert.deepEqual(state(run(['on','B27'])),{...defaults,B28:false})
@@ -167,6 +177,10 @@ for(const args of [[],['off'],['off','Z99'],['list','F02'],['on','F01','--offici
 assert.throws(()=>ctx.call('studio_revision',{id:'F01',enabled:false}))
 assert.throws(()=>ctx.settings({studioRevisions:{B30:false}}))
 assert.throws(()=>ctx.call('studio_revision',{id:'B30',enabled:false}))
+for(const id of ['B31','B32']){
+ assert.throws(()=>ctx.settings({studioRevisions:{[id]:false}}))
+ assert.throws(()=>ctx.call('studio_revision',{id,enabled:false}))
+}
 assert.throws(()=>ctx.call('studio_appearance',{action:'state'}))
 assert.throws(()=>ctx.call('studio_glass',{transparency:42,blur:13}))
 assert.throws(()=>ctx.call('studio_feedback',{action:'status'}))

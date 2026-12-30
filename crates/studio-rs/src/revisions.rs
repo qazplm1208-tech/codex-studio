@@ -206,6 +206,20 @@ const CATALOG: &[Entry] = &[
         restart: false,
     },
     Entry {
+        id: "B31",
+        default_on: true,
+        title: "审查前同步项目背景",
+        description: "审查时附上相关模块、已有约束和主代理补充的简报。简报不扩大授权。关闭后恢复原有审查依据。",
+        restart: false,
+    },
+    Entry {
+        id: "B32",
+        default_on: true,
+        title: "拦截后申请复核",
+        description: "本地只读操作被拦后，主代理可按需申请一次复核，须说明理由。复核会消耗模型用量。通过后只能继续原操作，不扩大授权。",
+        restart: false,
+    },
+    Entry {
         id: "B03",
         default_on: true,
         title: "工作区原页复用",
@@ -381,6 +395,8 @@ fn effect(item: &Entry) -> &'static str {
         "B28" => "需开启 B27。下一次主任务开始时生效。",
         "B29" => "需开启 F03。下次任务开始后可评；关闭即停止采集，已有统计可在反馈页清空。",
         "B30" => "下次模型请求构建工具列表时生效。不改变可用工具和权限。",
+        "B31" => "仅限开启审查的主会话。下次审查生效，不额外调用模型。",
+        "B32" => "仅限开启审查的主会话。「直接实现」不申请复核。下次拦截生效，关闭后保留本地保护。",
         _ => "下次打开相关页面时生效。",
     }
 }
@@ -565,11 +581,11 @@ mod tests {
         assert_eq!(update("F03", false)["feedbackEntry"], "");
         let shown = update("F03", true);
         assert_eq!(shown["feedbackEntry"], crate::page::feedback_entry(false));
-        assert_eq!(shown["items"].as_array().unwrap().len(), 42);
+        assert_eq!(shown["items"].as_array().unwrap().len(), 44);
         let html = controls();
         for id in [
             "B14", "B15", "B16", "B17", "B18", "B19", "B20", "B21", "B22", "B23", "B24",
-            "B25", "B26", "B27", "B28", "B29", "B30", "F07", "F08", "F09", "F10",
+            "B25", "B26", "B27", "B28", "B29", "B30", "B31", "B32", "F07", "F08", "F09", "F10",
         ] {
             assert_eq!(html.matches(&format!(r#"id="revision-{id}""#)).count(), 1);
             assert!(html.contains(&format!("{id} · {}", entry(id).unwrap().title)));
@@ -580,6 +596,15 @@ mod tests {
         assert!(!enabled(&app, "B29"));
         update("B30", true);
         assert_eq!(settings::original(&app).unwrap(), before);
+        for (id, other) in [("B31", "B32"), ("B32", "B31")] {
+            update(id, false);
+            assert!(!enabled(&app, id));
+            for keep in [other, "B27", "B28"] {
+                assert!(enabled(&app, keep));
+            }
+            update(id, true);
+            assert_eq!(settings::original(&app).unwrap(), before);
+        }
         update("B14", false);
         assert!(enabled(&app, "B20"));
         assert!(!enabled(&app, "B14"));

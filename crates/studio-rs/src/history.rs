@@ -23,8 +23,16 @@ pub enum ReviewKind {
     Change,
     Scope,
     Progress,
+    Appeal,
     #[serde(other)]
     Unknown,
+}
+// 旧记录可以缺少父键，损坏的关联也不应让已上报的用量消失。
+fn read_parent<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Option<String>, D::Error> {
+    Ok(match V::deserialize(de)? {
+        V::String(id) if hex_id(&id, 32, 32) => Some(id),
+        _ => None,
+    })
 }
 #[derive(Deserialize, Serialize, Default, Debug, Clone)]
 #[serde(rename_all = "camelCase")]
@@ -40,6 +48,8 @@ pub struct Row {
     // 只认引擎的固定审查分类。旧版记录和普通子代理不靠名字猜测来源。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review_kind: Option<ReviewKind>,
+    #[serde(default, skip_serializing, deserialize_with = "read_parent")]
+    pub parent_thread: Option<String>,
     pub client: String,
     pub build: String,
     pub model: String,

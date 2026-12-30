@@ -230,7 +230,7 @@ struct Statistics {
     top: usize,
     all: Total,
     review: Total,
-    review_requests: [u64;3],
+    review_requests: [u64; 4],
     compact: Total,
     after: Total,
     pre: u64,
@@ -333,14 +333,29 @@ fn market(x: &Row) -> &str {
         v => v,
     }
 }
+// 会话归属和审查小计共用一套判定，不把普通子代理或旧版未知类别标作审查。
+fn review_stage(row: &Row) -> Option<usize> {
+    use crate::history::ReviewKind;
+    if !row.native() || row.role != "agent" || row.kind != "sample" {
+        return None;
+    }
+    match row.review_kind? {
+        ReviewKind::Progress => Some(0),
+        ReviewKind::Scope => Some(1),
+        ReviewKind::Change => Some(2),
+        ReviewKind::Appeal => Some(3),
+        ReviewKind::Unknown => None,
+    }
+}
 impl Statistics {
     fn add_review_breakdown(&self, report: &mut V) {
         if self.review.n == 0 { return; }
-        let [progress, scope, change] = self.review_requests;
+        let [progress, scope, change, appeal] = self.review_requests;
         let mut review = self.review.totals();
         review["进展判断"] = json!(progress);
         review["范围审核"] = json!(scope);
         review["补丁审查"] = json!(change);
+        review["拦截复核"] = json!(appeal);
         report["审查用量"] = review;
     }
     fn count(&mut self, item: &Combined) {
@@ -357,14 +372,7 @@ impl Statistics {
         self.all.add(&item.row);
         // 同一批已经筛选、去重的记录。审查费用是总数中的一部分，不再累加进总计。
         let row = &item.row;
-        if !self.brief && item.native && row.role == "agent" && row.kind == "sample" {
-            use crate::history::ReviewKind;
-            let stage = match row.review_kind {
-                Some(ReviewKind::Progress) => 0,
-                Some(ReviewKind::Scope) => 1,
-                Some(ReviewKind::Change) => 2,
-                _ => return,
-            };
+        if !self.brief && let Some(stage) = review_stage(row) {
             self.review_requests[stage] += 1;
             self.review.add(row);
         }
@@ -815,6 +823,13 @@ fn collect_inner(ctx: &App, query: &V, whole: bool, view: View) -> Res<V> {
     let mut failures = history::Errors::default();
     if r.mode != "history" {
         failures = history::native(ctx, r.start, r.end, |mut x| {
+            // 只登记匿名父子关系，不复制响应，不给独立审查伪造缓存诊断。
+            if let Some(parent) = x.parent_thread.take()
+                && parent != x.thread
+                && review_stage(&x).is_some()
+            {
+                catalog.parents.entry(x.thread.clone()).or_insert(parent);
+            }
             if let Some(raw) = x.cache.as_deref()
                 && raw.get().contains("\"parent\":\"")
             {

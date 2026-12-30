@@ -418,6 +418,7 @@ fn revision_dependencies(id: &str, conditions: &V) -> Option<V> {
         "B23" | "B25" => &["revision-B17"],
         "B24" => &["revision-B17", "deduplicate"],
         "B28" => return Some(json!({"keys":["revision-B27"]})),
+        "B31" | "B32" => return Some(json!({"keys":["revision-B27","revision-B28"]})),
         "F09" => return Some(json!({"keys":["revision-F07"]})),
         "N01" | "B29" => return Some(json!({"keys":["revision-F03"]})),
         // 原外观区域负责区分无图、图片不可用和深色主题，这里只补上定位入口。
@@ -649,6 +650,12 @@ fn revision_dependencies_distinguish_archive_ingress_and_optional_phase_paths() 
         Some(json!({"keys":["revision-B27"]}))
     );
     assert!(revision_dependencies("B27", &disabled).is_none());
+    for id in ["B31", "B32"] {
+        assert_eq!(
+            revision_dependencies(id, &disabled),
+            Some(json!({"keys":["revision-B27","revision-B28"]}))
+        );
+    }
     let phase = revision_dependencies("B14", &disabled).unwrap();
     assert_eq!(phase["blocked"], "归档已关闭。轮内精简已关闭。");
     assert_eq!(phase["usageRecorded"], false);
