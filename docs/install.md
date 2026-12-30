@@ -1,14 +1,14 @@
 # Windows x64 安装版
 
-**c25 为本机候选版。** 本页的公开链接和下载命令仍对应 c18。试装 c25 请核对本机候选安装器与同目录的 `SHA256SUMS.txt`，不要套用 c18 的校验值。c19 的独立试用目录没有安装登记，与通过安装向导更新的版本是两个入口。
+**c26 合并了 c19–c25 的改动。** 从 c18 可以直接升级。独立补丁审查默认关闭。c19 的独立试用目录没有安装登记，请勿将它当作原安装目录。
 
 同一用户的登录、聊天和部分窗口状态会共用；试用版的 Studio 偏好单独保存。切换时请先从托盘退出正在运行的版本，避免唤起旧窗口。不要将不同版本的引擎、归档程序或启动器混合覆盖。
 
 ## 正式版本
 
-**0.177.4-c18 正式版** · [下载 Windows x64 安装器](https://github.com/qazplm1208-tech/codex-studio/releases/download/v0.177.4-c18/Codex-Studio-Setup-0.177.4-c18-x64.exe) · [校验文件](https://github.com/qazplm1208-tech/codex-studio/releases/download/v0.177.4-c18/SHA256SUMS.txt) · [发行说明](https://github.com/qazplm1208-tech/codex-studio/releases/tag/v0.177.4-c18)
+**0.177.4-c26 正式版** · [下载 Windows x64 安装器](https://github.com/qazplm1208-tech/codex-studio/releases/download/v0.177.4-c26/Codex-Studio-Setup-0.177.4-c26-x64.exe) · [校验文件](https://github.com/qazplm1208-tech/codex-studio/releases/download/v0.177.4-c26/SHA256SUMS.txt) · [发行说明](https://github.com/qazplm1208-tech/codex-studio/releases/tag/v0.177.4-c26)
 
-从 c15 正式版、c16 或 c17 本机候选升级，选择原安装目录，无需先卸载。安装完成后重新打开 Studio。使用独立试用副本的人请选平时的安装目录，不要把未登记的试用文件夹作为覆盖目标。
+从 c18 正式版或 c20–c25 本机安装版升级，选择原安装目录，无需先卸载。安装完成后重新打开 Studio。使用独立试用副本的人请选平时的安装目录，不要把未登记的试用文件夹作为覆盖目标。
 
 ## 安装前
 
@@ -17,17 +17,17 @@
 - 这是非官方安装器，没有项目方的代码签名。将本页链接的安装器和 `SHA256SUMS.txt` 下载到同一个空文件夹，保留原名。在该文件夹打开 PowerShell 运行以下命令，再与本版 GitHub 发行说明中的 SHA-256 比对。
 
 ```powershell
-$name = 'Codex-Studio-Setup-0.177.4-c18-x64.exe'
+$name = 'Codex-Studio-Setup-0.177.4-c26-x64.exe'
 $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath ".\$name" -ErrorAction Stop).Hash.ToLowerInvariant()
 $expected = (Get-Content -LiteralPath '.\SHA256SUMS.txt' -Encoding ascii -Raw -ErrorAction Stop).Trim()
 if ($expected -cne "$hash  $name") { throw '安装器文件名或摘要不符，请勿运行。' }
-"c18 安装器 SHA-256 一致：$hash"
+"c26 安装器 SHA-256 一致：$hash"
 ```
 
 可另外使用以下命令独立检查自解压内容。只在新建的临时目录展开并逐项核对当前程序中绑定的摘要，不联网、不运行安装助手、不创建正式安装目录。成功的退出码是 0。这一步不替代从发布渠道独立核对下载文件。
 
 ```powershell
-$setup = (Resolve-Path -LiteralPath '.\Codex-Studio-Setup-0.177.4-c18-x64.exe').Path
+$setup = (Resolve-Path -LiteralPath '.\Codex-Studio-Setup-0.177.4-c26-x64.exe').Path
 $test = Start-Process -FilePath $setup -ArgumentList '/VERIFY' -WindowStyle Hidden -PassThru -Wait
 $test.ExitCode
 ```
@@ -64,9 +64,9 @@ c8 至 c12 的标准安装如果没有更新快捷方式，也可以用 PowerShe
 
 原版聊天、附件与账号仍在原来的用户目录。程序回退不回滚共享数据库；对需要跨设备保存的附件、原始聊天文件，请另做备份。首次打开 Rust 备用窗口时，仅尝试读取旧版应用自己的界面偏好（如主题、置顶顺序、项目折叠、模型和听写方式）。如果旧配置被占用、已删除、损坏或不兼容，保留原件并使用默认值，不改正式聊天和权限。新偏好一旦存在就不会被旧值覆盖。
 
-覆盖升级时保留原有 `live-compact.json`。旧配置中缺失的选项使用该版本的默认值，已关闭的总开关仍有效。更新不会自动启用定时订阅抽测。
+覆盖升级时保留原有 `live-compact.json`。旧配置中缺失的选项使用该版本的默认值，已关闭的总开关仍有效。更新不会自动启用定时订阅抽测。升级不会打开独立模型审查，已有会话手动选择的档位会保留。旧配置中的 B27、B28 不再生效，B32 现用于模型退回补丁后的附理由重审，不再审查终端命令。
 
-c18 沿用 c10 的[对话风格](usage.md#默认对话风格)。打开 **Studio → 设置**，在“缓存与工具结果”中调整“精简子代理汇报”和“保持压缩后的开头稳定”，在“任务续接”中调整“长间隔后智能续接”。新安装或配置中缺失的开关默认为开。已经写入 `idleTrim: false` 的旧配置仍为关，需要时再开启。升级不覆盖聊天或用户自定义基础指令。
+c26 沿用 c10 的[对话风格](usage.md#默认对话风格)。打开 **Studio → 设置**，在“缓存与工具结果”中调整“精简子代理汇报”和“保持压缩后的开头稳定”，在“任务续接”中调整“长间隔后智能续接”。新安装或配置中缺失的开关默认为开。已经写入 `idleTrim: false` 的旧配置仍为关，需要时再开启。升级不覆盖聊天或用户自定义基础指令。
 
 c12 增加“电脑操作”。开启“不打扰工作”后将拦截已识别的前台电脑操作调用；只有官方内置网页可以按当前会话权限、受限操作清单及指定目标单独核验。后台网页需要本机标准目录安装的 Microsoft Edge，安装器不会替你安装浏览器。后台窗口必须由你选定，安装本身不授予任何窗口权限。[使用示例与限制](usage.md#电脑操作)
 

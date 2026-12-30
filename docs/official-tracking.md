@@ -2,6 +2,14 @@
 
 当前规则见 [AGENTS.md](../AGENTS.md)。按发行版本记录已检查的官方组件，而非只看当前机器安装的版本。
 
+## 2026-12-30 · 0.177.4-c26 正式版
+
+c26 合并 c19 至 c25 本机迭代的有效改动。相对 c18，官方 Windows 窗口由 26.1218.6710.0 更新到 **26.1218.14179.0**，保留两版内置网页组件的身份核对。固定引擎仍为 0.177.4。安装时从官方直链获取窗口，不分发微软商店包。
+
+台北时间 18:42、19:09 分别核对 [Windows x64 原包](https://persistent.oaistatic.com/codex-app-prod/ChatGPT-x64.msix)和 [Live Compact 发布记录](https://github.com/Tranquillitatis-Lab/dsh-live-compact/releases)。原包 ETag `"0x8DF653DF71B933A"`，855,219,759 字节，签名有效，SHA-256 为 `616b57398349bc3585363302bf6033517cb80a796fa4b2ee545b9415c12f2fd4`。对照 [Codex 更新日志](https://developers.openai.com/codex/changelog/)和 [ChatGPT 更新说明](https://help.openai.com/en/articles/6825453-chatgpt-release-notes)，没有需要另换的 Windows 原件。上游正式版仍为 1.4.0，主分支多出的文档和基准与下方 c25 核对结果一致。
+
+原版提供聊天窗口、权限确认、Dot 和 Skydive 的入口，账号服务按官方开放范围使用。Studio 增加会话右键菜单与右侧摘要中的审查区。原 c25 的终端复核和 c23 的本地审批不随 c26 生效；最终行为见[改动审查](edit-control.md)。模型判断用回环响应核验，不将离线样本作为真实服务的判断准确率或订阅节省幅度。
+
 ## 2026-12-30 · 0.177.4-c25 本机候选
 
 台北时间 17:47、18:19 两次核对 [Windows x64 原包](https://persistent.oaistatic.com/codex-app-prod/ChatGPT-x64.msix)：855,219,759 字节，ETag `"0x8DF653DF71B933A"`。本机原件签名有效，SHA-256 与 c24 相同。对照 [Codex 更新日志](https://developers.openai.com/codex/changelog/)和 [ChatGPT 更新说明](https://help.openai.com/en/articles/6825453-chatgpt-release-notes)，沿用 26.1218.14179.0 官方窗口、Dot、Skydive 和 0.177.4 引擎。本轮只改 Studio 审查及其开关、用量记录，按快速交付要求不重跑完整桌面验收。
