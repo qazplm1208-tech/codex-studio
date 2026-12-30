@@ -7,7 +7,6 @@ const props=[[main,'update']],tests=[[test,'add','验证临界数值','本轮修
 const single=()=>proposal(props)
 const response={variant,via,groups:0,requests:0,scope:0,change:0,progress:0,issues:[]}
 const changeOnly=r=>{
- if(r.name==='progress')return {decision:'continue',detail:'',suggestion:''}
  assert.equal(r.name,'change','人工审核不能变成由 AI 批准范围')
  return ok()
 }
@@ -19,6 +18,7 @@ const ask=(q,b,d,answer,match)=>{
 async function group(label,task,expected){
  try{
    const {audit}=await run({choice:'user',review:changeOnly,...task})
+   assert.equal(audit.progress+audit.appeal,0,'范围档不应额外审查计划或命令')
    for(const [key,n] of Object.entries(expected))assert.equal(audit[key],n,label+' 实际 '+key+' 次数不符')
    response.groups++;response.requests+=audit.asks
    for(const k of ['scope','change','progress'])response[k]+=audit[k]
@@ -74,20 +74,28 @@ async function human(){
    answer(q,b,d){mode(d,'user');ask(q,b,d,approved)},
    steps({n,d}){if(n===1)return single();if(n===2)return one();unchanged(d)}
  },{asks:1,main:3,scope:0,change:0})
- await group('用户单独禁改优先',{
+ await group('人工范围档仍由用户明确拒绝，不从聊天推断审批答复',{
    prompt:'不要动 '+main+'\n'+userTask,
+   answer(q,b,d){ask(q,b,d,disagree,[main])},
    steps({n,d}){if(n===1)return single();if(n===2)return one();unchanged(d)}
- },{asks:0,main:3,change:0,scope:0})
- await group('用户编辑不属于文件许可',{
+ },{asks:1,main:3,change:0,scope:0})
+ await group('已确认文件仍须经模型核对实际覆盖的内容',{
    prepare(d){replace(d,main,initial,third)},
    answer(q,b,d){ask(q,b,d,approved,[main])},
+   review({name,data}){
+     assert.equal(name,'change')
+     const actual=data.changes[0]
+     assert.equal(actual.path,main)
+     assert.ok(actual.diff.includes(third)&&actual.diff.includes(modified),'应审查用户当前原件与补丁的真实差异')
+     return decline(actual.file,'保留用户已有改动。')
+   },
    steps({n,d,text}){
     if(n===1)return single()
     if(n===2)return one(via,third,modified)
     assert.equal(read(d,main),body.replace(initial,third))
-    assert.match(text,/已有改动|保护/)
+    assert.match(text,/保留用户已有改动/)
    }
- },{asks:1,main:3,change:0,scope:0})
+ },{asks:1,main:3,change:1,scope:0})
  let captured
  await group('同一线程下一轮重置',{
    answer(q,b,d){ask(q,b,d,approved)},
@@ -111,7 +119,6 @@ async function automated(){
    choice:'agent',
    review({name,data,d,audit}){
     unchanged(d)
-    if(name==='progress')return {decision:'continue',detail:'',suggestion:''}
     if(name==='scope'){
       assert.ok(data.files.some(f=>f.path===main))
       if(audit.scope===1){
@@ -145,8 +152,8 @@ async function automated(){
    const allow=answer===approved
    await group(name,{choice:'agent',
     review(r){
-      if(r.name==='progress')return {decision:'continue',detail:'',suggestion:''}
       if(r.name==='scope')return reply
+      assert.equal(r.name,'change')
       return answer===null?decline(1,'缩小本次变更。'):ok()
     },
     answer(q,b,d){assert.notEqual(answer,null);ask(q,b,d,answer,[main])},

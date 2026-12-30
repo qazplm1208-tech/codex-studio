@@ -6,11 +6,7 @@ function tools(p){
  const extra=(p.input||[]).filter(r=>r.type==='additional_tools').map(r=>r.tools)
  return JSON.stringify([p.tools,extra])
 }
-function review({name,data}){
- assert.equal(name,'progress')
- assert.equal(data.trigger,'plan')
- return {decision:'continue',detail:'',suggestion:''}
-}
+function review(){throw Error('单独发布计划不应调用审查模型')}
 async function verify(choice,setting){
  const active=choice!=='direct'
  const exposed=setting==='true'||(active&&setting==='none')
@@ -27,8 +23,7 @@ async function verify(choice,setting){
      assert.equal(read(d,main),body)
    }
  })
- assert.equal(audit.progress,Number(active&&exposed))
- assert.equal(audit.scope+audit.asks+audit.change,0)
+ assert.equal(audit.progress+audit.appeal+audit.scope+audit.asks+audit.change,0)
  return {choice,setting,exposed,reviews:audit.progress}
 }
 async function toggle(){
@@ -36,13 +31,13 @@ async function toggle(){
   steps({n,p,d,audit}){
     if(n===1){assert.ok(!tools(p).includes('update_plan'));mode(d,'patch');return scan()}
     if(n===2)return plan()
-    if(n===3){assert.equal(audit.progress,1);mode(d,'direct');return scan()}
+    if(n===3){assert.equal(audit.progress,0);mode(d,'direct');return scan()}
     if(n===4)return plan()
     assert.equal(n,5)
     assert.equal(read(d,main),body)
   }
  })
- assert.equal(audit.progress,1)
+ assert.equal(audit.progress+audit.appeal+audit.scope+audit.asks+audit.change,0)
 }
 async function test(){
  const seen=[]

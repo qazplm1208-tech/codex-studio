@@ -20,7 +20,6 @@ async function sample({noRepo,choice,create,refuse=false,approval='on-request'})
   },
   answer(q,b){userReply(q,b,verdict)},
   review(r){
-    if(r.name==='progress')return {decision:'continue',detail:'',suggestion:''}
     assert.equal(r.name,'change')
     assert.ok(!refuse)
     assert.equal(r.data.changes[0].path,target)

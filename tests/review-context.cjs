@@ -12,7 +12,6 @@ const plan=()=>input({name:'update_plan',args:{explanation:'QA_NO_PRIVATE_EXPLAN
 const enough={project:'计时器项目',background:'上轮决定保留现有调用接口',constraints:'不改其他功能'}
 const why='修正启动默认值需要同步该调用方'
 const corrected='启动流程从这里取默认值，其他功能不变'
-const cont=()=>({decision:'continue',detail:'',suggestion:''})
 const declared=p=>JSON.stringify([p.tools,(p.input||[]).filter(x=>x.type==='additional_tools')]).includes(tool)
 const report={variant,via,groups:0,progress:0,scope:0,change:0,asks:0,peak:0}
 function brief(text){
@@ -86,7 +85,7 @@ async function gates(){
 }
 
 async function automatic(){
-  await trial('未手工补充仍有真实范围和已读模块，越界依然拒绝',{
+  await trial('未补充简报时由模型对照真实用户任务和已读模块核对差异',{
     prompt:'仅修改：'+main+'\n继续做吧。',
     steps({n,p,d,text}){
       if(n===1){
@@ -103,15 +102,19 @@ async function automatic(){
       const project=checked(r,'patch')
       assert.deepEqual(project.main,{})
       assert.deepEqual(project.read_modules,[main,'docs/sample.txt'])
-      assert.equal(project.user_scope.restricted,true)
-      assert.deepEqual(project.user_scope.rules,[{Only:[{path:main,tree:false}]}])
+      assert.equal(project.user_scope,undefined,'不应从自然语言生成本地范围规则')
+      assert.ok(r.data.tasks.some(t=>t.includes('仅修改：'+main)))
       assert.ok(!JSON.stringify(r.data).includes('QA_TERMINAL_ONLY'))
-      if(r.name==='progress')return cont()
+      assert.equal(r.name,'change')
+      if(r.audit.change===1){
+        assert.equal(r.data.changes.length,2)
+        return decline(r.data.changes.find(c=>c.path===unrelated).file)
+      }
       assert.equal(r.data.changes.length,1)
       assert.equal(r.data.changes[0].path,main)
       return ok()
     }
-  },{main:5,change:1,scope:0,progress:1,asks:0})
+  },{main:5,change:2,scope:0,progress:0,asks:0})
 
   let shared,snapshot
   const reviewers=new Set()
@@ -121,12 +124,16 @@ async function automatic(){
       if(n===1){assert.ok(declared(p));snapshot=tree(d);return sync(enough)}
       if(n<11)assert.deepEqual(tree(d),snapshot,'未完成审查时发生了提前写入')
       if(n===2){shared=brief(text);assert.deepEqual(shared.main,enough);return plan()}
-      if(n===3)return single()
+      if(n===3){assert.equal(audit.progress+audit.scope+audit.change,0);return single()}
       if(n===4){assert.match(text,/studio_review_context/);return single()}
       if(n===5){assert.equal(audit.scope,1);assert.match(text,/重复提交/);return sync({necessity:why})}
       if(n===6){shared=brief(text);assert.deepEqual(shared.main,{...enough,necessity:why});return single()}
       if(n===7){assert.equal(audit.scope,2);return one()}
-      if(n===8){assert.match(text,/studio_review_context/);return sync({necessity:corrected})}
+      if(n===8){
+        assert.match(text,/请说明启动流程与这行的关系/)
+        assert.doesNotMatch(text,/studio_reconsider_patch/,'B31 不得顺带打开 B32')
+        return sync({necessity:corrected})
+      }
       if(n===9){shared=brief(text);assert.deepEqual(shared.main,{...enough,necessity:corrected});return sync()}
       if(n===10){assert.deepEqual(brief(text),shared);return one()}
       assert.equal(n,11)
@@ -138,7 +145,8 @@ async function automatic(){
       assert.deepEqual(r.data.tasks,['继续做吧。'])
       assert.ok(!JSON.stringify(r.data).includes('QA_NO_PRIVATE_EXPLANATION'))
       if(r.headers['thread-id'])reviewers.add(r.headers['thread-id'])
-      if(r.name==='progress')return cont()
+      assert.deepEqual(r.data.plan,[{step:'修改计时器默认值',status:'in_progress'}])
+      assert.equal(r.data.reconsideration,undefined)
       if(r.name==='scope'){
         if(r.audit.scope===1)return {decision:'revise',issues:[{file:1,reason:'unrelated',detail:'请说明这个调用方的必要性。'}],suggestion:''}
         assert.equal(r.data.project.main.necessity,why)
@@ -149,7 +157,7 @@ async function automatic(){
       assert.ok(r.data.scope.some(f=>f.path===main))
       return r.audit.change===1?decline(1,'请说明启动流程与这行的关系。'):ok(suggestion)
     }
-  },{main:11,progress:1,scope:2,change:2,asks:0})
+  },{main:11,progress:0,scope:2,change:2,asks:0})
   assert.equal(reviewers.size,1,'补充背景不能切换审查身份')
 }
 

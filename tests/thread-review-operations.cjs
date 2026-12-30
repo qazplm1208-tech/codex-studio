@@ -7,11 +7,12 @@ const old='src/cannot.rs'
 const single=(action='update')=>proposal([[main,action]])
 const move=(to)=>patch(block('*** Update File: '+main+'\n*** Move to: '+to+'\n@@\n-'+initial+'\n+'+modified),via)
 const del=()=>patch(block('*** Delete File: '+main),via)
-const oracle=r=>r.name==='progress'?{decision:'continue',detail:'',suggestion:''}:ok()
+const oracle=r=>{assert.equal(r.name,'change');return ok()}
 const result={variant,via,pass:0,questions:0,approved:0,issues:[]}
 async function group(label,options,expected){
  try{
    const {audit}=await run({choice:'user',review:oracle,...options})
+   assert.equal(audit.progress+audit.appeal,0)
    for(const [k,n] of Object.entries(expected))assert.equal(audit[k],n,'数量不符：'+k)
    result.pass++
    result.questions+=audit.asks;result.approved+=audit.change
@@ -36,7 +37,7 @@ async function mainTest(){
     if(n===bad.length+1)return one()
  }},{main:bad.length+2,asks:0,change:0,scope:0})
  await group('批准修改不意味着允许删除',{
-   prompt:'允许删除 '+main,answer(q,b,d,audit){
+   prompt:'移除废弃的计时器模块。',answer(q,b,d,audit){
      assert.ok(q.params.questions[0].question.includes(audit.asks===1?'修改':'删除'))
      userReply(q,b,approved)
    },
@@ -49,7 +50,7 @@ async function mainTest(){
    }
  },{asks:2,change:1,main:5})
  await group('清单准许不能错换移动目标',{
-    prompt:'允许重命名 '+main+' 为 '+dst,answer(q,b){
+    prompt:'把计时器模块迁到 '+dst,answer(q,b){
       const text=q.params.questions[0].question
       assert.ok(text.includes(main)&&text.includes(dst),'移动必须同时展示源和目标')
       userReply(q,b,approved)
@@ -81,8 +82,8 @@ async function mainTest(){
  },{asks:1,change:1,main:5})
  await group('终审驳回后不能靠原范围自动写入',{
    choice:'agent',review(r){
-     if(r.name==='progress')return oracle(r)
      if(r.name==='scope')return ok()
+     assert.equal(r.name,'change')
      return {decision:'revise',issues:[{file:1,hunk:1,reason:'refactor',detail:'保留这行。'}],suggestion:''}
    },
    steps({n,d}){

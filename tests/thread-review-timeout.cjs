@@ -19,7 +19,6 @@ async function test(){
    assert.ok(q.params.questions[0].question.includes('未自动批准'))
    userReply(q,b,disagree)
  },async review(ctx){
-    if(ctx.name==='progress')return {decision:'continue',detail:'',suggestion:''}
     assert.equal(ctx.name,choice==='agent'?'scope':'change')
     assert.equal(sent,0,'超时不应自动重复发送审查请求')
     sent=performance.now()

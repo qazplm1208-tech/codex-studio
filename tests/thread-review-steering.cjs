@@ -41,7 +41,6 @@ async function probe(choice,lag){
       assert.ok(n<=3)
    },
    async review(r){
-      if(r.name==='progress')return {decision:'continue',detail:'',suggestion:''}
       if(choice==='user')throw Error('用户已经收窄范围，不应发出补丁终审')
       assert.equal(r.name,choice==='agent'?'scope':'change')
       await narrow(r.bridge,r.d)

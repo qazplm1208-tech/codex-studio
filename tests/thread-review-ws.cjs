@@ -9,7 +9,7 @@ async function check(choice){
  const {audit,d}=await run({choice,usage:true,ws:true,
    answer(q,b){assert.equal(choice,'user');userReply(q,b,approved)},
    review(r){
-     if(r.name==='progress')return {decision:'continue',detail:'',suggestion:''}
+     assert.ok(r.name==='change'||choice==='agent'&&r.name==='scope','不应产生额外审查请求')
      return ok()
    },
    steps({n,seq,p}){

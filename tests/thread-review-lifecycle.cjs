@@ -65,7 +65,6 @@ async function stopAfterReview(){
 }
 async function switchInTurn(){
  const {audit,d}=await run({choice:'direct',review(r){
-  if(r.name==='progress')return {decision:'continue',detail:'',suggestion:''}
   assert.equal(r.name,'change')
   return ok()
  },steps({n,text,d}){
@@ -86,7 +85,6 @@ async function correction(){
     assert.equal(read(d,main),body,'新限制已被接收，旧任务不应再写入')
   },
   async review({bridge,d,name}){
-    if(name==='progress')return {decision:'continue',detail:'',suggestion:''}
     assert.equal(name,'change')
     await bridge.rpc('turn/steer',{threadId:d.thread,expectedTurnId:turn,
       input:[{type:'text',text:'先只读，不要改代码。',text_elements:[]}]})
@@ -136,7 +134,6 @@ async function sharedRoot(){
      userReply(q,b,approved)
    },
    review(r){
-     if(r.name==='progress')return {decision:'continue',detail:'',suggestion:''}
      assert.equal(r.name,'change')
      assert.ok(r.data.tasks.some(s=>s.includes(userTask)))
      assert.ok(!JSON.stringify(r.data.tasks).includes('合成样本：请只处理'))

@@ -36,28 +36,35 @@ async function child(linked,choice){
     assert.equal(r.sandbox.type,'workspaceWrite')
     assert.equal(r.approvalPolicy,'never')
  },review(r){
-    if(r.name==='progress')return {decision:'continue',detail:'',suggestion:''}
+    assert.equal(choice,'patch')
     assert.equal(r.name,'change')
     assert.equal(r.data.changes.length,1)
-    assert.equal(r.data.changes[0].path,target)
+    const actual=r.data.changes[0]
+    assert.equal(actual.path,r.audit.change===2?'scratch.txt':target)
+    if(r.audit.change<=2){
+      assert.ok(actual.diff.includes(r.audit.change===1?user:'DRAFT'),'没有向模型提交当前工作树的真实差异')
+      return {decision:'revise',issues:[{file:1,hunk:1,reason:'overwrite',detail:'请保留原有草稿。'}],suggestion:''}
+    }
+    assert.ok(actual.diff.includes(initial)&&actual.diff.includes(modified))
     return ok()
  },steps({n,text,d}){
     if(n>1){
       assert.equal(git(d,'-C',root,'ls-files','-s','-z'),index)
       assert.equal(read(owned),'DRAFT\n')
-      if(n<4)assert.equal(read(actual),approved)
+      if(choice==='patch'&&n<4)assert.equal(read(actual),approved)
     }
-    if(n===1)return edit(target,user,'// replaced')
-    if(n===2){assert.match(text,/已有改动/);return edit('scratch.txt','DRAFT','OTHER')}
-    if(n===3){assert.match(text,/已有改动/);return edit(target,initial,modified)}
-    if(n===4){
+    if(n===1)return choice==='patch'?edit(target,user,'// replaced'):edit(target,initial,modified)
+    if(choice==='patch'&&n===2){assert.match(text,/请保留原有草稿/);return edit('scratch.txt','DRAFT','OTHER')}
+    if(choice==='patch'&&n===3){assert.match(text,/请保留原有草稿/);return edit(target,initial,modified)}
+    if(n===(choice==='patch'?4:2)){
       assert.ok(read(actual)===approved.replace(initial,modified),'未落实允许行：'+text.slice(0,145))
       seen=true;return
     }
     throw Error('额外的调用')
  }})
  assert.ok(seen)
- assert.equal(audit.change,choice==='patch'?1:0)
+ assert.equal(audit.change,choice==='patch'?3:0)
+ assert.equal(audit.progress+audit.scope+audit.appeal,0)
 }
 async function mainTest(){
  for(const linked of [false,true])for(const choice of ['direct','patch']){

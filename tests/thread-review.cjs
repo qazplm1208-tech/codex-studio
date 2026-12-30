@@ -1,15 +1,16 @@
 'use strict'
-// 先按用户边界硬检查，再向同一提供商的独立无工具审查角色请求意见。决策与实际文件双重核对。
+// 仅在选定的会话送审实际补丁。用户的自然语言约束是模型证据，不生成本地文件审批规则。
 const {
  assert,variant,via,main,unrelated,initial,modified,third,unused,extra,body,
  userTask,papers,mode,run,one,mixed,scan,ok,decline,suggestion,
  input,tree,read,change,add,block,exec,patch,replace,
 }=require('./thread-review-kit.cjs')
 const baselines=process.argv.includes('--baseline')
-const result={variant,via,groups:0,main:0,change:0,scope:0,progress:0,asks:0,totalBytes:0,failures:[]}
+const result={variant,via,groups:0,main:0,change:0,scope:0,progress:0,appeal:0,asks:0,totalBytes:0,failures:[]}
 async function trial(label,options,expected,check){
   try{
     const sample=await run(options)
+    assert.equal(sample.audit.progress+sample.audit.appeal,0,'不得额外触发进度或命令审查')
     for(const [k,v] of Object.entries(expected))assert.equal(sample.audit[k],v,label+' 请求数量异常：'+k)
     if(check)check(sample)
     result.groups++
@@ -68,16 +69,21 @@ async function mainTest(){
     return ok(suggestion)
   }
  },{change:2,main:4,scope:0,asks:0})
- await trial('硬边界不可授权',{prompt:'仅修改：'+main+'\n'+userTask,steps({n,d,text}){
+ await trial('自然语言限制交给模型随真实补丁判断',{prompt:'仅修改：'+main+'\n'+userTask,steps({n,d,text}){
    if(n===1)return mixed()
-   if(n===2){expectBody(d);assert.ok(text.includes('改动保护'));return one()}
+   if(n===2){expectBody(d);assert.ok(text.includes(redirected));return one()}
    expectBody(d,modified)
  },review(r){
-   if(r.name==='progress')return {decision:'continue',detail:'',suggestion:''}
+   valid(r)
+   assert.ok(r.data.tasks.some(t=>t.includes('仅修改：'+main)))
+   if(r.audit.change===1){
+     assert.equal(r.data.changes.length,2,'不应由旧解析器先行拦下或剪掉文件')
+     return decline(r.data.changes.find(f=>f.path===unrelated).file,redirected)
+   }
    assert.equal(r.data.changes.length,1)
    assert.equal(r.data.changes[0].path,main)
    return ok()
- }},{change:1,scope:0,main:3})
+ }},{change:2,scope:0,main:3})
  for(const [label,send] of [
   ['无效 JSON',()=>'{bad'],
   ['非法目标',()=>decline(23)],
@@ -88,7 +94,6 @@ async function mainTest(){
  ]){
    let original
    await trial(label,{review:r=>{
-     if(r.name==='progress')return {decision:'continue',detail:'',suggestion:''}
      assert.equal(r.name,'change')
      const reply=send(r)
      original=tree(r.d)
@@ -104,17 +109,20 @@ async function mainTest(){
       assert.deepEqual(tree(d),original)
    }},{change:1,main:3,scope:0,asks:0})
  }
- for(const k of ['B27','B28','broken']){
-  await trial('不可静默降级-'+k,{choice:k==='broken'?'broken':'patch',
-   prefs:k==='broken'?{}:{studioRevisions:{[k]:false}},review:no,steps({n,d,text}){
+ for(const k of ['B27','B28']){
+  await trial('旧分项不再阻止模型补丁审查-'+k,{
+   prefs:{studioRevisions:{[k]:false}},review(r){valid(r);return ok()},steps({n,d}){
      if(n===1)return one()
-     expectBody(d)
-     assert.ok(/审查|保护|B27/.test(text),'未提供不可用的原因')
-  }},{change:0,main:2})
+     expectBody(d,modified)
+  }},{change:1,main:2,asks:0})
  }
+ await trial('审查配置受损不可静默降级',{choice:'broken',review:no,steps({n,d,text}){
+   if(n===1)return one()
+   expectBody(d)
+   assert.match(text,/审查|保护/,'未提供不可用的原因')
+ }},{change:0,main:2})
  if(via==='direct'){
-   await trial('终端识别出的补丁仍需独立审核',{review:r=>{
-     if(r.name==='progress')return {decision:'continue',detail:'',suggestion:''}
+   await trial('原版转交给补丁工具的实际差异只审一次',{review:r=>{
      valid(r)
      return ok()
    },steps({n,d,text}){

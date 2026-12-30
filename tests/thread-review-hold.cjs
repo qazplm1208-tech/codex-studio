@@ -3,7 +3,7 @@
 // 缺省为短测。长等待仅经调用者显式传参，不设置任何计划任务。
 const assert=require('node:assert/strict')
 const cp=require('node:child_process'),path=require('node:path'),fs=require('node:fs')
-const {variant,via,run,model,read,tree,ok,delay,proposal,userReply,
+const {variant,via,run,model,read,tree,ok,delay,proposal,userReply,profile,
  approved,disagree,block,add,patch}=require('./thread-review-kit.cjs')
 const opt=(name,fallback)=>Number(process.argv.find(s=>s.startsWith(name+'='))?.split('=')[1]??fallback)
 const rounds=opt('--rounds',3),seconds=opt('--hold',1)
@@ -26,7 +26,6 @@ async function main(){
  const {audit,d}=await run({
    choice:'user',usage:true,prompt:'先了解情况，不必写入。',
    review(r){
-      if(r.name==='progress')return {decision:'continue',detail:'',suggestion:''}
       assert.equal(r.name,'change','用户审核范围时不能偷偷让另一个模型代批')
       assert.equal(r.data.changes.length,1)
       assert.equal(r.data.changes[0].path,target(index))
@@ -92,8 +91,10 @@ async function main(){
  assert.equal(index,rounds+1)
  assert.equal(audit.asks,rounds);assert.equal(observed,rounds);assert.equal(audit.change,granted)
  assert.equal(audit.main,rounds*2+2)
- const counts=fs.readdirSync(path.join(d.ctl.home,'change-review-v1'))
- assert.equal(counts.length,1,'同轮审批不能每次生成持久化状态')
+ const key=profile(d),files=fs.readdirSync(path.join(d.ctl.home,'change-review-v1'))
+ assert.deepEqual(files.filter(f=>f!=='writer.lock'&&f!==key+'.rail.json'),[key+'.json'],
+   '多次确认只应复用本会话的设置和审查记录')
+ assert.ok(files.includes(key+'.rail.json'),'写前审查没有留下公开回执')
  const summary={variant,via,rounds,seconds,wallSeconds:+((Date.now()-started)/1000).toFixed(1),granted,rejected:rounds-granted,extraModelCallsWhileIdle:0,audit}
  if(samples.length){
   summary.privateRange=[Math.min(...samples.map(x=>x.private)),Math.max(...samples.map(x=>x.private))]
