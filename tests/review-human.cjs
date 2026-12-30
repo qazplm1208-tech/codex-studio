@@ -28,8 +28,11 @@ function exactCommand(value,index){
    path.join(process.env.SystemRoot||'C:\\Windows','System32','WindowsPowerShell','v1.0','powershell.exe')]
  for(const shell of shells){
    if(!shell||!path.isAbsolute(shell)||!['pwsh.exe','powershell.exe'].includes(path.basename(shell).toLowerCase()))continue
+   if(!fs.existsSync(shell)||!fs.lstatSync(shell).isFile())continue
    for(const prefix of [JSON.stringify(shell),'"'+shell+'"',shell]){
-     if(value===prefix+' -NoProfile -Command "'+cmd+'"')return true
+     for(const quote of ["'",'"']){
+       if(value===prefix+' -NoProfile -Command '+quote+cmd+quote)return true
+     }
    }
  }
  return false
@@ -71,7 +74,11 @@ async function exercise(name,sequence,settings={}){
           +'，目录匹配='+(q.params.cwd===d.cwd)+'，会话匹配='+(q.params.threadId===d.thread))
        return b.answer(q.id,{decision:'decline'})
      }
-     trialPath(d.cwd)
+     const target=path.join(trialPath(d.cwd),'qa-permission-'+step+'.txt')
+     const info=fs.lstatSync(target)
+     assert.ok(info.isFile()&&!info.isSymbolicLink()&&info.nlink===1&&fs.realpathSync.native(target)===target,
+       '人工回环只接受本次创建的独占普通文件')
+     assert.equal(fs.readFileSync(target,'utf8'),markers[step],'人工审批前样本被替换')
      if(expected.decision==='failure')return b.answer(q.id,null,'模拟审批通道关闭')
      if(expected.decision==='cancel'){
        stopping=b.rpc('turn/interrupt',{threadId:d.thread,turnId:q.params.turnId})
